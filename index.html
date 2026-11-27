@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <title>Pavement Pursuit</title>
+    <meta name="description" content="Top-down racer on a procedural ribbon road. Accelerate, steer, stay off the grass.">
+    <!-- NOTE: cars.png used to be preloaded from here, at byte 0. It is now kicked off by the boot
+         script at the bottom of <body>, the moment the last JS file lands. See the comment there. -->
+    <!-- Favicon: checkered-flag tile in the brand green (#3E9923). Inline SVG data URI — crisp at every tab size and adds no file to the build. -->
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='7'%20fill='%230E0E0E'/%3E%3Cg%3E%3Crect%20x='4'%20y='4'%20width='6'%20height='6'%20fill='%233E9923'/%3E%3Crect%20x='10'%20y='4'%20width='6'%20height='6'%20fill='%23F2F2F2'/%3E%3Crect%20x='16'%20y='4'%20width='6'%20height='6'%20fill='%233E9923'/%3E%3Crect%20x='22'%20y='4'%20width='6'%20height='6'%20fill='%23F2F2F2'/%3E%3Crect%20x='4'%20y='10'%20width='6'%20height='6'%20fill='%23F2F2F2'/%3E%3Crect%20x='10'%20y='10'%20width='6'%20height='6'%20fill='%233E9923'/%3E%3Crect%20x='16'%20y='10'%20width='6'%20height='6'%20fill='%23F2F2F2'/%3E%3Crect%20x='22'%20y='10'%20width='6'%20height='6'%20fill='%233E9923'/%3E%3Crect%20x='4'%20y='16'%20width='6'%20height='6'%20fill='%233E9923'/%3E%3Crect%20x='10'%20y='16'%20width='6'%20height='6'%20fill='%23F2F2F2'/%3E%3Crect%20x='16'%20y='16'%20width='6'%20height='6'%20fill='%233E9923'/%3E%3Crect%20x='22'%20y='16'%20width='6'%20height='6'%20fill='%23F2F2F2'/%3E%3Crect%20x='4'%20y='22'%20width='6'%20height='6'%20fill='%23F2F2F2'/%3E%3Crect%20x='10'%20y='22'%20width='6'%20height='6'%20fill='%233E9923'/%3E%3Crect%20x='16'%20y='22'%20width='6'%20height='6'%20fill='%23F2F2F2'/%3E%3Crect%20x='22'%20y='22'%20width='6'%20height='6'%20fill='%233E9923'/%3E%3C/g%3E%3C/svg%3E">
+    <style>
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: #1a1a1a;
+        overflow: hidden;
+        -webkit-user-select: none;
+        user-select: none;
+        -webkit-tap-highlight-color: transparent;
+        overscroll-behavior: none;
+      }
+      canvas {
+        display: block;
+        touch-action: none;
+      }
+      /* Ko-fi support link — pinned to the bottom-right of the playable column
+         by fitViewport() in game.js, and shown only on non-driving screens
+         (title / shop / game-over) by applySceneVisibility(). Starts hidden. */
+      #kofi {
+        position: fixed;
+        z-index: 10;
+        display: none;            /* set to flex by applySceneVisibility() */
+        align-items: center;
+        gap: 6px;
+        padding: 6px 11px 6px 9px;
+        border-radius: 999px;
+        background: rgba(20, 20, 20, 0.55);
+        color: #c9c9c9;
+        font: bold 13px/1 sans-serif;   /* 13 CSS px = the readability floor (docs/text-readability-audit.md, item 15) */
+        letter-spacing: 0.02em;
+        text-decoration: none;
+        opacity: 0.85;                  /* was 0.6 — quiet, but the label sat at ~4.9:1; 0.85 keeps it quiet at ~7:1 */
+        transition: opacity 0.18s ease, color 0.18s ease, background 0.18s ease;
+        -webkit-tap-highlight-color: transparent;
+      }
+      #kofi:hover, #kofi:focus-visible {
+        opacity: 1;
+        color: #ffffff;
+        background: rgba(40, 40, 40, 0.85);
+        outline: none;
+      }
+      #kofi svg { display: block; }
+      /* Boot screen — on screen until game.js finishes its top-level init (Pixi
+         import + app.init) AND the first frame has been painted. The inline module
+         script at the bottom of <body> fades it out on success or swaps in a failure
+         message, so a CDN outage or offline load shows plain HTML instead of a silent
+         blank page.
+
+         Everything here is inline markup, inline CSS and one inline SVG — ZERO network
+         assets — so it paints on the very first frame the browser has anything to draw
+         (measured FCP ~50-500ms) and keeps animating through the ~1.5s of blocked main
+         thread while the module evaluates. The bar's width transitions run on the
+         compositor, so they keep moving even while JS is busy. That is the whole point:
+         on a slow link there are ten seconds to fill, and a frozen bar reads as a hang. */
+      #boot {
+        position: fixed;
+        inset: 0;
+        z-index: 5;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 18px;
+        padding: 0 24px;
+        color: #c9c9c9;
+        font: bold 15px/1.6 sans-serif;
+        letter-spacing: 0.06em;
+        text-align: center;
+        pointer-events: none;
+        background: #1a1a1a;
+        transition: opacity 0.28s ease;
+      }
+      #boot.gone { opacity: 0; }
+      /* Checkered flag — same motif as the favicon, so the tab and the screen agree. */
+      #boot .mark { display: block; opacity: 0.9; }
+      #boot .name {
+        font: bold 26px/1 sans-serif;
+        letter-spacing: 0.16em;
+        color: #f2f2f2;
+      }
+      /* Progress track. The fill is driven by real resource-completion events (see the
+         head script); it never jumps backwards and never reaches 100% before the game is
+         actually runnable. */
+      #boot .bar {
+        position: relative;
+        width: min(260px, 62vw);
+        height: 6px;
+        border-radius: 999px;
+        background: #2c2c2c;
+        overflow: hidden;
+      }
+      #boot .bar > i {
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: 0;
+        border-radius: 999px;
+        background: #3e9923;
+        transition: width 0.35s ease;
+      }
+      /* A slow checkered drift over the fill, so the bar still reads as "working" during
+         the long flat stretch while one big file downloads. */
+      #boot .bar > i::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        background: repeating-linear-gradient(115deg, rgba(255,255,255,0.16) 0 8px, rgba(255,255,255,0) 8px 16px);
+        animation: bootdrift 0.9s linear infinite;
+      }
+      @keyframes bootdrift { to { transform: translateX(16px); } }
+      @media (prefers-reduced-motion: reduce) {
+        #boot .bar > i::after { animation: none; }
+      }
+      #boot .sub {
+        display: block;
+        font-weight: normal;
+        font-size: 13px;   /* the readability floor (item 15 of the small-text pass) */
+        opacity: 0.8;      /* was 0.6 — the phase line ("Loading the engine…") sat at ~4.9:1; still a sub-line, now ~6.5:1 */
+        min-height: 1.6em; /* reserve the line so swapping the phase text never shifts the layout */
+      }
+      /* PHONES PLAY UPRIGHT (ADR 124) — a touch device held sideways. game.js shows it (updateRotateCard) and holds
+         the race behind it; it goes the moment the phone is upright, or for the session on PLAY ANYWAY. A tap on the
+         card itself asks for fullscreen + a portrait lock where the browser allows (Android Chrome). Pit board look:
+         the plate, white headline, one grey voice, the secondary button face. */
+      #rotate {
+        position: fixed;
+        inset: 0;
+        z-index: 20;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 16px;
+        padding: 0 24px;
+        background: rgba(15, 18, 24, 0.94);
+        color: #ffffff;
+        font: bold 13px/1.3 sans-serif;
+        text-align: center;
+      }
+      #rotate[hidden] { display: none; }
+      #rotate svg { width: 72px; height: 72px; animation: rotatephone 2.4s ease-in-out infinite; }
+      @keyframes rotatephone { 0%, 25% { transform: rotate(-90deg); } 55%, 100% { transform: rotate(0deg); } }
+      #rotate.side svg { animation-direction: reverse; } /* ADR 240 Amdt 4: a sideways race asks for the phone back sideways */
+      #rotate .hd { font-size: 22px; letter-spacing: 0.04em; }
+      #rotate .sub { font-weight: normal; color: rgb(150, 160, 172); }
+      #rotate button {
+        margin-top: 8px;
+        padding: 10px 18px;
+        border: 1px solid rgba(255, 255, 255, 0.10);
+        border-radius: 8px;
+        background: rgb(45, 54, 66);
+        color: #c9c9c9;
+        font: bold 13px/1 sans-serif;
+        letter-spacing: 0.06em;
+      }
+      #rotate button:active, #rotate button:focus-visible { background: rgb(64, 76, 92); color: #ffffff; outline: none; }
+      @media (prefers-reduced-motion: reduce) {
+        #rotate svg { animation: none; }
+      }
+      /* ADR 245 (#215): the first launch on a touch device asks for the screen's shape. Same plate as #rotate, under it
+         (a turned phone's card wins). Two big choices, each with its phone drawn the way it is held. #orientTip is the
+         reminder that follows the pick, then fades. */
+      #orient {
+        position: fixed;
+        inset: 0;
+        z-index: 19;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        padding: 0 20px;
+        background: rgba(15, 18, 24, 0.94);
+        color: #ffffff;
+        font: bold 13px/1.3 sans-serif;
+        text-align: center;
+      }
+      #orient[hidden], #orientTip[hidden] { display: none; }
+      #orient .hd { font-size: 22px; letter-spacing: 0.04em; }
+      #orient .sub { font-weight: normal; color: rgb(150, 160, 172); max-width: 30em; }
+      #orient .row { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; }
+      #orient button {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 10px;
+        min-width: 132px;
+        padding: 16px 18px 14px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 10px;
+        background: rgb(45, 54, 66);
+        color: #ffffff;
+        font: bold 15px/1 sans-serif;
+        letter-spacing: 0.06em;
+      }
+      #orient button:active, #orient button:focus-visible { background: rgb(64, 76, 92); outline: none; }
+      #orient button.here { border-color: rgba(120, 220, 120, 0.7); }
+      #orient button svg { width: 48px; height: 48px; }
+      #orient button small { font: normal 13px/1.2 sans-serif; color: rgb(170, 180, 192); letter-spacing: 0; }
+      #orientTip {
+        position: fixed;
+        left: 50%;
+        bottom: 18px;
+        transform: translateX(-50%);
+        z-index: 18;
+        max-width: calc(100% - 32px);
+        padding: 10px 16px;
+        border-radius: 8px;
+        background: rgba(15, 18, 24, 0.92);
+        color: #ffffff;
+        font: 13px/1.3 sans-serif;
+        text-align: center;
+        pointer-events: none;
+        transition: opacity 0.6s;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- Support link (ko-fi.com/johnesco). Shown only on non-driving screens. -->
+    <a id="kofi" href="https://ko-fi.com/johnesco" target="_blank" rel="noopener noreferrer" aria-label="Support this game on Ko-fi">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M18 8h1a4 4 0 0 1 0 8h-1" />
+        <path d="M2 8h16v9a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8z" />
+        <line x1="6" y1="1" x2="6" y2="4" />
+        <line x1="10" y1="1" x2="10" y2="4" />
+        <line x1="14" y1="1" x2="14" y2="4" />
+      </svg>
+      <span>Support</span>
+    </a>
+    <!-- First launch on a touch device: which way to play (ADR 245). game.js shows it; a pick saves and, if needed, reloads. -->
+    <div id="orient" role="dialog" aria-modal="true" aria-labelledby="orientHd" hidden>
+      <div class="hd" id="orientHd">HOW DO YOU WANT TO PLAY?</div>
+      <div class="row">
+        <button id="orientUp" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2" /><line x1="11" y1="18.5" x2="13" y2="18.5" /></svg>
+          UPRIGHT<small>see further ahead</small>
+        </button>
+        <button id="orientSide" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="20" height="10" rx="2" /><line x1="18.5" y1="11" x2="18.5" y2="13" /></svg>
+          SIDEWAYS<small>see wider</small>
+        </button>
+      </div>
+      <div class="sub">You can change this any time: SCREEN on the title, or Settings → Controls.</div>
+    </div>
+    <div id="orientTip" role="status" aria-live="polite" hidden></div>
+    <!-- Turn your phone upright (ADR 124). game.js shows it on a touch device held sideways. -->
+    <div id="rotate" role="dialog" aria-modal="true" aria-labelledby="rotateHd" hidden>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="7" y="2" width="10" height="20" rx="2" />
+        <line x1="11" y1="18.5" x2="13" y2="18.5" />
+      </svg>
+      <div class="hd" id="rotateHd">TURN YOUR PHONE UPRIGHT</div>
+      <div class="sub">Pavement Pursuit is played in portrait.</div>
+      <button id="rotatePlay" type="button">PLAY ANYWAY</button>
+    </div>
+    <!-- Boot screen / failure fallback (see #boot styles). First paint, no assets. -->
+    <div id="boot" role="status" aria-live="polite">
+      <svg class="mark" width="44" height="44" viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="7" fill="#0e0e0e"/>
+        <g fill="#3e9923">
+          <rect x="4" y="4" width="6" height="6"/><rect x="16" y="4" width="6" height="6"/>
+          <rect x="10" y="10" width="6" height="6"/><rect x="22" y="10" width="6" height="6"/>
+          <rect x="4" y="16" width="6" height="6"/><rect x="16" y="16" width="6" height="6"/>
+          <rect x="10" y="22" width="6" height="6"/><rect x="22" y="22" width="6" height="6"/>
+        </g>
+        <g fill="#f2f2f2">
+          <rect x="10" y="4" width="6" height="6"/><rect x="22" y="4" width="6" height="6"/>
+          <rect x="4" y="10" width="6" height="6"/><rect x="16" y="10" width="6" height="6"/>
+          <rect x="10" y="16" width="6" height="6"/><rect x="22" y="16" width="6" height="6"/>
+          <rect x="4" y="22" width="6" height="6"/><rect x="16" y="22" width="6" height="6"/>
+        </g>
+      </svg>
+      <div class="name" id="bootName">PAVEMENT PURSUIT</div>
+      <div class="bar" id="bootBar"><i></i></div>
+      <span class="sub" id="bootSub">Loading&hellip;</span>
+    </div>
+    <!-- Boot progress. The bar tracks the FOUR files that stand between the player and a
+         playable title (the rest of the payload — car atlas, wordmark, music — is fetched
+         after the game is up, or on first input). Each file's share is roughly its gzipped
+         weight on the wire, so the bar moves at something like a constant byte rate rather
+         than lurching. Weights are approximate on purpose: if a file grows, the bar just
+         crosses its own segment at a different rate — it can never run backwards or lie
+         about being finished, because 100% is only ever set by a resolved import().
+
+         Between completions the fill CREEPS toward the midpoint of what's left over ~9s.
+         A single 225 KB Pixi download is five seconds of dead air on a slow link, and a bar
+         that sits perfectly still for five seconds is indistinguishable from a crash. -->
+    <script>
+      (function () {
+        var bar = document.querySelector("#bootBar > i");
+        var sub = document.getElementById("bootSub");
+        var WEIGHT = { "/game.js": 40, "/pixi.min.mjs": 44, "/game-logic.js": 3, "/audio.js": 2 };
+        var CODE_TOTAL = 89;      // the four files' share; the last 11% is evaluate + first frame
+        var got = 0, creepT = 0, dead = false;
+        var t0 = Date.now();
+
+        // Warm the car atlas early — but only on a link that can afford it.
+        //
+        // This used to be an unconditional <link rel="preload"> in <head>, firing at byte 0 to close
+        // the ~757ms window where the title shows the old vector fallback car instead of the sprite
+        // (scripts/check-carboot.mjs measures that window). The problem: cars.png is 156 KB of
+        // already-compressed bitmap, so at byte 0 it competes for the pipe with the ~400 KB of
+        // gzipped code that decides whether there is a title at all. Measured with
+        // scripts/check-bootload.mjs, that competition cost 3.3s of time-to-title on 3G and 0.8s on
+        // slow 4G — spent defending a fallback the game already draws correctly.
+        //
+        // So: warm it only if the link has already PROVEN it is fast, using the one measurement
+        // available this early — how long game.js itself took. That file is ~160 KB gzipped, so its
+        // arrival time is a throughput sample, and it lands while the main thread is still idle
+        // waiting on Pixi. Measured arrivals: ~90ms local, ~400ms fast 4G, ~1.9s slow 4G, ~7s on 3G.
+        //
+        // Two things that do NOT work here, both measured:
+        //   • navigator.connection.effectiveType — Chrome calls a 1.6 Mbps link "4g", which is
+        //     precisely the case that needed the fix.
+        //   • waiting for all four JS files. PerformanceObserver callbacks are main-thread tasks,
+        //     and the module's ~1.5s of blocking evaluation starts the moment the last file lands —
+        //     so the callback runs AFTER evaluation, by which point loadCarBitmaps() has already
+        //     issued the request itself. It pushed the fast-path window from 0 back to 673ms.
+        var FAST_LINK_MS = 800;   // ~200 KB/s; cleanly separates the measured fast-4G and slow-4G samples
+        var warmed = false;
+        function warmAtlas() {
+          if (warmed) return;
+          warmed = true;
+          var l = document.createElement("link");
+          // ADR 107: warm the atlas of the CHOSEN look (CAR ART) — the same pick game.js makes: ?carart, then the
+          // saved key, else SPORT. The other look downloads only when a player switches.
+          var art = "cars.png";
+          try {
+            var q = new URLSearchParams(location.search).get("carart"), s = localStorage.getItem("pavement_pursuit_carart");
+            if (q === "classic" || (q !== "sport" && s === "classic")) art = "cars-classic.png";
+          } catch (e) {}
+          l.rel = "preload"; l.as = "image"; l.href = art;
+          document.head.appendChild(l);
+        }
+
+        function to(pct, secs) {
+          if (dead) return;
+          bar.style.transitionDuration = secs + "s";
+          bar.style.width = pct + "%";
+        }
+        // Drift toward halfway to the remaining total, slowly. Cancelled by the next real event.
+        function creep() {
+          clearTimeout(creepT);
+          creepT = setTimeout(function () { to(4 + got + (CODE_TOTAL - got) * 0.55, 9); }, 360);
+        }
+        function say() {
+          if (dead) return;
+          var slow = Date.now() - t0 > 8000 ? " · slow connection" : "";
+          sub.textContent =
+            (got >= CODE_TOTAL ? "Starting…" : got >= WEIGHT["/game.js"] ? "Loading the engine…" : "Loading…") + slow;
+        }
+
+        to(4, 0.3); creep();
+        var tick = setInterval(say, 1000); // re-renders the phase line so "slow connection" can appear mid-download
+
+        try {
+          new PerformanceObserver(function (list) {
+            var e = list.getEntries();
+            for (var i = 0; i < e.length; i++) {
+              // Match by path tail so the dev CDN URL for Pixi and the release's ./pixi.min.mjs
+              // both land on the same bucket. "/game.js" cannot swallow "/game-logic.js".
+              for (var k in WEIGHT) {
+                if (WEIGHT[k] && e[i].name.split("?")[0].slice(-k.length) === k) {
+                  got += WEIGHT[k]; WEIGHT[k] = 0;
+                  to(4 + got, 0.35); creep(); say();
+                  if (k === "/game.js" && e[i].responseEnd < FAST_LINK_MS) warmAtlas();
+                }
+              }
+            }
+          }).observe({ type: "resource", buffered: true });
+        } catch (err) {
+          // No PerformanceObserver → the creep alone carries the bar, and with no way to know when
+          // the code has landed, fall back to the old behaviour: warm the atlas immediately.
+          warmAtlas();
+        }
+
+        window.__boot = {
+          // The module resolved: the canvas exists and the ticker is running. Hold the screen
+          // one more painted frame so the fade never reveals a blank canvas, then drop it.
+          done: function () {
+            to(100, 0.3); sub.textContent = "Starting…"; clearInterval(tick); clearTimeout(creepT);
+            requestAnimationFrame(function () {
+              requestAnimationFrame(function () {
+                var el = document.getElementById("boot");
+                if (!el) return;
+                el.className = "gone";
+                setTimeout(function () { el.remove(); }, 320);
+              });
+            });
+          },
+          fail: function () {
+            dead = true; clearInterval(tick); clearTimeout(creepT);
+            document.getElementById("bootName").textContent = "COULDN'T LOAD THE GAME";
+            document.getElementById("bootBar").style.display = "none";
+            sub.textContent = "Check your internet connection and reload the page.";
+          },
+        };
+      })();
+    </script>
+    <!-- game.js is imported dynamically so that a failed Pixi CDN load — or any
+         error thrown during top-level init, including app.init — rejects HERE
+         where we can show a message. The whole boot is top-level module code, so
+         a resolved import means the canvas is up and running. -->
+    <script type="module">
+      import("./game.js").then(
+        () => window.__boot.done(),
+        (err) => {
+          console.error("Boot failed:", err);
+          window.__boot.fail();
+        }
+      );
+    </script>
+  </body>
+</html>

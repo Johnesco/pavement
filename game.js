@@ -44300,7 +44300,9 @@ if (_qsp.get('fpscap') !== '0' && !_qsp.has('bot')) app.ticker.maxFPS = 65;
 // All of it lives in xr.js, fetched only under the flag; ?xremu=1 fakes a Quest 3 in a desktop browser.
 if (_qsp.get('xr') === '1') {
     import('./xr.js')
-        .then((m) => m.offerXR({ app, setPad: (p) => { _xrPad = p; }, emulate: _qsp.get('xremu') === '1' }))
+        .then((m) => m.offerXR({ app, setPad: (p) => { _xrPad = p; }, emulate: _qsp.get('xremu') === '1',
+            // the laser clicks in menus and the paused panel only: in a race the trigger is the gas pedal
+            pointerOn: () => state.gameState !== 'playing' || settingsOpen }))
         .catch((e) => console.warn('[pavement-pursuit] ?xr=1 failed to load', e));
 }
 

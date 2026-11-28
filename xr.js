@@ -10,18 +10,32 @@
 // session.requestAnimationFrame, and the 65 fps cap is lifted (the Quest runs 72/90 Hz; a cap would halve it).
 // Everything is restored when the session ends.
 //
+// THE STEREO SCREEN (ADR 262 route A, #267): when the 3D view is live, each eye gets its own render. game.js's tiltEye(e)
+// moves the camera e world px sideways (the camera only pans, so a sideways pair is exactly what it can do) and re-poses
+// the models and signs; the world buffer is drawn once in the tick and shared. To spend one extra stage render a frame,
+// not two, the eyes alternate: the tick renders the eye the camera was left at, the extra pass renders the other. Each
+// eye's image is shifted sideways by what tiltEye returns, so the two converge on the player's car (it sits at the
+// screen's depth; nearer things stand out, the road ahead sinks in). The separation is set each frame so that the far
+// distance (where the camera's shift is all disparity) lands XR_FAR_M apart on the screen: under the ~6.4 cm between a
+// player's eyes, which no stereo picture may pass (the eyes would have to diverge). ?xrdepth= sets it in cm (default 3.5;
+// 0 = one picture for both eyes); ?xreye= pins the separation in world px instead. The HUD is drawn in both pictures, so
+// it sits at the car's depth.
+//
 // ?xremu=1 loads Meta's IWER (Immersive Web Emulation Runtime) first and fakes a Quest 3, so all of this can be
 // driven from a desktop browser without the headset. Dev only.
 
 const IWER_URL = 'https://cdn.jsdelivr.net/npm/iwer@2.8.0/+esm';   // pinned, like every other dependency
 
 const SCREEN = { dist: 2.2, width: 2.6, y: -0.05 };   // metres, in the 'local' space (origin = the head at session start)
-const STICK_PICK = 0.05;                                // the stick pushed further wins axis 0/1 (either hand steers)
+const STICK_PICK = 0.05;
+const _xq = new URLSearchParams(location.search);
+const XR_FAR_M = Math.max(0, +(_xq.get('xrdepth') ?? 3.5) || 0) / 100;   // metres apart on the screen at infinity
+const EYE_PIN = _xq.has('xreye') ? Math.max(0, +_xq.get('xreye') || 0) : null; // world px between the eyes, pinned                                // the stick pushed further wins axis 0/1 (either hand steers)
 
 let _btn = null;
 
 /** Show the ENTER VR button when the browser can run an immersive-vr session. */
-export async function offerXR({ app, setPad, pointerOn, emulate }) {
+export async function offerXR({ app, setPad, pointerOn, eye, emulate }) {
     if (emulate) {
         const { XRDevice, metaQuest3 } = await import(IWER_URL);
         const dev = new XRDevice(metaQuest3);
@@ -39,11 +53,11 @@ export async function offerXR({ app, setPad, pointerOn, emulate }) {
     _btn.style.cssText = 'position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:9000;' +
         'font:700 18px/1 system-ui,sans-serif;letter-spacing:.08em;padding:14px 28px;border:2px solid #fff;' +
         'border-radius:10px;background:#0E0E0Ecc;color:#fff;cursor:pointer';
-    _btn.addEventListener('click', () => { enterXR(app, setPad, pointerOn).catch((e) => console.warn('[xr] session failed', e)); });
+    _btn.addEventListener('click', () => { enterXR(app, setPad, pointerOn, eye).catch((e) => console.warn('[xr] session failed', e)); });
     document.body.appendChild(_btn);
 }
 
-async function enterXR(app, setPad, pointerOn) {
+async function enterXR(app, setPad, pointerOn, eye) {
     const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local'] });
     _btn.style.display = 'none';
 
@@ -58,6 +72,8 @@ async function enterXR(app, setPad, pointerOn) {
 
     // The headset paces the game: stop Pixi's own clock and lift the 65 fps cap for the session.
     const ticker = app.ticker, cap = ticker.maxFPS;
+    let cur = 0;                             // the eye (world px) the 3D camera was left at by the last extra pass
+    let perPx = 0;                           // last frame's convergence shift per world px of eye: sizes this frame's eyes
     ticker.stop();
     ticker.maxFPS = 0;
 
@@ -66,18 +82,35 @@ async function enterXR(app, setPad, pointerOn) {
         setPad(foldPads(session.inputSources));
         const aspect = app.canvas.width / app.canvas.height;
         ptr.update(frame, space, aspect);    // before the tick, so a click lands on this frame
-        ticker.update(time);                 // sim + Pixi render, exactly as a normal frame
+        ticker.update(time);                 // sim + Pixi render, exactly as a normal frame — at the eye the camera was left at
         const pose = frame.getViewerPose(space);
         if (!pose) return;
+        // The tick's picture is eye `cur` (0 = no live 3D camera: one picture for both). The extra pass renders the other.
+        const first = cur >= 0 ? 1 : 0;        // texture slot: 0 left, 1 right
+        draw.upload(app.canvas, first);       // read the canvas in the same task Pixi drew it
+        let shift = [0, 0], stereo = false;
+        const sep = EYE_PIN ?? (perPx > 0 ? XR_FAR_M / (perPx * SCREEN.width) : 3);
+        if (eye && sep > 0) {
+            const h = Math.min(40, sep) / 2, next = cur > 0 ? -h : h;
+            const sh = eye(next);
+            if (sh !== null) {
+                perPx = Math.abs(sh / next);  // screen share per world px of eye offset (changes with the zoom)
+                app.render();
+                draw.upload(app.canvas, next > 0 ? 1 : 0);
+                shift = next > 0 ? [-sh, sh] : [sh, -sh];
+                stereo = true;
+                cur = next;
+            } else cur = 0;
+        }
         const layer = session.renderState.baseLayer;
         gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
         gl.clearColor(0.04, 0.04, 0.05, 1);
         gl.clear(gl.COLOR_BUFFER_BIT);
-        draw.upload(app.canvas);             // read the canvas in the same task Pixi drew it
         for (const view of pose.views) {
             const vp = layer.getViewport(view);
             gl.viewport(vp.x, vp.y, vp.width, vp.height);
-            draw.quad(view.projectionMatrix, view.transform.inverse.matrix, aspect);
+            const i = !stereo ? first : view.eye === 'right' ? 1 : 0;
+            draw.quad(view.projectionMatrix, view.transform.inverse.matrix, aspect, i, stereo ? shift[i] : 0);
             laser.draw(view.projectionMatrix, view.transform.inverse.matrix, ptr.rays);
         }
     };
@@ -86,6 +119,7 @@ async function enterXR(app, setPad, pointerOn) {
     session.addEventListener('end', () => {
         setPad(null);
         ptr.release();
+        if (eye) eye(0);                     // the camera back where the solve puts it
         ticker.maxFPS = cap;
         ticker.start();
         draw.dispose();
@@ -259,11 +293,11 @@ function makeScreen(gl) {
             gl_Position = uProj * uView * vec4(aPos.x * uSize.x, aPos.y * uSize.y + ${SCREEN.y.toFixed(3)}, -uSize.z, 1.0);
         }`;
     const fs = `#version 300 es
-        precision mediump float; in vec2 vUv; out vec4 o; uniform sampler2D uTex;
-        void main() { o = vec4(texture(uTex, vUv).rgb, 1.0); }`;
+        precision mediump float; in vec2 vUv; out vec4 o; uniform sampler2D uTex; uniform float uShift;
+        void main() { o = vec4(texture(uTex, vec2(vUv.x - uShift, vUv.y)).rgb, 1.0); }`;
     const prog = link(gl, vs, fs);
     const u = (n) => gl.getUniformLocation(prog, n);
-    const uProj = u('uProj'), uView = u('uView'), uSize = u('uSize'), uTex = u('uTex');
+    const uProj = u('uProj'), uView = u('uView'), uSize = u('uSize'), uTex = u('uTex'), uShift = u('uShift');
 
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
@@ -274,30 +308,34 @@ function makeScreen(gl) {
     gl.enableVertexAttribArray(aPos);
     gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
 
-    const tex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);   // the screen is smaller than the canvas: mip it
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const tex = [0, 1].map(() => {           // one picture per eye (mono uses one of them for both)
+        const t = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);   // the screen is smaller than the canvas: mip it
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        return t;
+    });
 
     return {
-        upload(canvas) {
-            gl.bindTexture(gl.TEXTURE_2D, tex);
+        upload(canvas, i) {
+            gl.bindTexture(gl.TEXTURE_2D, tex[i]);
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
             gl.generateMipmap(gl.TEXTURE_2D);
         },
-        quad(proj, view, aspect) {
+        quad(proj, view, aspect, i, shift) {
             gl.useProgram(prog);
             gl.bindVertexArray(vao);
             gl.uniformMatrix4fv(uProj, false, proj);
             gl.uniformMatrix4fv(uView, false, view);
             gl.uniform3f(uSize, SCREEN.width / 2, SCREEN.width / 2 / aspect, SCREEN.dist);
             gl.activeTexture(gl.TEXTURE0);
-            gl.bindTexture(gl.TEXTURE_2D, tex);
+            gl.bindTexture(gl.TEXTURE_2D, tex[i]);
             gl.uniform1i(uTex, 0);
+            gl.uniform1f(uShift, shift);
             gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         },
-        dispose() { gl.deleteTexture(tex); gl.deleteBuffer(buf); gl.deleteVertexArray(vao); gl.deleteProgram(prog); },
+        dispose() { tex.forEach((t) => gl.deleteTexture(t)); gl.deleteBuffer(buf); gl.deleteVertexArray(vao); gl.deleteProgram(prog); },
     };
 }

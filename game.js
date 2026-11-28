@@ -41473,6 +41473,10 @@ function applyZoom() {
 const _tiltMat = new Matrix();                    // the buffer's render transform: un-squashes the world layers to world scale 1
 const _tiltRest = { x: 0, y: 0, kx: 1, ky: 1, px: 0, py: 0 };   // the world layer's rest position and its squash (the shake reads them)
 const _tiltCam = {};                              // this frame's solved camera (_tiltSolve's out-param)
+// ADR 262 route A (#267): a stereo eye, world px to the right of the solved camera. It moves the camera, not the world:
+// the shader's ground origin and nadir (_tiltApply) and every camera-relative x (tiltProject and kin, the models' uCam)
+// read it. 0 except inside an XR frame (tiltEye).
+let _tiltEyeX = 0;
 let _tiltU = null, _tiltShader = null, _tiltHRT = null, _tiltHRoot = null, _tiltHLayer = null;
 let _tiltHEmpty = false;   // ADR 256: the last heights pass put nothing (only ever true under ?flatwork=1)
 const _tiltHPool = [], _tiltRel = new Matrix();
@@ -41559,13 +41563,32 @@ function _tiltApply(px, py, cy) {
     const i00 = c00 / det, i01 = c10 / det, i02 = c20 / det;
     const i11 = c11 / det, i12 = c21 / det, i21 = c12 / det, i22 = c22 / det;   // i10 = i20 = 0
     // compose with ground → buffer UV: u = x/W + 1/2, v = (carBY + s_c − s)/H
-    const vN = (B.carBY + o.sc) / B.H - dv, uN = 0.5 + du, P = _tiltU.uniforms.uS2B;   // column-major for GL
+    const vN = (B.carBY + o.sc) / B.H - dv, uN = 0.5 + du + _tiltEyeX / B.W, P = _tiltU.uniforms.uS2B;   // column-major for GL
+    o.i21 = i21; o.i22 = i22;   // tiltEye moves uN without re-solving
     P[0] = i00 / B.W; P[1] = 0;                 P[2] = 0;
     P[3] = i01 / B.W + uN * i21; P[4] = -i11 / B.H + vN * i21; P[5] = i21;
     P[6] = i02 / B.W + uN * i22; P[7] = -i12 / B.H + vN * i22; P[8] = i22;
     const N = _tiltU.uniforms.uNadir; N[0] = uN; N[1] = vN; N[2] = 1 / Hc; N[3] = TILT_HMAX;
     const hv = _tiltU.uniforms.uHazeV, head = B.carBY - TILT_AHEAD;
     hv[0] = (head + Math.max(1, tiltTune.haze)) / B.H; hv[1] = head / B.H; hv[2] = 0.06;
+}
+// ADR 262 route A (#267): move this frame's camera to eye e (world px right of the solved camera) and re-pose what it
+// projects (the uniforms, models, signs; _tiltFrame without redrawing the heights, which are world-space), ready for one
+// more stage render. Returns the screen-x shift, as a share of the canvas width, that puts the player's car back where the
+// solved camera had it (the eyes converge on the car), or null when no live camera is on screen (2D, a menu).
+function tiltEye(e) {
+    if (!_tiltU || !_tiltLiveNow || !_tiltStat.live) { _tiltEyeX = 0; return null; }
+    const o = _tiltCam, d = (e - _tiltEyeX) / TILT_BUF.W, P = _tiltU.uniforms.uS2B, N = _tiltU.uniforms.uNadir;
+    P[3] += d * o.i21; P[6] += d * o.i22; N[0] += d;
+    _tiltEyeX = e;
+    // _tiltModels advances the ADR 257 stamp the night pass matches on; this pass belongs to the same frame, so it
+    // re-runs on the stamp the tick's pass started from (and leaves it where the tick left it).
+    const st = _tmStamp;
+    _tmStamp = st - 1;
+    _tiltFrame(false);
+    _tmStamp = st;
+    const kc = o.f / Math.max(1, o.sc * o.sn + o.Hc * o.cs);   // the car's screen scale: logical px per world px
+    return viewport.scale.x * kc * e / app.screen.width;
 }
 // Flat: the buffer shown 1:1 (the world sits in its top-left WIDTH × HEIGHT, drawn by the normal applyZoom path).
 function _tiltFlat() {
@@ -41753,7 +41776,7 @@ let _tfrLayer = null;
 const _tfp = { x: 0, y: 0 };
 const TFL_CAP = 160, TFL_W = 9, _tflRows = new Float64Array(TFL_CAP * TFL_W);   // the far road's strides this frame: screen y, paint alpha, layer y, left, right, lane lines, 3 lane xs
 function _tiltFarPt(wx, ly, out) {   // tiltProject without its clamp to the ring, for a point on the ground
-    const o = _tiltCam, x = projectWorldX(wx) / _tiltRest.kx - TILT_BUF.W / 2, sd = TILT_BUF.carBY + o.sc - projectWorldY(ly) / _tiltRest.ky;
+    const o = _tiltCam, x = projectWorldX(wx) / _tiltRest.kx - TILT_BUF.W / 2 - _tiltEyeX, sd = TILT_BUF.carBY + o.sc - projectWorldY(ly) / _tiltRest.ky;
     const d = Math.max(1, sd * o.sn + o.Hc * o.cs), k = o.f / d;
     out.x = WIDTH / 2 + k * x; out.y = HEIGHT / 2 - k * (sd * o.cs - o.Hc * o.sn);
     return out;
@@ -41822,7 +41845,7 @@ function _tfrTFlush(T, parent) {
     T.mesh.visible = T.ni > 0;
 }
 function _tiltFarPtH(wx, ly, h, out) {   // _tiltFarPt for a point h world px above the ground (the camera is h lower)
-    const o = _tiltCam, x = projectWorldX(wx) / _tiltRest.kx - TILT_BUF.W / 2, sd = TILT_BUF.carBY + o.sc - projectWorldY(ly) / _tiltRest.ky, hc = o.Hc - h;
+    const o = _tiltCam, x = projectWorldX(wx) / _tiltRest.kx - TILT_BUF.W / 2 - _tiltEyeX, sd = TILT_BUF.carBY + o.sc - projectWorldY(ly) / _tiltRest.ky, hc = o.Hc - h;
     const d = Math.max(1, sd * o.sn + hc * o.cs), k = o.f / d;
     out.x = WIDTH / 2 + k * x; out.y = HEIGHT / 2 - k * (sd * o.cs - hc * o.sn);
     return out;
@@ -42473,7 +42496,7 @@ function _tiltModels() {
     if (ml) _cfWxFrame();
     const o = _tiltCam, gl = gameplayLayer;
     // tiltProject's constants: x = layer x + camX, s = camS − layer y (see its first two lines)
-    const camX = -gl.pivot.x + gl.position.x / _tiltRest.kx - TILT_BUF.W / 2, camS = TILT_BUF.carBY + o.sc + gl.pivot.y - gl.position.y / _tiltRest.ky;
+    const camX = -gl.pivot.x + gl.position.x / _tiltRest.kx - TILT_BUF.W / 2 - _tiltEyeX, camS = TILT_BUF.carBY + o.sc + gl.pivot.y - gl.position.y / _tiltRest.ky;
     const lit = _nl.lightsOn > 0.001, glow = lit ? nightGlowTune.otherCar * _nl.lightsOn : 0;
     const add = (spr, x, y, rot, sc, fall, desat) => {
         const cell = spr ? _cnCells.get(spr.texture) : undefined;
@@ -42605,7 +42628,7 @@ function projectWorldX(wx) {
 // has left it (a sign as the camera reaches it): past the bottom edge tiltProject runs on in a straight line, which let
 // a near sign slide down the screen instead of sweeping past. out.d is the depth; under ~1 the point is at the camera.
 function _tiltProjRaw(wx, wy, h, out) {
-    const o = _tiltCam, x = projectWorldX(wx) / _tiltRest.kx - TILT_BUF.W / 2, s = TILT_BUF.carBY + o.sc - projectWorldY(wy) / _tiltRest.ky;
+    const o = _tiltCam, x = projectWorldX(wx) / _tiltRest.kx - TILT_BUF.W / 2 - _tiltEyeX, s = TILT_BUF.carBY + o.sc - projectWorldY(wy) / _tiltRest.ky;
     const hc = o.Hc - h, d = s * o.sn + hc * o.cs, k = o.f / Math.max(1, d);
     out.k = k; out.d = d; out.x = WIDTH / 2 + k * x; out.y = HEIGHT / 2 - k * (s * o.cs - hc * o.sn);
     return out;
@@ -42617,7 +42640,7 @@ function tiltProject(wx, wy, h, out) {
         out.x = lx; out.y = ly; out.k = gameplayLayer.scale.x; return out;
     }
     const o = _tiltCam;
-    const x = lx / _tiltRest.kx - TILT_BUF.W / 2, s0 = TILT_BUF.carBY + o.sc - ly / _tiltRest.ky;
+    const x = lx / _tiltRest.kx - TILT_BUF.W / 2 - _tiltEyeX, s0 = TILT_BUF.carBY + o.sc - ly / _tiltRest.ky;
     const s = Math.max(o.sc - o.behind, Math.min(o.sc + o.ahead, s0));
     const hc = o.Hc - h, d = Math.max(1, s * o.sn + hc * o.cs), k = o.f / d;
     out.k = k;
@@ -44302,7 +44325,8 @@ if (_qsp.get('xr') === '1') {
     import('./xr.js')
         .then((m) => m.offerXR({ app, setPad: (p) => { _xrPad = p; }, emulate: _qsp.get('xremu') === '1',
             // the laser clicks in menus and the paused panel only: in a race the trigger is the gas pedal
-            pointerOn: () => state.gameState !== 'playing' || settingsOpen }))
+            pointerOn: () => state.gameState !== 'playing' || settingsOpen,
+            eye: tiltEye }))   // ADR 262 route A: the 3D camera per eye
         .catch((e) => console.warn('[pavement-pursuit] ?xr=1 failed to load', e));
 }
 

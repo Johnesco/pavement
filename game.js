@@ -1072,6 +1072,10 @@ const DIRECT2D = _direct2dQ !== '0' && tiltTune.on && tiltTune.degPin === 0 && !
 // ADR 247 Amendment 2: not under the direct draw, which has no lifted cars to fall in front of: the rain falls in the world, as the
 // column's did (on the A51 in night + rain that held the column's frame time; in front it cost more).
 const TILT_AIR = tiltTune.on && !DIRECT2D && _qsp.get('tiltair') !== '0';
+// ADR 263 (#252) — `?worldhz=30`: in 3D the world buffer renders every second frame, and between the camera pass slides
+// the buffer it has by the road's scroll and the pan since it was drawn (_w30, in _tiltApply). A trial: off = unchanged.
+const WORLD30 = tiltTune.on && !DIRECT2D && _qsp.get('worldhz') === '30';
+const _w30 = { skip: false, n: 0, s: 0, px: 0, has: false, skips: 0 };   // this frame keeps the last buffer · frame parity · the scroll and pan it was drawn at
 // ADR 241 (#191) — CARS AT SCREEN RESOLUTION. DEFAULT ON since 2026-11-18 (the owner's fold); ?carsfull=0 = the cars in
 // the low-res buffer with the road, as before. On a buffered tier the cars' copies (_carLitLayer)
 // and everything stacked above them in the night overlay leave the low-res world buffer for a layer above its picture
@@ -12586,8 +12590,12 @@ window.addEventListener('gamepaddisconnected', () => {
     if (!_padCount) { padReleaseAll(); padToast('GAMEPAD DISCONNECTED'); } // unplugged mid-hold: never strand a key down
 });
 
+// In a VR session (ADR 259, xr.js) the Touch controllers arrive folded into ONE standard-mapping pad,
+// set once a frame by the XR loop; it wins over any Bluetooth pad. null outside a session.
+let _xrPad = null;
 // First connected pad. Entries can be null even after a connect event, so null-check.
 function activePad() {
+    if (_xrPad) return _xrPad;
     if (!_padCount || !navigator.getGamepads) return null;
     const list = navigator.getGamepads();
     for (let i = 0; i < list.length; i++) if (list[i] && list[i].connected) return list[i];
@@ -41530,6 +41538,14 @@ function _tiltApply(px, py, cy) {
     const o = _tiltSolve(_tiltZ(), cy, _tiltCam);
     _tiltStat.live = true; _tiltStat.Hc = o.Hc; _tiltStat.sc = o.sc; _tiltStat.ahead = o.ahead; _tiltStat.behind = o.behind;
     if (!_tiltU) return;
+    // ADR 263: a frame that keeps the last buffer looks at it where the ground has gone since — du across (the pan), dv
+    // along (the scroll, sub-row included). A frame that draws notes where it was drawn.
+    let du = 0, dv = 0;
+    if (WORLD30) {
+        const top = roadAt(0), sNow = top ? top.wy + state.scrollAccum : 0;
+        if (_w30.skip && _w30.has) { du = (px - _w30.px) / B.W; dv = (sNow - _w30.s) / B.H; }
+        else { _w30.s = sNow; _w30.px = px; _w30.has = true; }
+    }
     // Ground → screen on (x, s, 1), with h = 0 — its third row is the depth, so the exact inverse returns
     // (x, s, 1)/depth: w > 0 in front of the camera, w ≤ 0 above the horizon (the sky).
     const W2 = WIDTH / 2, H2 = HEIGHT / 2, f = o.f, sn = o.sn, cs = o.cs, Hc = o.Hc;
@@ -41543,11 +41559,11 @@ function _tiltApply(px, py, cy) {
     const i00 = c00 / det, i01 = c10 / det, i02 = c20 / det;
     const i11 = c11 / det, i12 = c21 / det, i21 = c12 / det, i22 = c22 / det;   // i10 = i20 = 0
     // compose with ground → buffer UV: u = x/W + 1/2, v = (carBY + s_c − s)/H
-    const vN = (B.carBY + o.sc) / B.H, P = _tiltU.uniforms.uS2B;   // column-major for GL
+    const vN = (B.carBY + o.sc) / B.H - dv, uN = 0.5 + du, P = _tiltU.uniforms.uS2B;   // column-major for GL
     P[0] = i00 / B.W; P[1] = 0;                 P[2] = 0;
-    P[3] = i01 / B.W + 0.5 * i21; P[4] = -i11 / B.H + vN * i21; P[5] = i21;
-    P[6] = i02 / B.W + 0.5 * i22; P[7] = -i12 / B.H + vN * i22; P[8] = i22;
-    const N = _tiltU.uniforms.uNadir; N[0] = 0.5; N[1] = vN; N[2] = 1 / Hc; N[3] = TILT_HMAX;
+    P[3] = i01 / B.W + uN * i21; P[4] = -i11 / B.H + vN * i21; P[5] = i21;
+    P[6] = i02 / B.W + uN * i22; P[7] = -i12 / B.H + vN * i22; P[8] = i22;
+    const N = _tiltU.uniforms.uNadir; N[0] = uN; N[1] = vN; N[2] = 1 / Hc; N[3] = TILT_HMAX;
     const hv = _tiltU.uniforms.uHazeV, head = B.carBY - TILT_AHEAD;
     hv[0] = (head + Math.max(1, tiltTune.haze)) / B.H; hv[1] = head / B.H; hv[2] = 0.06;
 }
@@ -44280,6 +44296,14 @@ const MAX_SIM_DT = 1 / 30;
 // rather than the thing holding the harnesses up. It stays: harnesses must own their own pacing.
 if (_qsp.get('fpscap') !== '0' && !_qsp.has('bot')) app.ticker.maxFPS = 65;
 
+// ?xr=1 — ENTER VR on a headset (ADR 259, #268): the game as a screen, the Touch controllers as the pad.
+// All of it lives in xr.js, fetched only under the flag; ?xremu=1 fakes a Quest 3 in a desktop browser.
+if (_qsp.get('xr') === '1') {
+    import('./xr.js')
+        .then((m) => m.offerXR({ app, setPad: (p) => { _xrPad = p; }, emulate: _qsp.get('xremu') === '1' }))
+        .catch((e) => console.warn('[pavement-pursuit] ?xr=1 failed to load', e));
+}
+
 // ?b26=0 — flatten every build-26 tune in one place (the objects live all over the file, so this
 // runs here, after all of them exist and before the first frame). See B26_ON for the rationale.
 if (!B26_ON) {
@@ -45671,6 +45695,9 @@ app.ticker.add((ticker) => {
 
     stepDynamicZoom(dt);
     if (tiltTune.on) _stepTiltFov(dt);   // ADR 237 Amendment 2: the zoom picker picks the camera's lens
+    // ADR 263: decided before the camera's matrix is built. Every second frame of a live race under the pitched camera with
+    // the models on keeps the last world buffer (the shell's own counter: presentation, not sim).
+    if (WORLD30) _w30.skip = _tmLive && tiltTune.deg > 0 && _w30.has && (state.gameState === 'playing' || state.gameState === 'raceEnd') && (++_w30.n & 1) === 1;
     applyZoom();
     _tpF = _tpAdd('sZoom', _tpF);
     // Screen shake — render-only camera kick on the world layer (HUD/touch are siblings, so they
@@ -45726,8 +45753,10 @@ app.ticker.add((ticker) => {
         const worldLive = state.gameState === 'playing' || state.gameState === 'raceEnd' ||
             state.gameState === 'gallery' || // genome lab / road catalog: the road changes as you tune, so re-bake every frame
             (state.gameState === 'title' && _titleDemo); // attract mode renders the live world too
-        if (tiltTune.on) _tiltFrame(worldLive || _bufFlush);   // ADR 237: the camera's per-frame uniforms + the car heights
-        if (worldLive || _bufFlush) {
+        if (_w30.skip && (_bufFlush || !_tiltLiveNow)) { _w30.skip = false; if (_tiltLiveNow) _tiltApply(_appliedCamX, carY(), _appliedCamY); }   // ADR 263: a scene change draws, and the matrix goes back to "drawn now"
+        if (_w30.skip) _w30.skips++;
+        if (tiltTune.on) _tiltFrame((worldLive || _bufFlush) && !_w30.skip);   // ADR 237: the camera's per-frame uniforms + the car heights
+        if ((worldLive || _bufFlush) && !_w30.skip) {
             const sc = _solidScissor(_solidCut());   // ADR 246 Amendment 2: the rows under a solid deck are never drawn
             if (_tiltLiveNow) app.renderer.render({ container: _gameRoot, target: _lowResRT, clear: true, transform: _tiltMat });
             else app.renderer.render({ container: _gameRoot, target: _lowResRT, clear: true });
@@ -45801,7 +45830,7 @@ window.__pixi = {
     trailTune,                                   // live tire-mark dials (slipFull / brakeFull / rubFull / gate / pitch) — console tuning only; no script reads it yet
     tierFns: () => ({ stepTraffic, stepRivals, stepCar, stepPhysIsland, stepItems, scrollItemsByPx, renderRoad, renderProgressRadar, updateNightLighting, _buildRoadMesh, stepChaser, stepNearMiss }),   // #128 dev: the hot functions themselves, for a %GetOptimizationStatus probe (Chrome --js-flags=--allow-natives-syntax)
     tiltTune,                                    // ADR 237 (?tilt=1): { deg, fov, carH, slices, haze, side, sky, … } — live; the buffer was sized at load
-    tilt: () => ({ on: tiltTune.on, live: _tiltStat.live, direct: _directOn, buf: { ...TILT_BUF }, res: _lowResRT ? _lowResRT.source.resolution : null,
+    tilt: () => ({ on: tiltTune.on, live: _tiltStat.live, direct: _directOn, world30: WORLD30 ? _w30.skips : null, buf: { ...TILT_BUF }, res: _lowResRT ? _lowResRT.source.resolution : null,
         fov: +tiltTune.fov.toFixed(1), picker: state.zoomLevel, zoom: +_tiltZ().toFixed(3), camH: +_tiltStat.Hc.toFixed(1), sc: +_tiltStat.sc.toFixed(1), ahead: Math.round(_tiltStat.ahead), behind: Math.round(_tiltStat.behind),
         horizonY: Math.round(HEIGHT / 2 - ((HEIGHT / 2) / Math.tan(tiltTune.fov * Math.PI / 360)) / Math.tan(Math.max(1e-6, tiltTune.deg * Math.PI / 180))),
         cars: _tiltStat.cars, signs: _tiltStat.signs, models: _tiltStat.models, air: TILT_AIR, cabinCells: _thFor.size }),   // ADR 237 debug: the solved camera, the buffer and how many cars got height this frame

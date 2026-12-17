@@ -129,7 +129,7 @@ const _qflag = (name) => !!(_aqs && _aqs.get(name) === '1');
 const _qflagOn = (name) => !(_aqs && _aqs.get(name) === '0');   // a FOLDED voice: on unless ?name=0
 // Per-frame inputs the sim doesn't hand audio. game.js writes them beside the updateAudio call, and only
 // while the voice that reads them is on. edge < 0 = not supplied (the ground voice falls back to onGrass).
-const audioIn = { tier: 0, top: 0, edge: -1, kind: 'grass', wet: 0, rain: 0 };   // rain: ADR 182's rain bed (0–3, 0 in snow)
+const audioIn = { tier: 0, top: 0, edge: -1, kind: 'grass', wet: 0, rain: 0, loose: 0 };   // rain: ADR 182's rain bed (0–3, 0 in snow) · loose: ADR 299, 0 = dry hard road, 1 = wet, snowy or unpaved
 
 // ── ADR 191: PARK SILENT VOICES (default since 2026-11-04, ?audiopark=0 off, #139) ─────────────────────────────────────────────────
 // A gain of 0 silences a voice but does not stop it: every oscillator, noise loop, filter and shaper above it is
@@ -630,6 +630,7 @@ function initAudio() {
     for (const g of [engineGain, rumbleGain, screechGain, scrapeGain, windGain, oceanGain]) _park(g, sfxBus);   // ADR 191
     _park(sirenGain, sfxBus, () => audioCtx.currentTime < _dispatchUntil);   // the dispatch cue / kill fade owns it until then
 
+    _loadTires();      // ADR 299
     audioCtx.resume(); // first-gesture unlock
     startMusic();      // kick off the looping track on this same first gesture
 }
@@ -653,6 +654,7 @@ function hushSustained() {
     if (_ev) _ev.out.gain.value = 0;   // ADR 103's voices — the engine, the ground (its layers, so nothing eases back in from a stale level)
     _hushGround();
     if (_burnV) { _burnV.env = 0; _burnV.out.gain.value = 0; }   // ADR 182 (rain + draft are weather: hushWeather)
+    _hushTires();   // ADR 299
     if (_rivalEngines) for (const v of _rivalEngines) if (v && v.gain) { v.gain.gain.value = 0; v.car = null; }   // drop the held car too, or a voice resumes on a car from the last race
     hushWeather();
 }
@@ -677,6 +679,7 @@ function fadeSustained(f) {
     fade(engineGain); fade(rumbleGain); fade(screechGain); fade(scrapeGain); fade(oceanGain);
     if (_ev) fade(_ev.out); if (_gv) fade(_gv.out);   // ADR 103's voices
     if (_rainV) fade(_rainV.out); if (_draftV) fade(_draftV.out); if (_burnV) { _burnV.env *= f; fade(_burnV.out); }   // ADR 182's
+    if (_tireV) fade(_tireV.out);   // ADR 299
     if (_rivalEngines) for (const v of _rivalEngines) if (v && v.gain) {
         const nv = v.gain.gain.value * f;
         if (nv < eps) { v.gain.gain.value = 0; v.car = null; } else v.gain.gain.value = nv;   // …and release the car once it's silent, exactly as hushSustained does
@@ -696,7 +699,8 @@ function hushWeather() {
     if (_draftV) _draftV.out.gain.value = 0;
     _parkTick();   // ADR 191 (hushSustained ends here too)
 }
-function resumeAudioForPlay() {
+function resumeAudioForPlay(tier) {
+    if (orderToneTune.on && audioCtx) _orderPrep(tier);   // ADR 298: this race's engine, built here and not in its first frame
     if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
 }
 
@@ -1104,12 +1108,90 @@ const ENGINE_TIERS = [
     { name: 'A · race',  cyl: 8, idle: 1100, red: 8800, gears: [0.20, 0.35, 0.50, 0.65, 0.80, 1.03],
       harm: [1, 0.8, 0.7, 0.6, 0.5, 0.42, 0.34, 0.27, 0.2, 0.15, 0.1, 0.07], half: 0.22, crank: 0.06, roar: 1.2, drive: 3.2, lp: [600, 3400], pops: 1.2, whine: 0.05 },
 ];
+// ── ADR 298: THE TONE MEASURED FROM RECORDINGS (default since 2026-12-17, ?realengine=0 = ADR 103's tone, #312) ─────────────────────────────────
+// Each table is the level of every half-order of the crank (0.5, 1, 1.5 … 64) at 8 rev steps, off and on the throttle,
+// measured offline from CC0 recordings: numbers, not audio (ADR 298 names the sources). It replaces only the TONE: the gearbox,
+// load, level, damage, shift cut and pit wobble are ADR 103's and serve both. The numbers are polished (Amendment 2): phases
+// searched for the least roughness, the beating notes between the firing ones turned down, the firing notes lifted up high.
+// tools/sound/engine/ builds them: change them there, never here.
+//   rpm: the rev steps · noise: [off, on] dB under the tone, and its band in Hz
+//   trim: [off, on] dB per rev step, what makes the table as loud as ADR 103's engine in dBA
+//   data: base64 of 2 loads × 8 steps × 128 levels, 0.4 dB a step down from `peak`, then 128 phases in 1/256 turns
+// Read once: the flag picks which nodes get built.
+const orderToneTune = { on: _qflagOn('realengine') };
+const ORDER_HALVES = 128, ORDER_STEPS = 8;
+const ORDER_TONES = [   // by engine tier, as ENGINE_TIERS
+    { name: 'Escort Mk3', rpm: [855, 1175, 1614, 2218, 3047, 4187, 5753, 7904], peak: 23.7, noise: [-15, -19, 540],
+      trim: [[-28.8, -27.6, -25.3, -22.0, -20.2, -18.6, -17.4, -16.5], [-17.7, -17.6, -17.0, -15.9, -15.1, -13.2, -12.1, -10.9]],
+      data: 'TEM+AC4kMhdJREYhOz08IDw2QTBJSU5MVVpgUWBdX1VgYGNSYmRqXmtscFxxbW9hdHF3ZHh8emd8fHhqfHx+bH5+gnGCgIRxhISEcoiKjHmMkI5/kZKUgZKYloSWm5qHmJiYiJianIibnp6MnqCei56gno2goKCNoKCik6WkpJNGPTgCMi9FJE5CQBs5RU45V1JZQVpXW1JhZmxXbWptXG5ucVlucndkd3h8ZHx6fGyAfoJwhoqKdoyKiHmMjI58kI6SgpKSlIKUlJSCmJqciJyeno2eoKKPnqSikaKmppOlpKWTpaaok6aqqpiqrKqYrK6sm66urpyvr7Cis7KyokI2RQVAOEEZTU1UOlxibTxlY2ZCc3F2WnJyfVl8dHZifn6EbIKMjnuMjI52kYiKfpSSloSanJ6JoJ6ei56anIyenp6NoKCgkKClnoueoKaUqqyum6yysJ+wuLKbs7i2o7Kus5+ytrigs7ayoLa2s5+ztrahtra2o7q2tqW6uLqkOTc1IkYrRjFmaG4vUWJiQ2tsc05qZGZccICIcoR+hnOGjJJwio6Ufo6SnIablpiInpuch6KmoJGmqKKRsLCymrKvs520srKYsLCyl7Kzs5WztrKktrO6n7K4uKO8vL6ivb28qLy8vKm9vMCqvsDEqsDAvae6vLyiuLrArMLExq0wNlAQRVJiQWtlbUR0c3hYfnB8W4CAinGSkZF6mJubg5aSkXmRlJiEpqKihaWoqpCopq6Tqq+wkq6qqJWopqiPqqislqqqrpSwrK6Ytri6n7a4uJ66uLyguLy8pLq+vKK8vbyiurq8oLrAwKa+wr2iwMLApsLCwqnExMSuxMTCri5ISRlgVmpJdHh8TXp+gmKMiI5tko6UfZicooGgnqKFoKCgh6amqo+qrqyOrKiqkq+ssJKytrKYtrCskrO0tJu4rrietrK4m7i0tpu2vb6iusC6pMK8xKfAxsamxMbGrMbGwqvGxManyMrKrczMzK7MzsqszMzIrszKyrLQzM64KD9PJ19abj5+eoBNfoaMYJCIkGWRjpR6m6ClfqSeoICgoKJ8nqKoiKiqrIisqqqOrqywkLCzs5S0s7CUs7KzlbSzuJq2triauri4mry9wJ6+wMCkwMLEpcDGxKfEx8apxMTEqcTExqjExsaqxMbCqMLEwqfCwsCmwMDCq8LCwKk5QWEqbGZ4S4yKjlmKkpZnnJaebpyYm3qeoqiAqqaoh6ioqoSmqq+Orq+yjrKwsJS0sriYury8nL28up68uryevbzAo768vqK+vbyhwMDCpMDCwKfAwMKnvcLApr7CwKi+vb6ovsDCqsLGxq/GyMawx8rIs8rKyrbMzM690tDQv21JQAE3LzQUQzZCIEQzOB5GOUY5VkxYR2RYXUtlVWFQaWBjUmteY1dwYWheeGtzY3xtdWR8dnhngHh8bYB8gG+EgoRxhoKGc4qKjHqOjI5/lJSUhJaYloSbm5yInJyeiZ6goI2ioqSPoqKkkKKippOkpKaUpqiol6qoqpmsrK6baEQ5BDw7RyJJNTwaQzxKOGJVX0xoW2ZNb2RpUXNjb1d3bnJZeWxwXnxudGeEeIBuiHqCcYqEiHaOiIx+koySgZaUloOYlJiEm5uci56eno+kpaSTpqamkqioqpWqqqyWqqysmq6vsJuvsLCdsLCyoLKytqO2tramuLi6qLy8vapgPDsITERGGkI5TTNdUls/bF9pT3NmclJ7cHVWfmx4XYJ4fGKEeHxrinqCdZSGkH2YipKAmJKWhZyWmomemJ6LoJ6gjKKeooylpKaSqKiomK+wsJyys7KctLS2n7a4uKC4uLiiuLq6obi4uKG2trqiuLi6o7q6uqW8urymvb3AqFU3MRNKOUApWExZN1hZY0J1am9SfG53V354fGGIeoRpiIaKcI6EinaWio5+npKahKCSmIWgmpyJpZ6ij6iiqJGqqKqPqqqqka+srJSwsK6Xsq+ymra0spe0trSas7a4nLa4uJ26uLydvLy6oby8vaK9vLyhvr3ApcC9wKfExMSoYUdeEklTZzNrZm1Eenl8T4h8hFyUiJFtm5SYe5yYoH+ioqaEqKKihK+orIyyr66StrCylrqytpO6tLiavLq+nsC9wJ3AvsKexsbGosbGxKnHxsqpzsrKqsbK0KnKzMqnzM7MrdDQ0qvOztKvyNDQr8rO0K7S1NSu1NTQr9DQ1rNMUVIcZ2FxQHVrekWCdIBVlIaSbJuMnnCklJxxpJKkeq+iqoCwnKJ9rpqggbCiqoa0oqyFs6yyirqwtpG6sriSvLi6krq2upC9uryWvry8mcTExJ3GxsScx8fKn8rKzKHMzs6mztDQps7O0KjOztCpztDUrNLU0q/U1Niy19jYtU5BQy1mZ2U4dmZ0ToR+hGWajpR2oJaYd6ilonysoJx3opucb6Wion6sqKiHuLCzibaysI24trCNtLiyjba8uI64uriQvL68l7zCwpvCx8SfxMzHocbKx6LKysqkyszMpMrKzKXKzsynysrKp8jIyqnKxsamyMjIp8fGxqbHxMalWUdiK3RwekeGeopXkoiRXqWYom6omqRprKCkbK6eqHOwpqp2sKKme7KiqIK4rLOIvK60i7y2uI7AuLyTwLq+lcK+wJjCvcCZwsLCnsTCwqHGxsSjxsbEocTExqLExMSiwsTGp8bIyqvIysquysrOs8zM0LbQ0tK71NTWvtjY2sIr4u5XNmz0+Yn4MCOg0+njdFznMuJ4R06H5Eb7lC3d9k91UUbNfugZgGRpVx48TtVttfHqDnD13u535VzwXiPKB8YYYFutsmF5tZJjgw5u8K0U3VuQccLrpGQx7A7k0uVyzsdUkXKS2uV9d9a/xGPqV76RbxtsLwPTKDUohYXgMw==' },
+    { name: 'six, Escort exhaust', rpm: [765, 1060, 1468, 2034, 2817, 3902, 5406, 7488], peak: 22.44, noise: [-15, -19, 540],
+      trim: [[-29.3, -27.9, -25.1, -22.7, -20.2, -18.6, -17.6, -15.3], [-20.6, -20.2, -19.2, -18.1, -16.2, -13.7, -12.2, -11.2]],
+      data: 'Vz48NzQAMTIsQUUiS0tBQj0ZNzlCR0w1VFVPV1hAWFdUWVlQXF9iZ2hVaWlmaGlaamtqbGxXamxtcHNic3NzdndieHh1d3dpenx5fn5ugIGEg4R0hoaGhIR3h4iGiIl6iouKjY2AjY6Nj49/kJCPj5CAkpSVl5eGl5eZmZmLmppONjMxNQM+QjdDQRtCREJLTjFQU1hZXD5eX1hfYEJgYF5jY1Rnam1xcllzc29xcl9zdHN2dmB1dnh8fW5+gICDhG+FhoOFhniJioiMjXyPkJOSk4KUlJORkYSUlJKUlYWWlpWYmIqYmJeZmYmZmZmYmYmbnZ6goZChoqSjpJalpkUsLzJAEUI9LTtEKVpdWV5cNllaYGJkQWhpYmlpRmpqZ2tsWnBzdnp8Y35+e35+bICCgYSEboOEhoqLe4yNjZCRfJGRjpCQgZOUkpaWhJiYm5qbip2dnZubjZ6fnqCgkKGioaSklKSko6WlkqSko6KikKSmpqiolaioqaipmKmpQSo1R0sQPkZFWV86aWtma2o+aGlvcXNKdXZweHhVent4fX9tg4aKjpB2kZGOkJB8kZKRk5N8kZKUmJmHmpucn6CJoaGfoaGQpKWjp6eTqKiqqamUqqmopqaUqKimqKiUqKmoqquYqqqpq6yXrKysq6yXrrCxs7Sds7O1tLShtbY4K0VGQhlXXFJiZz1zdXF1dERyc3l8f1eDhX+Gh2OIiYaKi3eOkZSYmXyampiam4Wdnp2goIWenp+io4yio6OlpoqlpaKjpI6mp6WpqpKrrK+ur5awsK+trZevsK6wsJiwsa+yspyxsbCyspqysrGxsZq0tba4uJ63uLm5uaS6uis1PD9VJFtfV2hsPHd6dXt7THt9g4WIX4qLhYuMY4yNi5CRepWYnJ+gfp+empubgJucmp2dfJucnqGjiaOkpKeoiKiopaamjqipp6qrkKysr66vlK+vrqysla+vra+vlrCxr7Kzm7KzsrS0mrW0tLO0mra4uLq7n7q6vLu8o7y9LThBWWAoZ2phcnhJhYmFiopXh4iNj5Jll5iSmZlql5aSlpZ4mZueoqR+paWho6ODpKSjpaWBo6OlqKmMqaqqrK2Lra2qrKySr7CusrOVtLW4t7iauLi4tbWbt7i2uLiduLm3urqhubm4ubmfubm4t7eeubq6vLyiurq7urqjuro7M1hhay1xdW+Ch1eTlZCUlWCUlpqbnGicnJWcnGydnZqen4Cho6apq4OrqqepqYqqqqmsrIiqq62wspSys7O1tpS2tbK0tJu2t7S4uJ25uby6up+6ubi1tJ61tbK0s5yzs7Gzs5+ys7K0taC2tra2tqK6u72/wKrAwMLCw7LExXhaQj43Ajk6N0RGIEdGND07GD5AOEVKM1xeUl5fSWRkWGNkS2prX2ZmT21uXmtsVXFyaW5vV3JzZ21uXHZ2aHBxZH1/c3x8a4KCdX5+boOEfoKDc4iJg4eIeouMh4yNfY+QjpCQgJKSj5OTgpWWlZeXiJiZmJiZjJ2en5+fkKCgcFI6ODgFRkpCR0IYPj81R00wV1pPWFo8ZmhaZWdMbW5hbm5QdXVqcXFTd3hodHVae3tzeHhffX1yeHlngoN1fX9xio2Biot6kZGEjY19kpONkZGClpeRlZWImJmTmJmJm5uZm5uLnJ2ZnZ2Ln5+eoKCRoqKioqOWqKmqqqqbrKxlSDQ4QhJJRDc+RCZUVkpYWjRfYFZgYj5vcmNucE92dml1dlR9fXN5elyBgnOAgWaHiICFhmyKin+FhnSOj4GJinyVl4uUlIKamo2VlYOam5SYmYeen5meno+iop6jo5GlpqOmppOoqKSnp5KpqaipqZaqqaipqZitrq6trpqurmFFOk1MEEVNUFxfN2NkWGZoPW5wZW9wR3x/cn1+XYWHe4eIZ5CRhoyNb5SVhZKSdZiYj5SVeJmZjZOTfpydkJiaiKWnnKSljqurnqamj6qqo6enj6urpampk6urpqqrkqytqqytkq6uqq6vk7CxsLKymbS0s7O0nbi5urm6oLu7WUdLTEQaXmNdZWg6bm9jcHFCeHpveX1Vio2BjI1slJWIlJVwm5yRl5d0nZ6PnJ57pKScoaKApqWZnp6BpaWXn5+EqqufqKiIra2gqamKrq6orK2OsbKssLCTs7Ous7OUtbWytLSVtbWytbWVt7e2uLiaubm4uLmdvb6/vr6gwMBMUUJFVyViZ2JrbTlydGh2eUuBg3mDhluSlIeRkmqYmo6anG+io5ienXCiopKennGiopmennKjo5ednnimp5mhooCsrqKqq4WwsKKqqoavr6isrYmxsquvr46ys66zs4+1tbO1tZG2t7O3t5K5urm6u5i8vLu7vJvAwcLBwZ/Cwk1TRl5hKG5xa3R3Rn+DdoWHU42Og4yPXJ2gk56ea6KilJ+fZ6WlmqChaqeomKWlcaqqoaamc6qpnaOjeKusnqWmf7Gzp6+whrW2qbGxiba3sLS1jLm6s7e4kbq6tbq6k7y8ubu7lry8uLy8lr29vL29nL69vLy8nb/AwL+/oL+/W01cZmwtd3x4g4ZSjI6BjpFWmZuPl5haoqOWoKFnp6mcp6hsra2hp6dvra2dqap2r6+nrKx6sbClq6uAs7Smra6Iubqut7ePvLyutraSurqzt7aUurqztraXt7extrWXtraztLSXtbWytreaubq5u7ykvr6+vr+rxMXHxsexyMkydzl3XAtBIWAD6ICghz1gEn94EwAOvQ/cgd1tIiSnevddEEgUAV6Zi+12cUMrMR0XVEd1lQKAzX/0q24tGQ8mNVdmkBtitie7RPLNlHIx/jFaTH+6RX3NZwuZIBksvtLCMR0giflPnFcwimIMRvm6DRoCZ8FapyhWrwt5nIIuuw==' },
+    { name: 'S63 AMG', rpm: [675, 944, 1321, 1847, 2584, 3614, 5056, 7072], peak: 14.83, noise: [-17, -20, 700],
+      trim: [[-21.5, -19.9, -16.9, -14.9, -12.3, -10.7, -9.2, -8.5], [-13.6, -12.2, -11.3, -10.2, -8.3, -6.4, -6.3, -3.6]],
+      data: 'k3FUTjY2Nh0iHCYhIR8mHiglLCMnLSomLzEyLzQ7OT0+P0JHSk5ORE5QT09SUlJHU1dYV1ZWWUNWV1hXWl1eRV9jYmJmZmdKaGpqbGxsalducXFybnFuVHR0cHRydnRadnh4enZ4dl52enZ4cnR0WHp2cXh0dnpcdHJ2dnZ4eFqKZ0tDMi4mACEaLygmKy0nMTA7KTU8PjJHTE5KUVtSTFlUVlpcXFtHW1xZT11fWktjaGdnZ2pwUWxwbnBwcXRUcXRybnR2dFZ0dnRxcmxwWnB0dHRscGxUdHhwcm52dlZ2enh6dnZ4YXp8dnx4dHhefn54gHyAhGd+foB8gIKAZ31bPzUjICQQGSUxLDAxPTVKR1FKUFVTQFhaVVJaWl1KX2NgZ2dubFRncGpucHBwWXJwcHJucXFWbnBscHBsbFZwcHBwcXBwUHJwcXRxcWxednh4fHR4cFx2eHZ6dnx2XXiAeIB2fnhjdH58gHx6gF2AgniGgICEZoJ+foKCiIRic1YzMSQiLA8pMz4+SEtXSVtTU09XWk1AYmdnanFucFh0dHJ4cHJwWXJwcmhsbmxWZ3B2dHBydFR0cHJ2dnZ2Xnh4eHh2enpaeHh4fHZ4dmJ8gHp+fHp6YYB8fnx8hIJlhISIioaKhm+IjIyKiIiIaZCKhJKGkJByioiKkI6OknBlUC0zIys0JTtDUlJSUlcwWmBqZGZ0cE1ucHFnaHRoVmNjZ2pxcHBQbnRwcG5wdFdxeHZ2dnR4WnJ2cXZ0enZYdnx4en58fF6AgICAeoCAZIiCgoaAgoBiioiAhISKim2IjoqMjI6MdZKUjpSOkpJwmJiWnJSann6amJqcmpycflIvJS4nN0U1UU1ZWl1eZ0tuanBkY2ZmQGxnZ2Zqbm5Rbmpsbm50cE9xcW5xcHJxVnJ6enh6eHxcenp6eHqAgl5+fn58gISEYoKEhIaKiIhvho6QjoyQjGuQkpCWlJSUcpSWmpqUmJZ5mpyYmpSYmHqcmJicmp6ce5yaoKCioKV+TjEoOTZPVC9ZYGxjZmJjPl5ibGJmbmpLbnBsbHB0cFNwcXB4eHp6V3p0dnZ6dnZefHqCfHqChmR+hoaCioSObYiOioqKiJBkjJKQjoyQjnWOkpKUkJSQbpSQkpaUlpZ1lp6cnp6gnHuinJicmJyigaqloKKgpKyFpqWorKqwqIk3NTZPRlBdNWBeZmBgYGdCamZuY2ZsakZwcXJwdHp2WHZ0dnp8gIBegIKCgoSEhGiGioqIiIiMaoiKioqMjpBujpCQjpKSlG+UlpSWlpaWfJicnJ6anJp8oKKeoqCkpIWlqqiqqKqoj6yvrK6qrK6OtLCutLC0uJi0sra4uLq6m4dwTkYvLikkIxobHBkdKSQwIiklKS0sJCspKi4zNDc4PUVDRU1HTkdQT0lSUlJOQ1ZRUVVSVFdBVVdWWVthXkliYmRgYmZuTmdqbHJxbnJVbnF2bm5xdllxenp6eHZ6Ynh+gHh+enpdenqAeHx6eGB2enp4dn52XnaAenp8gHphfWVDOikkGBUfHB8hHiMwKzgrMjA2PD01QkBESU1OT0VSWFRUWlNZRVlZU1taXVpFZGJiZmRmbE9qbGpubnRxWnRxcm5wcnhYcXJyeHZydFducnZubnB0V252dnZ0cnhfdnp+dnx4el18eoB6fnx8ZHp+fn58hHxkfoaCgoSIgmlyWjkzGhwYGSElJycmLj89TENLTFFUVj1TUVFSV1laQl5mZGRsZ25TbmxicG5salNwbGxubmpxU2xubm5wdHFXcHBubHBxeFFwdHR6eHR4WXJ4enZweHpddH6Afnh8gGZ2hIB6hICAY4J6iH6EhIBpfoCEgoCIgGmCiIaGio6KZ2dNLyQYHR4gKywyOj5GVUZgUlhTWF5dPWBgYmZqbGxSbnRwbnRscVZwbGZsampmT25qamxsbHFTbnFwcXJ4dlt4dnZxdHZ+WnZ4eIB+enxceHx+eHh6gGB8hISEgoKGaoSKjIaMiIppjIqQio6Mim+Kjo6OipKMb46WkpKUmJJ0WUwnKSUiJjBBQUhPSU5YQ2labGhscXBPbGpnamhsZk9obGxsbmRwU3JuanRwcGxScHFucXJwcVNwbnBxcnp2Wnh8fHx6foJhen6CiIaEgmB+goaAgICIYIaKjIiIhIxsjJKUjpCQkHCWlJqUnJiUeJSclpiSnpp4mqSemqComIRLNCUuJS49O01MT1JYXnBOdmhsZ2psZkJjYGNqamxuUXJ0bHB4cHRXdHZwcXJ6cFJ8dnR6dnx+V3qAen6AhoJhhoSCgoCGjmOIioqSlI6Sao6SlJCSlph1kpqcnJyYnnmenqScoJqedZ6eopygoKB8nqKioJ6mnn2grqamqq6sh0MyIDEsSkYpW15mZmZqbEt0ZGZkbHRwRmxqZ3BycHBMbHp4cXx6gFl8enh+fHx8VISAgIKEhohgipCMkIyUkm6UjpKIjJCabpCUlJqYlJptlJqekpaWnneaoKWgoKKig6Kqr6WsrKqBqqqwqK6sqoywr7CysLawjbS5trm6uLaWLjcySkJKUz5jYF5dWmBsSXRmbGdscG5DbmxucXR2dlB4fnp6gnyCXoSEfoaGhoJgioaGioiIjGSKjoqOjpSSbpSSlJCSlpxwlpiaoJ6coHiaoKKcnqClf6CoqqqopqyMqrC0rLKvsI2ysriytra0l7S4uLi0vbiaucK9vcDEwKJ+SZFRRJr5uopknKTPKZwSCXj2Zu6HLDCWXzkg/NS0+WtGHH+sbUNa6bFese9lMFcXyj5QmOqD1K1ENKzj34LQm80VPUO4vibY36l9vsW27KvNNGme/flF1vG8lTEdjDgqWGlDQ0Pe0hWkDjuM068XlN+hUBHeaQjvWiAdCdR4ng==' },
+    { name: 'flat-plane V8, S63 exhaust', rpm: [990, 1360, 1869, 2568, 3528, 4848, 6661, 9152], peak: 20.96, noise: [-18, -24, 540],
+      trim: [[-21.7, -20.4, -17.8, -15.4, -13.7, -13.7, -12.8, -11.8], [-13.7, -13.4, -12.8, -11.9, -10.6, -9.8, -10.0, -10.3]],
+      data: 'bE5FKURBOAA5OTscQURIIVFWVzdZXF03YF9jU2ltbkZvb29dbWxtR25ub2xzdHZfenx/gYaJimuLi4uKioqKcoqKi4yLi4puh4aHjYqMjHaLi4uPjY2Nc42OjZKMjI15j5CRl5KTlH6VlpacmJmZg5qamZ+XlpeEmZqaoJqamoVmSEAlNz4+CEFDRidOUlgzZ21vT3Bxb0BsaWxacHR2SXp8fm6AgYJahISFgIWFhm6IiYqKjpCPb46OjYyLiolyiouLjYyNjHGLi42UkZSUf5SUlZqYmZl+mZmYnZeXmISampuhnJ2dh56en6WgoaGLoqOiqKCfoI6io6OqpKSkkF4+OBk7REYRS09VO2RpbkF2eXhWdnZ2RHh5fW2FiIlci4uLeoqJiF6GhYWAhISFbYeIi4yRk5R0lZWVlJSTk3uUlJWWlpaVeZSTlZuZm5uEm5ucoZ+goIShoaGloKChjKSlpqyoqamRqqussa2urpWvsK+1raytl6+wsLawsLCYUjcrGz9JThxcYmdJbG5wPHqBg2SGhoZRg4GDcIWGhleFhoZ1hoeHXYiJiYSJiotxjY6QkZWYmHaYmJiXl5eXfJiZmpybnJx8m5udpKGkpIqkpKWqqKmpiqmpqa2oqKmQrK2utLCxsZaztLW7t7i5nrq7usG5uLmhvL29w729vaRDJS0gRlZhKGdnaEpzeX9KiYyLaIaEgUt9fH9uhYiJWYuMjHuLi4tdi4uMh42Nj3GRk5aXnJ+geqChoKCfn5+AoKGho6Oko4Gjo6Wsqq2tkK6vsLWztbWTtra2urW1tpq4ubrAu7u8nr29vsO/wMGiwcLBx7++v6TBwsLJwsLDpkMsOC9dbW0pcHd+YIWGh06KjIxsjIyLUomHinmPkZJdlJWWhZeYmWaampqWm5udeZ+gpKWqra6Er7CwsbGxso+zs7S2tba2j7S0try6u7ybvLy9wsDBwZzBwcHGwcDBo8TFxszHyMmpysvM0s7Pz6/R0dDXz87QtNLT09rU1NW4LCw+PmJqcTJ8fHtYe36CSYqOjmyMjIpNiYiMfJOWl1uZmpqJm5ucZp6goZ2jpKV/qKmsrbG0tIe1tbS0tLO0jrW1tri3uLiOt7a5v73AwJ/BwcPIxsfIo8nJyc7JycqtzM7O1dDR0rTU1NXb2NnZvNvb2+HZ2drB3N3e5d7f38YuNlRDa3x+NXl5fV6DhYlKkJSVdZeXllOTkpaGnqGjaaepqZiqqqpzqqurp6ysrYewsrS1ur2+kr/AwMDAwMGewsPExsbHx6PGxsjPzdDQtNHS09jW2Ni42dra39ra28Pe3+Dm4uPky+Xm5+3p6uvT7O3s8+vq7Nnw8fL69PX24o1vXipNQjsBP0JCG0VGRx5MT1E1VFdcNmVoaVFoaG1EdXh3YHRxdFB5fHxtfX2BWYeKiXuHhohkjZCPhI2LjWyQkpGJjYuMbY6PjYmHhYdvjY+NjYeEiHSRlZOTkZCSe5aYlpiTkZN+l5mYnJeWl4KbnZygmpqbiJ2enaSdnZ6JhmhYJkA+QQhIS00mUVNXMGJmaE1rbG4+cnJxWG9vdEeAhoZxhoaJY4+RkYKQj5BolJaUhI6MjWmRkpCFjYuMbJCSkYmOjY9wkpSSj46Mj3iWmZeXkpCUgJygnp6cmpyFoKKgoZ2bnYegoqGkn56fiqOlpKmjoqOQpqenraenqJN+X1EaQ0VJEVJXWzlna209cXJxU3BxdEJ9gYJrg4OIWZCUk3yPjY5mkZKRgY6Mj2eTlpSGkY+SbZeZmI2VlJZzmpyakpeWl3WanJqXlZOWe5yfnZ6Zl5uDo6impqSjpouqrKusqKaojqyurbCrqqySsLGxta+ur5iys7O5srKzmHJYRBxISlAdYmpuR29vbzl1en1igYKET4iJiG6EgoVUi4+OeIyLjmWTlpWGlJOVaZmbmYuWlJZsmp2bkZmYmnGeoJ+YnZyed6Kkop+enJ99pqmnp6KgpIWssK+urKutjLK0s7Wwr7GRtbe2urW1t5e7vb3BvLu8n7/AwMbAwMChZEZGIE5WYyhtb29Jdnp+R4SFhGaBf4BJgoSEbIODiFORlZR9kZCSYpaYl4mXlpllnqCfkZybnmuipaSZoaCicKaop5+ko6V2qqyqp6elqICws7GyrqywjLi8u7u5uLqSvsC+wLu5u5a/wL/Dvb2+mMLEw8jCwcKexMXFy8XFxqBjTFAvZm1vKXeAhF6Hh4ZKhYWFaYaHiUyOj492jYyQU5menYicnJ9lpKaml6WkpmirrayeqqmrcrG0tKqysrR+uLq5sre2t4K7vLq3trS3ib3Avr+5t7uRxMjHxsTDxZjKzMrMx8bInczOzdHMy82l0dPS19HR0q7V1tbc1tbXs01MVj5qanMygoSBV35/gUKFh4dqhoaIQI6QkXmRkZVLnqKhi6Cgo2KprKyera2vbLS2taaxsLJytrm4rbW0tnq6vLuzube5gL2/vbu6uLuMwsXDxMC+wpjLz87OzMvOpNLV09XQz9Gs1dfX2tXV17Tb3dzh3Nvcvt/g4Ofh4eLDTlZrQ3N8gDV/gYNchoaHPoqNjnKQkZNCmJqag5ucoVissbCbr66wbrW3tqe1tbd0vL69r7q4u37Bw8O4wcDDjMjKycLHxsiYzM7NysnHy6XS1tTV0M7Ss9vg39/d3N+/4+bk5uLg4sbn6ejs5+bozuzu7vPt7e7Z8vT1/Pb3+OPZNRJzVi6YIi6GlFGQ4jD5QowK2RatbCttOPLVqydF3QQIo3xo1vyo8e+OkZAZKfIoVe+qI8wyvQYjx4RaHg4E/2Q/IOJJe9Bi5XgUaqD/7eaX9B/eK4esSlaklJX/wgu/MMK7cQHy5bpzz72uHsIuVKITS4OoZ9k6OAWpSDQYAw==' },
+];
+let _orderWaves = null;   // { tier, waves: [off[8], on[8]], trim: the same in gain } — one tier at a time: a wave holds a set of band-limited tables
+// 16 waves are too dear for a race frame (about 25 ms on the laptop), so the race set-up calls this through resumeAudioForPlay.
+function _orderPrep(tier) {
+    tier = Math.max(0, Math.min(ORDER_TONES.length - 1, tier | 0));
+    if (_orderWaves && _orderWaves.tier === tier) return _orderWaves;
+    const T = ORDER_TONES[tier], b = Uint8Array.from(atob(T.data), ch => ch.charCodeAt(0)), phase = b.subarray(2 * ORDER_STEPS * ORDER_HALVES);
+    const waves = [[], []];
+    for (let l = 0; l < 2; l++) for (let n = 0; n < ORDER_STEPS; n++) {
+        const re = new Float32Array(ORDER_HALVES + 1), im = new Float32Array(ORDER_HALVES + 1);
+        for (let k = 0; k < ORDER_HALVES; k++) {
+            const a = Math.pow(10, (T.peak - b[(l * ORDER_STEPS + n) * ORDER_HALVES + k] * 0.4) / 20), ph = phase[k] / 256 * 2 * Math.PI;
+            re[k + 1] = a * Math.cos(ph); im[k + 1] = -a * Math.sin(ph);
+        }
+        waves[l].push(audioCtx.createPeriodicWave(re, im, { disableNormalization: true }));   // the levels ARE the table
+    }
+    return (_orderWaves = { tier, waves, trim: T.trim.map(a => a.map(db => Math.pow(10, db / 20))) });
+}
+function _buildOrderTone(v) {
+    const o = v.order = { osc: [], gain: [], gAir: null, airBp: null, step: [-1, -1], load: 0, drift: 0, driftTo: 0, driftT: 0 };
+    v.mis = _gain(1, v.lp); v.health = _gain(1, v.mis);                       // the same two gains the damage code rides
+    // ⚠ Four oscillators in step: [load × 2 + (rev step & 1)]. Never _park one of these gains. A disconnected oscillator stops
+    // counting and would come back out of phase with the rest, and the blend would cancel. v.out parks the four together.
+    for (let i = 0; i < 4; i++) { o.gain[i] = _gain(0, v.health); o.osc[i] = _mkOsc(); o.osc[i].frequency.value = 8; o.osc[i].connect(o.gain[i]); }
+    const t0 = audioCtx.currentTime + 0.02; for (const q of o.osc) q.start(t0);
+    o.gAir = _gain(0, v.health); o.airBp = _filt('bandpass', 600, 0.6, o.gAir); _loopSrc(_pinkBuf, o.airBp);
+    _engineHealthNodes(v);
+    _park(v.out, sfxBus);
+    return v;
+}
+function _driveOrderTone(v, rpm, loadNow, dt) {
+    const o = v.order, T = ORDER_TONES[v.tier], W = _orderPrep(v.tier), R = T.rpm, last = ORDER_STEPS - 1;
+    const x = Math.max(0, Math.min(last - 1e-4, Math.log(rpm / R[0]) / Math.log(R[last] / R[0]) * last)), n = x | 0, w = x - n;
+    const low = _clamp01(1 - rpm / (R[last] * 0.4));
+    const load = (o.load += (loadNow - o.load) * frLerp(7, dt));              // the tone turns more slowly than the gearbox cuts: a shift is a swell, not a switch
+    o.driftT -= dt; if (o.driftT <= 0) { o.driftT = 0.35 + Math.random() * 0.5; o.driftTo = Math.random() * 2 - 1; }
+    o.drift += (o.driftTo - o.drift) * frLerp(3, dt);                         // the revs wander slowly, more at idle: any faster is a flutter. Here and not on detune (audio-rate pitch costs as much again)
+    const f = Math.max(1, rpm * (1 + o.drift * (0.0012 + 0.005 * low)) / 120);  // one period = one cycle = two crank turns
+    let air = 0;
+    for (let s = 0; s < 2; s++) {                                             // s: this slot holds the even rev step, or the odd one
+        const step = (n & 1) === s ? n : n + 1, share = step === n ? 1 - w : w;
+        for (let l = 0; l < 2; l++) {
+            const i = l * 2 + s, g = share * (l ? load : 1 - load) * W.trim[l][step];
+            if (o.step[s] !== step) o.osc[i].setPeriodicWave(W.waves[l][step]);   // a slot changes step as its share passes 0
+            o.osc[i].frequency.value = f; o.gain[i].gain.value = g;
+            air += g * Math.pow(10, T.noise[l] / 20);
+        }
+        o.step[s] = step;
+    }
+    o.airBp.frequency.value = Math.max(250, Math.min(3000, T.noise[2] * (0.6 + 0.8 * rpm / R[last])));
+    o.gAir.gain.value = air * 10;                                             // ×10 brings the banded pink noise to the loudness of a table
+}
 let _ev = null;
 function _tanhCurve(k) { const n = 1024, c = new Float32Array(n), d = Math.tanh(k); for (let i = 0; i < n; i++) c[i] = Math.tanh(k * (i / (n - 1) * 2 - 1)) / d; return c; }
 function _buildEngineVoice() {
     const v = { tier: -1, gear: 0, rpm: 900, load: 0, cutT: 0, blipT: 0, prevThr: 0, popCD: 0, misT: 0.5, life: 1, waves: [], curves: [] };
     v.out = _gain(0, sfxBus);
     v.lp = _filt('lowpass', 800, 0.9, v.out);
+    if (orderToneTune.on) return _buildOrderTone(v);   // ADR 298
     v.post = _gain(0.5, v.lp);
     v.shaper = audioCtx.createWaveShaper(); v.shaper.oversample = engineVoiceTune.oversample; v.shaper.connect(v.post);
     v.pre = _gain(0.4, v.shaper);
@@ -1121,15 +1203,22 @@ function _buildEngineVoice() {
     v.half = _mkOsc();  v.half.type = 'triangle'; v.gHalf = _gain(0, v.sum); v.half.connect(v.gHalf);
     v.crank = _mkOsc(); v.crank.type = 'sine';    v.gCrank = _gain(0, v.sum); v.crank.connect(v.gCrank);
     v.roarBp = _filt('bandpass', 600, 1.0); v.gRoar = _gain(0, v.sum); v.roarBp.connect(v.gRoar); _loopSrc(_pinkBuf, v.roarBp);
-    v.roughLp = _filt('lowpass', 40, 0.7); v.gRough = _gain(0, v.health.gain); v.roughLp.connect(v.gRough); _loopSrc(_whiteBuf, v.roughLp);
+    _engineHealthNodes(v);
     v.whine = _mkOsc(); v.whine.type = 'sine'; v.gWhine = _gain(0, v.out); v.whine.connect(v.gWhine);
-    // Rod knock: a square at half crank speed through a narrow, high band rings as a metallic tick-tick.
-    v.knock = _mkOsc(); v.knock.type = 'square'; v.knockBp = _filt('bandpass', 2600, 14); v.gKnock = _gain(0, v.out); v.knock.connect(v.knockBp); v.knockBp.connect(v.gKnock);
-    for (const o of [v.main, v.main2, v.half, v.crank, v.whine, v.knock]) o.start();
-    _park(v.out, sfxBus); _park(v.gHalf, v.sum); _park(v.gRoar, v.sum); _park(v.gRough, v.health.gain); _park(v.gWhine, v.out); _park(v.gKnock, v.out);   // ADR 191
+    for (const o of [v.main, v.main2, v.half, v.crank, v.whine]) o.start();
+    _park(v.out, sfxBus); _park(v.gHalf, v.sum); _park(v.gRoar, v.sum); _park(v.gWhine, v.out);   // ADR 191
     return v;
 }
+// What damage adds, on either tone (ADR 103's or ADR 298's): rough running, and the rod knock, a square at half crank speed
+// through a narrow, high band that rings as a metallic tick-tick.
+function _engineHealthNodes(v) {
+    v.roughLp = _filt('lowpass', 40, 0.7); v.gRough = _gain(0, v.health.gain); v.roughLp.connect(v.gRough); _loopSrc(_whiteBuf, v.roughLp);
+    v.knock = _mkOsc(); v.knock.type = 'square'; v.knockBp = _filt('bandpass', 2600, 14); v.gKnock = _gain(0, v.out); v.knock.connect(v.knockBp); v.knockBp.connect(v.gKnock);
+    v.knock.start();
+    _park(v.gRough, v.health.gain); _park(v.gKnock, v.out);   // ADR 191
+}
 function _engineTier(v, tier) {
+    if (v.order) { v.tier = tier; v.order.step[0] = v.order.step[1] = -1; return; }   // ADR 298: its waves come from _orderPrep
     const T = ENGINE_TIERS[tier];
     if (!v.waves[tier]) {
         const n = T.harm.length + 1, re = new Float32Array(n), im = new Float32Array(n);
@@ -1149,7 +1238,7 @@ function _engineOverrun(T, now) {
 function _driveEngineVoice(dt, c) {
     const v = _ev || (_ev = _buildEngineVoice());
     const tune = engineVoiceTune;
-    if (v.shaper.oversample !== tune.oversample) v.shaper.oversample = tune.oversample;   // #139 fix 3, live from __pixi.soundPass.engine
+    if (v.shaper && v.shaper.oversample !== tune.oversample) v.shaper.oversample = tune.oversample;   // #139 fix 3, live from __pixi.soundPass.engine
     const tier = Math.max(0, Math.min(ENGINE_TIERS.length - 1, audioIn.tier | 0));
     if (tier !== v.tier) { _engineTier(v, tier); v.gear = 0; }
     const T = ENGINE_TIERS[tier], G = T.gears, nG = G.length;
@@ -1169,7 +1258,7 @@ function _driveEngineVoice(dt, c) {
     let g = Math.min(v.gear, nG - 1);
     if (g < nG - 1 && rpmIn(g) > T.red * tune.shiftUp && (thr > 0.15 || rpmIn(g) > T.red)) {
         g++; v.cutT = thr > 0.3 ? tune.cut : 0;                                       // the upshift: drive is cut for a beat
-        if (thr > 0.7 && T.pops >= 1 && Math.random() < 0.5) _burst(sfxBus, now + 0.02, 0.025, tune.pop, 900, 0.8);   // …and a big engine cracks on it
+        if (thr > 0.7 && T.pops >= 1 && Math.random() < 0.5) _burst(sfxBus, now + 0.02, 0.025, v.order ? tune.pop * 0.4 : tune.pop, 900, 0.8);   // …and a big engine cracks on it, softer over ADR 298's smoother tone
     } else if (g > 0 && rpmIn(g) < T.red * tune.shiftDown && rpmIn(g - 1) < T.red * 0.9) {
         g--; if (thr < 0.2) v.blipT = 0.12;                                            // a rev-matching blip on the way down
     }
@@ -1191,16 +1280,21 @@ function _driveEngineVoice(dt, c) {
     v.prevThr = thr;
     // ── the tone ──
     const f = Math.max(6, rpm * T.cyl / 120);
-    v.main.frequency.value = f; v.main2.frequency.value = f * tune.chorus;
-    v.half.frequency.value = f / 2; v.crank.frequency.value = rpm / 60;
-    v.whine.frequency.value = f * 5.3; v.knock.frequency.value = rpm / 120;
-    v.gHalf.gain.value = T.half * (0.5 + 0.9 * (1 - rpmN));                          // the lope shows most at low revs
-    v.gCrank.gain.value = T.crank;
-    v.roarBp.frequency.value = Math.max(180, Math.min(2600, f * 3.5));
-    v.gRoar.gain.value = T.roar * (0.2 + 0.8 * load) * (0.3 + 0.7 * rpmN);
-    v.gWhine.gain.value = T.whine * rpmN * rpmN * (0.4 + 0.6 * load);
-    v.pre.gain.value = 0.3 + 0.35 * load;                                             // more drive under load: harder, not just louder
-    let lp = T.lp[0] + (T.lp[1] - T.lp[0]) * rpmN * (0.45 + 0.55 * load);
+    v.knock.frequency.value = rpm / 120;
+    let lp = 16000;                                                                   // ADR 298's tables already hold their filter; this one is for the pit
+    if (v.order) _driveOrderTone(v, rpm, load, dt);
+    else {
+        v.main.frequency.value = f; v.main2.frequency.value = f * tune.chorus;
+        v.half.frequency.value = f / 2; v.crank.frequency.value = rpm / 60;
+        v.whine.frequency.value = f * 5.3;
+        v.gHalf.gain.value = T.half * (0.5 + 0.9 * (1 - rpmN));                          // the lope shows most at low revs
+        v.gCrank.gain.value = T.crank;
+        v.roarBp.frequency.value = Math.max(180, Math.min(2600, f * 3.5));
+        v.gRoar.gain.value = T.roar * (0.2 + 0.8 * load) * (0.3 + 0.7 * rpmN);
+        v.gWhine.gain.value = T.whine * rpmN * rpmN * (0.4 + 0.6 * load);
+        v.pre.gain.value = 0.3 + 0.35 * load;                                             // more drive under load: harder, not just louder
+        lp = T.lp[0] + (T.lp[1] - T.lp[0]) * rpmN * (0.45 + 0.55 * load);
+    }
     if (state.pitRepairActive) lp = Math.min(lp, 250 + 50 * Math.sin((state.pitRepairTimer || 0) * 4));   // the pit wobble, as the old voice does it
     v.lp.frequency.value = lp;
     // ── health: rough from 20%, misfiring from 45%, knocking from 65%, stalled when wrecked ──
@@ -1467,6 +1561,98 @@ function _driveMissingVoices(dt, sT) {
     }
 }
 
+// ── ADR 299: TIRES THAT FOLLOW THE GRIP (default since 2026-12-17, ?tiresound=0 = the old squeal, #313) ──────────────────────────────────────────────────────
+// The one sound effect that plays recordings: tires.mp3, five pieces of CC0 clips, cut by tools/sound/tires/build.py (change them
+// there, never here). Which one you hear, and how loud, is what the player's body says the tires are doing: the share of grip
+// spent (_gripUse) and the slide past it (_skid, the number the tire marks read), a locked axle, a launch spin, a shunt.
+//   loose: rubber squeals on dry, hard road only. On a wet, snowy or unpaved one the recordings give way to the old rough noise,
+//   at the same level for the same slide, so the grip is still there to hear.
+// Off, or until the file has arrived, the squeal is the old one, untouched.
+const tireVoiceTune = { on: _qflagOn('tiresound'), level: 0.112,   // as loud as the old squeal at its fullest, in dBA
+                        pitch: Math.max(0.5, Math.min(1.5, (+(_aqs && _aqs.get('tirepitch')) || 100) / 100)),   // ?tirepitch=85 = 15% lower
+                        top: 190, mps: 21, pxM: 27 };   // the race scaled to the clips' cars: `top` speed as `mps` metres a second, `pxM` px of slide to the metre
+// Seconds into tires.mp3: [start, length]. Printed by build.py.
+const TIRE_CUTS = { corner: [0.22, 9.05], spin: [9.54, 2.05], skid: [11.86, 0.64], lock: [12.65, 1.88], chirp: [14.63, 0.73] };
+const _TIRE_WIN = new Float32Array(24).map((_, i) => Math.sin(Math.PI * i / 23));   // overlapped by half these sum to an even level
+let _tireV = null, _tireAsked = false;
+function _loadTires() {
+    if (_tireAsked || !tireVoiceTune.on) return;
+    _tireAsked = true;
+    fetch('tires.mp3').then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.arrayBuffer(); })
+        .then(b => audioCtx.decodeAudioData(b)).then(buf => { _tireV = _buildTires(buf); })
+        .catch(e => console.warn('tires.mp3 did not load, so the old squeal plays:', e.message));
+}
+function _buildTires(buf) {
+    const v = { buf, g: {}, s: {}, l: { corner: 0, spin: 0, skid: 0, lock: 0 }, cut: 1300, rate: 1, quiet: 1, held: 0, next: 0, until: 0 };   // l: the levels, kept here because a parked gain can't be read back (ADR 191)
+    v.out = _gain(0, sfxBus);
+    v.lp = _filt('lowpass', v.cut, 0.4, v.out);
+    for (const k in v.l) v.g[k] = _gain(0, v.lp);
+    v.gChirp = _gain(0, v.lp);
+    for (const k of ['corner', 'spin', 'skid']) {
+        const [at, len] = TIRE_CUTS[k], s = v.s[k] = _mkNoise();
+        s.buffer = buf; s.loop = true; s.loopStart = at; s.loopEnd = at + len;
+        _tireRate(s, tireVoiceTune.pitch); s.connect(v.g[k]); s.start(0, at + Math.random() * len);
+    }
+    _park(v.out, sfxBus);   // ADR 191
+    return v;
+}
+function _tireRate(s, r) { s._rate = r; s.playbackRate.value = r * _ffwdMul; }
+// One piece of a clip, swelling in and out.
+function _tireShot(v, at, from, dur, to) {
+    const s = _mkNoise(), g = audioCtx.createGain(), r = tireVoiceTune.pitch;
+    s.buffer = v.buf; _tireRate(s, r);
+    g.gain.value = 0; g.gain.setValueCurveAtTime(_TIRE_WIN, at, dur);
+    s.connect(g); g.connect(to); s.start(at, from); s.stop(at + dur);
+}
+function _tireEase(v, k, to, up, down, dt) {
+    let l = v.l[k]; l += (to - l) * frFrac(to > l ? up : down, dt);
+    v.l[k] = v.g[k].gain.value = l < 1e-5 ? 0 : l;
+}
+function _hushTires() {
+    const v = _tireV; if (!v) return;
+    for (const k in v.l) v.l[k] = v.g[k].gain.value = 0;
+    v.gChirp.gain.value = 0; v.out.gain.value = 0; v.quiet = 1; v.until = 0;
+}
+function _driveTires(dt) {
+    const v = _tireV, T = tireVoiceTune, now = audioCtx.currentTime;
+    const ms = _clamp01((state.speed || 0) / T.top) * T.mps, hit = state.skidFx || 0;
+    const pedal = state.braking || 0, spin = state.peelSpin > 0.03 ? state.peelSpin : 0;
+    // Braking (owner, 2026-12-17: squeal when braking). A pedal all the way down is locked wheels, until the car has stopped: the sim's own
+    // lock-up (peelLock) fades with speed, and the squeal went with it. Short of that the tires squeal by how hard it is pressed.
+    const lock = Math.max(_sstep(0.03, 0.35, state.peelLock || 0), _sstep(0.9, 1, pedal) * _sstep(0.3, 1.5, ms));
+    const brake = _sstep(0.35, 0.9, pedal) * _sstep(0.5, 2.5, ms);
+    // How far the rubber is sliding sideways, m/s: the last of the grip creeps a little, past it the body's own number, levelling off.
+    const edge = Math.max(_sstep(0.75, 1, state._gripUse || 0), _sstep(0.15, 0.6, state.brakingAmount || 0)) * _sstep(1.5, 6.5, ms);
+    const slide = 0.4 * edge + 5.5 * (1 - Math.exp(-(state._skid || 0) / T.pxM / 4.5)) + 3 * hit;
+    const big = Math.max(_sstep(0.4, 2.7, slide), lock * _sstep(0.1, 1.2, ms), 0.75 * brake, Math.min(1, spin * 1.6), Math.min(1, hit * 1.1));
+    // The edge of grip is a quiet scrub; what is loud is sliding. A spin is heard on the verge too: a street start launches from it.
+    const heard = (0.22 * edge + 0.78 * Math.pow(big, 0.75)) * (state.onGrass && !spin ? 0.1 : 1) * _sstep(0.03, 0.6, ms + 5 * spin) * (1 - _clamp01(state.freeRev || 0));
+    const loose = _clamp01(audioIn.loose || 0), F = T.level * heard * Math.sqrt(1 - loose);   // the two sounds cross at equal power, so a damp road has no dip
+
+    _tireEase(v, 'corner', spin ? 0 : F * (1 - lock), 0.34, 0.13, dt);
+    _tireEase(v, 'spin', spin ? F : 0, 0.43, 0.13, dt);
+    _tireEase(v, 'skid', F * lock * _sstep(5, 14, ms) * 0.25, 0.43, 0.15, dt);   // the hiss of a fast skid, kept well under the squeal
+    _tireEase(v, 'lock', F * lock, 0.43, 0.15, dt);
+    v.rate += (1.05 - 0.12 * big - v.rate) * frFrac(0.1, dt); _tireRate(v.s.corner, T.pitch * v.rate);   // a bigger slide is a little lower, never higher
+    const open = lock > 0.1 || spin ? 1 : Math.pow(big, 1.5);                                              // a tire only just working is a dull sound
+    v.cut += (1300 + 9000 * open - v.cut) * frFrac(0.19, dt); v.lp.frequency.value = v.cut;
+
+    // The bite as a slide starts, once per slide.
+    const sliding = big > 0.25 && lock < 0.5 && !spin;
+    if (sliding && v.quiet > 0.5 && F > 0.2 * T.level) { v.gChirp.gain.value = F * 0.8; _tireShot(v, now + 0.01, TIRE_CUTS.chirp[0], 0.7, v.gChirp); v.until = now + 0.75; }
+    v.quiet = sliding ? 0 : v.quiet + dt;
+    // Wheels locked: the handbrake take, in pieces 0.16 s long laid over each other by half. Its first bite, then straight to where the
+    // squeal has come clear (0.55 s in) and along from there by the car's speed, to the stop.
+    v.held = lock > 0.1 ? v.held + dt : 0;
+    if (lock > 0.1 && ms > 0.2 && F > 0) {
+        if (v.next < now) v.next = now + 0.005;
+        const at = TIRE_CUTS.lock[0] + (v.held < 0.1 ? 0 : 0.55 + _clamp01(1 - ms / T.mps) * (TIRE_CUTS.lock[1] - 0.8));
+        for (; v.next < now + 0.12; v.next += 0.08) _tireShot(v, v.next, at + Math.random() * 0.04, 0.16, v.g.lock);
+    }
+    const l = v.l; v.out.gain.value = l.corner + l.spin + l.skid + l.lock > 1e-4 || now < v.until ? 1 : 0;
+    return 0.85 * heard * Math.sqrt(loose);   // the old noise's share; 0.85 matches its full level to the recordings'
+}
+
 function updateAudio(dt = 1 / 60) {
     if (!audioCtx) return;
     const c = car();
@@ -1522,9 +1708,10 @@ function updateAudio(dt = 1 / 60) {
     // …and a CONTACT SKID squeals too (state.skidFx, set in triggerImpactFx and decayed in stepCar): a
     // hard shunt scrabbles the tyres exactly like a lost-grip corner does, but produces neither cornering
     // slip nor braking, so the game's most violent moment used to be its quietest.
+    // ADR 299: with the recordings in, this noise is only what a loose road sounds like, and the tires say how much of it.
     {
         const skid = Math.max(0, (state.slip - 0.14) / 0.25);
-        const squeal = Math.min(1, Math.max(state.brakingAmount, skid, (state.skidFx || 0) * 1.1));
+        const squeal = _tireV ? _driveTires(dt) : Math.min(1, Math.max(state.brakingAmount, skid, (state.skidFx || 0) * 1.1));
         const screechTarget = squeal * 0.17;
         screechGain.gain.value += (screechTarget - screechGain.gain.value) * frFrac(0.3, dt);
         screechFilter.frequency.value = 520 + squeal * 540 + Math.sin(audioCtx.currentTime * 16) * 80; // low, warbling rubber skid
@@ -1781,6 +1968,7 @@ export {
     rivalEngineTune, sirenTune, sfxTune, scrapeTune, bumpSfxTune, scrapeLevel,
     audioIn, engineVoiceTune, groundVoiceTune, passTune, crashTune, popTune, ENGINE_TIERS, GROUND_KINDS,   // ADR 103
     rainVoiceTune, burnVoiceTune, draftVoiceTune, sfxBoom,   // ADR 182
+    tireVoiceTune,   // ADR 299
     sfxFireworkPop, engineVoiceInfo, tapBus, engineSilence,
     parkTune, parkInfo, latencyInfo,   // ADR 191 + #139 fix 2
 };

@@ -13,8 +13,47 @@
 
 // Same formula as the original game.js, with fallbacks so the module loads
 // cleanly in embeds/iframes where window dims aren't ready yet.
-const _winW = (typeof window !== 'undefined' && window.innerWidth) || (typeof document !== 'undefined' && document.documentElement.clientWidth) || (typeof screen !== 'undefined' && screen.width) || 540;
-const _winH = (typeof window !== 'undefined' && window.innerHeight) || (typeof document !== 'undefined' && document.documentElement.clientHeight) || (typeof screen !== 'undefined' && screen.height) || 960;
+// #280 — A PHONE IS SIZED FOR THE SHAPE ITS SESSION IS LAID OUT FOR, NOT THE WAY IT IS HELD AT LOAD. The shape is the
+// player's saved choice (ADR 245; game.js's LAND_PHONE reads the same key and the same `?orient=`), and a switch reloads
+// while the phone may still be the other way round: UPRIGHT chosen with the window still sideways got the short sideways
+// column for the session (a black band under the picture once turned), SIDEWAYS chosen upright got the tall one. So when
+// the saved shape and the held window disagree, the size is the screen's, turned to the saved shape. Null = no saved
+// shape, not a phone, or the automatic rule is off (`?wings=`, `?oneview=0`): the window as held.
+const _laidOut = (() => {
+    try {
+        if (typeof window === 'undefined' || typeof screen === 'undefined') return null;
+        if (!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches)) return null;
+        const q = new URLSearchParams(location.search);
+        if (q.has('wings') || q.get('oneview') === '0') return null;
+        const o = q.get('orient') === 'side' || q.get('orient') === 'up' ? q.get('orient') : localStorage.getItem('pavement_pursuit_orient');
+        if (o !== 'side' && o !== 'up') return null;
+        const side = o === 'side';
+        if ((window.innerWidth > window.innerHeight) === side) return null;   // held the way it is laid out: the window's own size
+        const a = Math.min(screen.width, screen.height), b = Math.max(screen.width, screen.height);
+        return a > 0 ? (side ? { w: b, h: a } : { w: a, h: b }) : null;
+    } catch (e) { return null; }
+})();
+const _winW = (_laidOut && _laidOut.w) || (typeof window !== 'undefined' && window.innerWidth) || (typeof document !== 'undefined' && document.documentElement.clientWidth) || (typeof screen !== 'undefined' && screen.width) || 540;
+// ADR 264 (#269) — AN UPRIGHT PHONE IS SIZED FOR THE FULLSCREEN WINDOW ITS FIRST TAP MAKES. The page loads with the
+// browser's bars showing (A51: 360×666) and the first tap takes fullscreen (360×800); sized from the window at load, the
+// column ended 134 CSS px above the screen's bottom for the whole session — a black band under the picture, the controls
+// on it. So where that tap will come (a real coarse pointer, fullscreen allowed and not yet taken, an upright window as
+// wide as the screen and 60–100 % of its height) the height is the screen's. Before the tap the fit contains the taller
+// column (side gutters on the title). Anything else keeps the window's height. `?fsfit=0` = as before, for one build.
+const _fsH = (() => {
+    try {
+        if (typeof window === 'undefined' || typeof document === 'undefined' || typeof screen === 'undefined') return 0;
+        const q = new URLSearchParams(location.search);
+        if (q.get('fsfit') === '0' || q.get('rotate') === '0') return 0;   // ?rotate=0: no first-tap fullscreen is asked
+        if (!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches)) return 0;
+        if (!document.fullscreenEnabled || document.fullscreenElement) return 0;
+        const w = window.innerWidth, h = window.innerHeight;
+        if (!(w > 0 && h > 0) || w >= h) return 0;
+        const sw = Math.min(screen.width, screen.height), sh = Math.max(screen.width, screen.height);   // iOS reports the upright pair whichever way it is held
+        return Math.abs(sw - w) <= 2 && sh > h && h >= sh * 0.6 ? sh : 0;
+    } catch (e) { return 0; }
+})();
+const _winH = (_laidOut && _laidOut.h) || _fsH || (typeof window !== 'undefined' && window.innerHeight) ||(typeof document !== 'undefined' && document.documentElement.clientHeight) || (typeof screen !== 'undefined' && screen.height) || 960;
 const _aspect = Math.min(_winW / _winH, 0.7);
 export const WIDTH = 540;
 // MAX_HEIGHT — the CEILING for the play-column height: the tallest playfield we ever fill to (≈ aspect
@@ -209,7 +248,7 @@ export const WRENCH_SIZE = 28;
 export const WRENCH_SPAWN_MIN = 8000;
 export const WRENCH_SPAWN_MAX = 18000;
 export const CASH_SIZE = 24;
-export const CASH_VALUE = 15;
+export const CASH_VALUES = [15, 20, 25, 30];   // a pile is worth one of these, an equal chance each (ADR 203, owner 2026-12-17)
 export const CASH_SPAWN_MIN = 4000;
 export const CASH_SPAWN_MAX = 10000;
 export const PIT_WIDTH = 50;
@@ -1284,6 +1323,9 @@ export function trySpawnTraffic(s, traffic, scrollPx, roadTop, diffScore, maxSpe
         1 + (rand() * (CAR_COLORS.length - 1) | 0),                                      // any non-blue rainbow hue (player owns 0)
         TRAFFIC_LANE_CD_MIN + rand() * (TRAFFIC_LANE_CD_MAX - TRAFFIC_LANE_CD_MIN)));    // (colour is rolled before the cooldown, as the literal did)
 }
+// ADR 296 (#305): a civilian's SIZE by colour slot, filled by game.js (empty under ?carsize=0 = every car is standard).
+// The slot fixes the body, so it fixes the size: nothing is drawn from the race's random stream.
+export const carSizes = [];
 // ONE SHAPE FOR EVERY TRAFFIC CAR (ADR 217, #128). Every traffic car is built here, and every field one can carry is
 // declared here, in this order, so all of them share one hidden class. Before, cars came from six literals and grew about
 // 35 more fields in whatever order things happened to them: 41 layouts among 43 cars in one race. V8 keeps its fast path
@@ -1310,6 +1352,8 @@ export function mkTrafficCar(x, y, speed, laneOffset, colorIdx, laneCD) {
         _est: undefined, _bub: undefined, exited: undefined, copYield: undefined, abreastYield: undefined, _ahead: undefined,
         _lampHit: undefined, _fanJoined: undefined, parked: undefined, fan: undefined, _B: undefined, _grass: undefined,
         hazards: undefined, _ss: undefined,   // ADR 225: hazard lights on (a car's own state), and the side street this car is parked across
+        _tmLast: undefined, _lookClk: undefined, _lookK: undefined, _markGap: undefined,   // ADR 282 (#287): four that were still added after birth
+        sz: carSizes[colorIdx],   // ADR 296: its own length and width (undefined = the standard car)
     };
 }
 
@@ -2076,7 +2120,7 @@ export function normalizeToBudget(g, startWy) {
         }
         g.peakSag = peakTrue;        // the TRUE sharpest corner — what the drivability contract is about
         g.peakSlope = peakM;         // and the steepest steady heading the road asks for
-        g._sTab = null; g._cpWy = null;
+        g._sTab = null; g._cpWy = null; _cxDrop(g);
         return g;
     }
     const sags = [];
@@ -2084,7 +2128,7 @@ export function normalizeToBudget(g, startWy) {
     let peak = 0; for (const s of sags) if (s > peak) peak = s;
     const scale = peak > 0.02 ? g.sagBudget / peak : 1;                        // a field this flat has no corner to size
     g.sweepAmp *= scale; g.undAmp *= scale; g.wiggleAmp *= scale;
-    g._sTab = null; g._cpWy = null;                                            // ADR 051: the field just moved — any tabulated arc length now describes a road that doesn't exist, and the checkpoint positions derived from it are stale with it
+    g._sTab = null; g._cpWy = null; _cxDrop(g);                                            // ADR 051: the field just moved — any tabulated arc length now describes a road that doesn't exist, and the checkpoint positions derived from it are stale with it
     sags.sort((a, b) => a - b);
     g.peakSag = peak * scale;                                                  // the sharpest corner (== sagBudget)
     g.p90Sag = (sags[Math.floor(sags.length * 0.9)] || 0) * scale;             // a typical NOTABLE corner (near/under the flow line)
@@ -2165,7 +2209,7 @@ export function planeWiden(g, { waveMul = 2.5, sagMax = 14, capDeg = 37, shapeSo
     g.slopeMax = Math.tan(capDeg * Math.PI / 180);
     g.planeAbs = true;                          // marks the genome as absolutely-sized (the lab + probes read it)
     g.shapeSoft = shapeSoft;                    // bound the curvature spike at each centreline crossing (see _fieldCentreAt's KINK note)
-    g._sTab = null; g._cpWy = null;
+    g._sTab = null; g._cpWy = null; _cxDrop(g);
     return g;
 }
 
@@ -2180,7 +2224,7 @@ export function applyLaunch(g, startWy) {
     g.cxOffset = WIDTH / 2 - raceCenterAt(startWy, g);   // land the field's first row on the centred start (no kink)
     g.startWy = startWy;
     g.rampRows = fitRampRows(g, startWy);                // needs cxOffset + startWy above
-    g._sTab = null; g._cpWy = null;                      // ADR 051: cxOffset/rampRows/wyPhase all moved the DRAWN road, and the frame differences roadCenterAt — drop the arc table AND the checkpoint positions derived from it (normalizeToBudget above already dropped them once; this covers the writes made after it)
+    g._sTab = null; g._cpWy = null; _cxDrop(g);                      // ADR 051: cxOffset/rampRows/wyPhase all moved the DRAWN road, and the frame differences roadCenterAt — drop the arc table AND the checkpoint positions derived from it (normalizeToBudget above already dropped them once; this covers the writes made after it)
     return g;
 }
 // The road centre the game actually DRAWS AND DRIVES at wy: the field, offset onto the flat start, with the
@@ -2192,6 +2236,31 @@ export function applyLaunch(g, startWy) {
 // while the generated rows were still flat, and every AI reading the centreline steered a curve the road
 // hadn't taken yet.
 export function roadCenterAt(wy, g) {
+    const T = g._cxTab;
+    if (!T) return _roadCentreCalc(wy, g);
+    // ADR 274 (?cxtab=1): the centre at a whole or half row of an armed race genome is worked out once and read after that.
+    // Half rows because the arc walk's last, partial step has its midpoint on one.
+    const i = (wy - T.lo) * 2;
+    if (!(i >= 0 && i < T.n && (i | 0) === i)) { if (i >= 0 && i < T.n) cxTabStat.frac++; else cxTabStat.out++; return _roadCentreCalc(wy, g); }
+    const F = roadFeel;
+    if (F.startRampRows !== T.f0 || F.sweepWaveMul !== T.f1 || F.undWaveMul !== T.f2 || F.wiggleWaveMul !== T.f3 || F.straightSoften !== T.f4 || F.transRows !== T.f5) {
+        cxTabStat.stale++; return _roadCentreCalc(wy, g);   // a lab dial moved since the table was armed: its rows describe another road
+    }
+    const v = T.a[i];
+    if (v === v) { cxTabStat.hit++; return v; }
+    cxTabStat.fill++;
+    return (T.a[i] = _roadCentreCalc(wy, g));
+}
+export const cxTabStat = { hit: 0, fill: 0, frac: 0, out: 0, stale: 0 };
+// Arm the table on a race genome for rows lo..hi (whole numbers; it holds every half row between). Empty until asked; the bake's replay asks for every one.
+// The table holds roadCenterAt's own result as a 64-bit float, so a read is the number the function returned.
+export function armCentreTable(g, lo, hi) {
+    const F = roadFeel, n = (hi - lo) * 2 + 1;
+    g._cxTab = { lo, n, a: new Float64Array(n).fill(NaN), f0: F.startRampRows, f1: F.sweepWaveMul, f2: F.undWaveMul, f3: F.wiggleWaveMul, f4: F.straightSoften, f5: F.transRows };
+}
+// Wherever the arc table is dropped the drawn road has moved, and the centre table's rows are stale with it.
+function _cxDrop(g) { if (g._cxTab) g._cxTab.a.fill(NaN); }
+function _roadCentreCalc(wy, g) {
     let cx = raceCenterAt(wy, g) + (g.cxOffset || 0);
     const R = Math.max(g.rampRows || 0, roadFeel.startRampRows); // fitRampRows' sizing, but a live dial raise still bites
     if (g.startWy != null && R > 0) {
@@ -2835,6 +2904,67 @@ export function hash01(i, seed, salt) {
     let n = (Math.imul(i | 0, 374761393) + Math.imul((seed | 0) ^ (salt | 0), 668265263)) >>> 0;
     n = Math.imul(n ^ (n >>> 13), 1274126177) >>> 0;
     return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+}
+
+// ---- THE GROUND'S STRIPS (ADR 297, #311, ?groundcols=) ------------------------------------------------------------------
+// What lies beside the road, as factors on the row's own ground colour, in columns `step` px apart from the road's edge out.
+// A place's strips are painted in order, each over the ones before it:
+//   takes: the takes (a / b / c) that carry it; take 'ab' = a's strips whole + the ones b adds at `half` · from, to: px from the road's edge · soft: px its edges fade over ·
+//   wob: ± px each edge wanders along the road · f: the factor, r g b · share: how much of the road has it, on one side at a time
+//   (absent = all of it, both sides) · clear: 1 = it stops short of junctions · crops: instead of f, a run of fields, two
+//   pools that take turns, so a field always meets a different one.
+// ⚠ FLAT GROUND (owner, 2026-12-17): a pale strip beside a dark one reads as a bank or a trench from the 3D camera. Keep a
+// strip's lightness close to its neighbours', let the hue differ, and keep `soft` at 20 or more. The factors ARE each place's own
+// strength (owner, 2026-12-17: Grassland at twice its first numbers, Farmland as first tuned); `amt` scales all places, for trials.
+export const groundStripTune = { cols: 16, step: 16, plain: 2, amt: 1, half: 0.5, run: 5200, runFade: 900, field: 7000, fieldFade: 1400, placeFade: 2400 };
+export const GROUND_STRIPS = {
+    grassland: [
+        { id: 'rough', takes: 'c', from: 132, to: Infinity, soft: 44, wob: 26, f: [2.00, 0.94, 1.20] },
+        { id: 'mown', takes: 'abc', from: 0, to: 64, soft: 26, wob: 10, f: [1.80, 1.06, 1.30] },
+        { id: 'damp', takes: 'bc', from: 84, to: 128, soft: 26, wob: 14, f: [0.48, 0.92, 0.64], share: 0.55, clear: 1 },
+    ],
+    farmland: [
+        { id: 'field', takes: 'abc', from: 0, to: Infinity, soft: 20, wob: 0, crops: [[[1.12, 1.01, 0.90], [1.05, 1.03, 1.12]], [[0.80, 0.98, 0.90], [1.04, 0.91, 0.98]]] },
+        { id: 'margin', takes: 'bc', from: 0, to: 62, soft: 26, wob: 12, f: [0.88, 1.00, 0.92] },
+        { id: 'damp', takes: 'c', from: 78, to: 118, soft: 26, wob: 14, f: [0.76, 0.96, 0.96], share: 0.55, clear: 1 },
+    ],
+};
+const _gsStep = (x) => x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
+// The factors of one side (0 left, 1 right) at row wy, cols × rgb into out. `clear` 0..1 = how clear of a junction the row is.
+export function groundStripsAt(place, take, side, wy, seed, clear, out, T = groundStripTune) {
+    out.fill(1);
+    const list = GROUND_STRIPS[place];
+    if (!list) return out;
+    for (let i = 0; i < list.length; i++) {
+        const S = list[i], salt = 0x297 + i * 8 + side;
+        if (!S.takes.includes(take === 'ab' ? 'b' : take)) continue;
+        // the run this row is in, and how far it has handed over to the next; the right side's runs sit half a run off the left's
+        const len = S.crops ? T.field : T.run, fade = S.crops ? T.fieldFade : T.runFade, x = wy + (side ? len / 2 : 0);
+        const k = Math.floor(x / len), t = _gsStep((x - (k + 1) * len + fade) / fade);
+        let on = 1, f = S.f;
+        if (S.share) {
+            const has = (q) => hash01(q, seed, 0x297 + i * 8) < S.share && (hash01(q, seed, 0x2a7 + i * 8) < 0.5 ? 0 : 1) === side ? 1 : 0;
+            on = has(k) + (has(k + 1) - has(k)) * t;
+        }
+        if (S.crops) {
+            const crop = (q) => { const p = S.crops[(q + side) & 1]; return p[(hash01(q, seed, salt) * p.length) | 0]; };
+            const a = crop(k), b = crop(k + 1);
+            f = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+        }
+        if (S.clear) on *= clear;
+        if (take === 'ab' && !S.takes.includes('a')) on *= T.half;
+        if (on <= 0) continue;
+        const lo = S.from + (S.from ? fbm(wy / 380, seed ^ (salt * 31), 2) * S.wob : 0), hi = S.to + (S.to < Infinity ? fbm(wy / 380, seed ^ (salt * 57), 2) * S.wob : 0);
+        for (let c = T.plain; c < T.cols; c++) {   // the first columns stay plain: the road's own fringe lies on them
+            const d = c * T.step;
+            let w = on;
+            if (S.from) w *= _gsStep((d - lo) / S.soft + 0.5);
+            if (S.to < Infinity) w *= 1 - _gsStep((d - hi) / S.soft + 0.5);
+            if (w <= 0) continue;
+            for (let q = 0; q < 3; q++) out[c * 3 + q] += (1 + (f[q] - 1) * T.amt - out[c * 3 + q]) * w;
+        }
+    }
+    return out;
 }
 
 // ---- Lane-drop LINE treatment (build 26 P2, revised) ------------------------

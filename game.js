@@ -17,7 +17,7 @@
 // RELEASE build VENDORS it — scripts/release.ps1 ships pixi.min.mjs and rewrites this import to
 // ./pixi.min.mjs so the itch zip is self-contained (offline / outage-proof). On a version bump
 // HERE, re-download the vendored pixi.min.mjs to match (release guards the versions, aborts on drift).
-import { Application, Container, Graphics, FillGradient, Text, BitmapText, Sprite, Texture, RenderTexture, Rectangle, TilingSprite, BlurFilter, ColorMatrixFilter, DisplacementFilter, Mesh, MeshGeometry, Shader, BufferImageSource, Matrix, UniformGroup, compileHighShaderGlProgram, colorBitGl, generateTextureBatchBitGl, localUniformBitGl, roundPixelsBitGl, getBatchSamplersUniformGroup } from "https://cdn.jsdelivr.net/npm/pixi.js@8.19.0/dist/pixi.min.mjs";
+import { Application, Container, Graphics, FillGradient, Text, BitmapText, Sprite, Texture, RenderTexture, Rectangle, TilingSprite, BlurFilter, ColorMatrixFilter, DisplacementFilter, Mesh, MeshGeometry, Shader, BufferImageSource, Matrix, UniformGroup, Cache, DynamicBitmapFont, BitmapFontManager, CanvasTextMetrics, TextStyle, compileHighShaderGlProgram, colorBitGl, generateTextureBatchBitGl, localUniformBitGl, roundPixelsBitGl, getBatchSamplersUniformGroup } from "https://cdn.jsdelivr.net/npm/pixi.js@8.19.0/dist/pixi.min.mjs";
 import {
     WIDTH, HEIGHT, HUD_TOP_ASPECT, isMobile,
     LANE_WIDTH, CAR_HIT_INSET, CAR_HIT_INSET_X, MIN_SPEED, SCROLL_MULTIPLIER,
@@ -41,7 +41,7 @@ import {
     GAS_SPAWN_MIN, GAS_SPAWN_MAX, WRENCH_SPAWN_MIN, WRENCH_SPAWN_MAX,
     CASH_SPAWN_MIN, CASH_SPAWN_MAX, PIT_SPAWN_MIN, PIT_SPAWN_MAX,
     GAS_STOP_SPAWN_MIN, GAS_STOP_SPAWN_MAX, PIT_MIN_ROAD_HW,
-    GAS_CAN_SIZE, WRENCH_SIZE, CASH_SIZE, CASH_VALUE,
+    GAS_CAN_SIZE, WRENCH_SIZE, CASH_SIZE, CASH_VALUES,
     GAS_REFILL, WRENCH_REPAIR, GAS_DRAIN, DAMAGE_RATE, GRASS_DECEL,
     GRASS_SOFT_DEPTH, GRASS_TIRE_DEPTH, GRASS_DMG_DEPTH, GRASS_EDGE_FREE, GRASS_SOFT_DRAG,
     PIT_HEIGHT, PIT_RAMP, PIT_BAY, PIT_WIDTH, PIT_SHOULDER,
@@ -50,7 +50,7 @@ import {
     TRAFFIC_LANE_CD_MIN, TRAFFIC_LANE_CD_MAX, TRAFFIC_LANE_SAFE, TRAFFIC_RANDOM_CHANGE,
     TRAFFIC_BOXED_RETRY_MIN, TRAFFIC_BOXED_RETRY_MAX, TRAFFIC_PASS_MIN_ADV, TRAFFIC_SPEED_MIN_FRAC, TRAFFIC_SPEED_MAX_FRAC,
     TRAFFIC_SIGNAL_TIME, TRAFFIC_BLINK_HALF,
-    rollDist, trySpawnPickup, trySpawnStop, trySpawnTraffic, mkTrafficCar, filterInPlace,
+    rollDist, trySpawnPickup, trySpawnStop, trySpawnTraffic, mkTrafficCar, carSizes, filterInPlace,
     rng, seedWorld, mulberry32,
     pitWidthAt, pitIsRamp, bayOverlapDft,
     SPEED_TO_MPH, PIXELS_PER_MILE,
@@ -60,8 +60,8 @@ import {
     CONTROL_VARIANT_ROWS, CONTROL_VARIANTS, loadControlVariants, saveControlVariants, controlVariant,
     ZOOM_LEVELS, MAX_GAME_ROWS, RENDER_ROWS, ZOOM_MIN_SCALE,
     fbm as _fbm, rollRaceGenome, rollTitleGenome, sectionAt, raceHwAt, // seekable race geometry (ADR 038) — fbm also feeds the paved fringe + the genome lab
-    roadCenterAt, applyLaunch, // the launch: ONE ramped/offset centreline (roadCenterAt) + the flat-entry pin (applyLaunch). The RAW field (raceCenterAt) is deliberately not imported — every game-side reader wants the launch applied.
-    rollMarkGenome, ROAD_ARCHETYPES, laneDropAt, mergeArrowSpansAt, mergeHatchSpansAt, curveSagAt, CHEV_D, hash01, sectionAgeAt, roadFeel, // archetypes + announcements + wear (ADR 039); CHEV_D = the sagitta half-chord the corner-speed model reads curvature over
+    roadCenterAt, applyLaunch, armCentreTable, cxTabStat, // the launch: ONE ramped/offset centreline (roadCenterAt) + the flat-entry pin (applyLaunch). The RAW field (raceCenterAt) is deliberately not imported — every game-side reader wants the launch applied.
+    rollMarkGenome, ROAD_ARCHETYPES, laneDropAt, mergeArrowSpansAt, mergeHatchSpansAt, curveSagAt, CHEV_D, hash01, groundStripsAt, groundStripTune, GROUND_STRIPS, sectionAgeAt, roadFeel, // archetypes + announcements + wear (ADR 039); CHEV_D = the sagitta half-chord the corner-speed model reads curvature over
     frameAt, arcLenAt, wyAtArcLen, planeWiden, rollPlaneShape, PLANE_SINUOSITY_BANDS, slopeMaxAt, slopeHoldAt, // ADR 051 (?newengine): the road FRAME — tangent/secant per row + arc length. Pure + seekable like the rest of the road model; only the new engine's callers ask for them
     LANE_DROP_LINE_AHEAD, // the dropping lane's boundary fades across this window (build 26 P2)
     ROAD_MATERIALS, MATERIAL_SPAN, materialAt, // what the road is PAVED WITH — a categorical surface axis (build 26)
@@ -156,14 +156,14 @@ function lsDel(k) { try { localStorage.removeItem(k); } catch (e) {} }
 // release is this". Bumped automatically by scripts/release.ps1 (npm run release) and
 // stamped faintly on the title screen, so a bug-report screenshot reveals the exact build.
 // Don't edit by hand; the release script rewrites this line by regex.
-const BUILD = 68;
+const BUILD = 71;
 
 // Semver — DERIVED, not authored here (ADR 054). The source of truth is package.json's
 // "version"; release.ps1 stamps it onto this line by regex at cut time, so editing it by
 // hand only creates a copy that goes stale. BUILD counts artifacts; VERSION is a decision:
 // MAJOR = a different game or saves break, MINOR = new player-visible content, PATCH =
 // fixes and tuning. Set package.json BEFORE cutting, not this.
-const VERSION = '0.62.0';
+const VERSION = '0.63.1';
 
 // Graphics quality (player-picked in the settings panel; buffered tiers apply LIVE).
 // Mobile is FILLRATE-bound, so the heavy WORLD renders into a low-res buffer that's
@@ -213,6 +213,22 @@ const RES_LEVELS = [
     { v: 1.0, s: 'MAX' }, { v: 0.8, s: 'HIGH' }, { v: 0.7, s: 'MED' }, { v: 0.6, s: 'LOW' }, { v: 0.5, s: 'MIN' },
 ];
 const _qsp = new URLSearchParams(location.search);
+const GCREUSE = _qsp.get('gcreuse') !== '0';   // #287 (default on; ?gcreuse=0 = the per-frame records, redraws and text keys, as before)
+// A cache's key kept as values, not as text built every frame (#287): slot i of K takes v; 1 when it differed.
+function _keyPut(K, i, v) { if (K[i] === v) return 0; K[i] = v; return 1; }
+// #287 (default on, ?hypfast=0 = Math.hypot for one build): the length of (x, y) by the engine's own method (larger
+// magnitude out, compensated sum of the squares), written out. Math.hypot returns a boxed number on every call (in a  
+// hot loop on the A51: 679 collections per 20 M calls against none, and 6x the time). Bit-equal to Math.hypot.
+function _hyp2(x, y) {
+    x = x < 0 ? -x : x; y = y < 0 ? -y : y;
+    if (x === Infinity || y === Infinity) return Infinity;
+    const mx = x > y ? x : y;
+    if (mx !== mx || x !== x || y !== y) return NaN;
+    if (mx === 0) return 0;
+    const a = x / mx, b = y / mx;   // with two terms the engine's compensated sum is exactly a * a + b * b
+    return Math.sqrt(a * a + b * b) * mx;
+}
+const hyp2 = _qsp.get('hypfast') !== '0' ? _hyp2 : Math.hypot;
 const ARCADE_BTN = _qsp.get('arcadebtn') !== '0';   // ADR 202 (#150), FOLDED 2026-11-05 (owner): the arcade menu look; ?arcadebtn=0 = the PIT BOARD look — every menu button, plate and box (see drawArcadeBtn)
 // THE ROAD PLAN (ADR 173, #137) — DEFAULT ON since 2026-11-03 (owner), `?newroads=0` = the old roads. A race's road
 // is chosen top-down (region → opening place + road type → blended place and surface changes, uniform inside the
@@ -232,7 +248,7 @@ const NEWROADS = _qsp.get('newroads') !== '0';
 // fade must agree on it): 0 keeps the fringe's inner edge from ever pulling back inside its own strip, 2 is its longest
 // tongue. OG_MID is the multiple at which a painted feature counts as buried.
 // #255 slice 2 (ADR 197 Step 3): the baked blocks carry the fringe too; `?bakefringe=0` = the old rule (no fringe under the bake).
-const OVERGROW = _qsp.get('overgrow') !== '0' && NEWROADS && !(_qsp.get('roadbake') === '1' && _qsp.get('bakefringe') === '0') && _qsp.get('surfaa') !== '0';
+const OVERGROW = _qsp.get('overgrow') !== '0' && NEWROADS && !(_qsp.get('roadbake') !== '0' && _qsp.get('bakefringe') === '0') && _qsp.get('surfaa') !== '0';
 // ADR 225 (#172): SIDE STREETS, DEFAULT ON since 2026-11-13 (`?sidestreets=0` off). `?sidestreetrate=N` sets how many a race gets on a rural road
 // (default 3: rare; pin it high to judge the look). Flag off: no schedule exists and every hook below reads null.
 const SIDESTREETS = _qsp.get('sidestreets') !== '0';   // DEFAULT ON since 2026-11-13 (owner's fold); ?sidestreets=0 = none
@@ -655,6 +671,7 @@ const copSwellTune = {
     // cop 1233 units back and drifting. Now your defence is the FINISH LINE, not your position: lead big and
     // you get one scary moment before the flag; anything less and the box forms around you.
     sweepFinalCp: 2,        // 2 of 3 checkpoints = the last third (converted against state.checkpointTarget, so it holds at any race length)
+    frontFrom: Math.max(1, parseInt(_qsp.get('copfront'), 10) || 6),   // ADR 291 (#302): the first race a pack may hold the FRONT station (`?copfront=N`; 1 = every race, as before)
     sweepHitMul: 2.2,       // sweep-only damage scale vs RIVAL victims: each solid ram genuinely chips (~8-10 hits = a kill),
                             // so the purge visibly PROGRESSES — at the normal hitMul (0.35-0.45) a victim took ~50 hits and
                             // effectively never died, which is why no smoking wrecks ever appeared. Player damage is NOT
@@ -868,7 +885,15 @@ const _tiltNum = (k, d, lo, hi) => { const v = parseFloat(_qsp.get(k)); return N
 // pitched. Read once, here: the camera is a load-time choice, so the row saves and reloads (see `view3d` in SET_DEFS).
 // ?view3d=1 / ?view3d=0 override the saved value for the session.
 const VIEW3D_KEY = 'pavement_pursuit_view3d';
-const VIEW3D = _qsp.get('view3d') === '1' || (_qsp.get('view3d') !== '0' && lsGet(VIEW3D_KEY) === 'on');
+// ADR 273 (#277): 3D IS THE DEFAULT. With nothing saved the game boots pitched; a saved 'off' (the title's 2D button, or the
+// settings row) keeps the top-down view. An automated browser (navigator.webdriver: the gate's headless rigs) with nothing
+// saved and no ?view3d= keeps 2D, so the suites test what they tested; pin ?view3d=1 to run one in 3D.
+const VIEW3D = _qsp.get('view3d') === '1' || (_qsp.get('view3d') !== '0' && (v => v === 'on' || (v !== 'off' && !navigator.webdriver))(lsGet(VIEW3D_KEY)));
+function setView3D(v) {   // the camera is a load-time choice: save, drop any ?view3d= (it would overrule the save), reload
+    lsSet(VIEW3D_KEY, v ? 'on' : 'off');
+    const u = new URL(location.href); u.searchParams.delete('view3d');
+    if (u.href === location.href) location.reload(); else location.replace(u.href);
+}
 // ADR 240 Amendment 4 (#194) — A SIDEWAYS PHONE GETS THE WINGS, NO FLAGS. A touch device that loads in landscape boots
 // as the one view with the wings (as `?oneview=1&wings=1`); upright it is the game as shipped. WINGS_AUTO says the rule
 // is in charge: a touch device with neither `?wings=` nor `?oneview=0` in the URL (`?wings=0` = the old rotate card,
@@ -987,7 +1012,7 @@ const _radarStripUp = () => !!(state.rivals && state.rivals.length) && !lawOpenR
 const _deskHud = () => DESK_WINGS && _wingPx() > 0;   // Amendment 6: desktop wings up (texts + gear past the radar, no controls)
 // ADR 240: one view's 2D is the camera held at 0°; ?tiltdeg= holds one pitch on every view. Worked out before the dials
 // because the car models' default hangs off it.
-const _tiltDegPin = Number.isFinite(parseFloat(_qsp.get('tiltdeg'))) ? _tiltNum('tiltdeg', 35, 0, 70) : (_oneView && _qsp.get('view') !== '3d' && !VIEW3D ? 0 : null);
+const _tiltDegPin = Number.isFinite(parseFloat(_qsp.get('tiltdeg'))) ? _tiltNum('tiltdeg', 35, 0, 89.5) : (_oneView && _qsp.get('view') !== '3d' && !VIEW3D ? 0 : null);
 // ADR 237 Amendment 9 (a trial, ?horizon=1): FAR looks at the horizon, so the sky and the far road are in a real view.
 const HORIZON = _qsp.get('horizon') === '1';
 // #227, ADR 237 Amendment 10 (owner, 2026-11-23): NO HORIZON. "Cut off the view before we get to the far view we have not completed (and do not
@@ -1003,6 +1028,11 @@ const _tiltFovCap = (fov, deg) => (NO_HORIZON && deg > 0 ? Math.min(fov, 2 * Mat
 const UI3D = _qsp.get('3dui') === '1', UI3D_LO = 20, UI3D_HI = 60;
 // ADR 253 (a trial, ?farground=1): past the buffer the far ground wears the verge look in view, world-anchored and mipmapped.
 const FAR_GROUND = _qsp.get('farground') === '1';
+const FAR_SEA = FAR_GROUND && _qsp.get('farsea') !== '0';   // ADR 253 Amendment 7: the sea carries on past the loaded road (`?farsea=0` = it stops there, as before)
+const FAR_SEA_OUT = 60000;   // world px the far sea runs out from its waterline: past any view's edge
+const _farModelQ = parseInt(_qsp.get('farmodel') || '', 10);
+const FAR_MODEL = Number.isFinite(_farModelQ) ? Math.max(0, Math.min(6000, _farModelQ)) : 2000;   // ADR 253 Amendment 9: rows ahead of the car the models reach while the cards are live (0 = the feed's edge)
+const FAR_CARD = FAR_GROUND && _qsp.get('farcar') !== 'box';   // ADR 253 Amendment 8: a far car is a card of its model's rear (`?farcar=box` = Amendment 3's boxes)
 // #226 (docs/far-view-plan.md): the far view's three zones. Row heights on screen, logical px per world row, where the far
 // zone's haze starts (a quarter device px is about 0.15 logical) and is whole (1/100 device px is about 0.006; 0.03 at detail level 1).
 const FAR_Q = 0.15, FAR_H = 0.006, FAR_H_LOW = 0.03;
@@ -1013,14 +1043,17 @@ const FAR_DETAIL_PIN = _qsp.has('fardetail') ? Math.max(1, Math.min(3, +_qsp.get
 const tiltTune = {
     on: _tiltOn,
     land: _tiltLand,
-    deg: _tiltNum('tiltdeg', 35, 0, 70),       // the LIVE pitch — written every frame by _stepTiltFov (Amendment 4)
+    deg: _tiltNum('tiltdeg', 35, 0, 89.5),       // the LIVE pitch — written every frame by _stepTiltFov (Amendment 4)
     degPin: _tiltDegPin,
     degClose: _tiltNum('tiltdegclose', 45, 0, 70),   // #225: 45 (was 35 — at rest the game opened looking almost straight down; the owner, 2026-11-22: "shouldn't it be more at an angle?"). Amendment 4: the view picker picks the pitch with the lens —
     degMed: _tiltNum('tiltdegmed', 43, 0, 70),       // CLOSE is the most angled, FAR the most top-down (FAR's wider sight comes from its lens and zoom)
     degFar: _tiltNum('tiltdegfar', HORIZON ? 80 : 40, 0, 85),   // #225 (owner, 2026-11-22): CLOSE 45 · MEDIUM 43 · FAR 40; DYNAMIC sweeps 45 → 40 with speed (was 35/46/55). The horizon view: a LOW camera looking along the road (2026-11-19; was 72°/50° from high up, where the loaded road ended half way up the screen)
     fov: _tiltNum('tiltfov', 60, 20, 120),     // the LIVE lens — written every frame by _stepTiltFov (Amendment 2)
     fovPin: Number.isFinite(parseFloat(_qsp.get('tiltfov'))) ? _tiltNum('tiltfov', 60, 20, 120) : null,
-    fovClose: _tiltNum('tiltfovclose', 90, 20, 120),
+    // `?restlens=1` (a trial, the owner 2026-12-02): CLOSE's lens 60, not 90. At rest the 90 lens (71 after the cap) put the camera
+    // 206 px from a 56 px car that sits low in the frame: the car was seen 22° from straight down, its tail drawn 23% larger
+    // than its nose ("reared back on its back wheels"), and it settled as speed narrowed the lens. At 60: 28°, 11%, as at speed.
+    fovClose: _tiltNum('tiltfovclose', _qsp.get('restlens') === '1' ? 60 : 90, 20, 120),
     fovMed: _tiltNum('tiltfovmed', 60, 20, 120),
     fovFar: _tiltNum('tiltfovfar', HORIZON ? 88 : 45, 20, 120),
     horizonZ: _tiltNum('tilthz', 1.8, 0.5, 4),
@@ -1034,6 +1067,14 @@ const tiltTune = {
     // little behind the player"): under a pitch the camera frames the car this share of HEIGHT above the 2D row, so more road
     // behind it is on screen. Eased in with the pitch (full by 10°), so the 2D view (0°) is unchanged. ?tiltlift=0 = the old framing.
     lift: _tiltNum('tiltlift', 0.08, 0, 0.3),
+    // ADR 253 Amendment 11: THE SHIFTED LENS (`?tiltshift=`, a share of HEIGHT; 0 = none). The camera's centre row moves up the
+    // screen by this much, the lens unchanged: a low camera's horizon, which sits on that row, goes up with it and the ground
+    // takes the screen back from the sky. Every projection reads the row from _tiltPY.
+    shift: _tiltNum('tiltshift', 0, -0.3, 0.45),
+    // ADR 253 Amendment 13 (a trial, `?fpv=1`): THE EYE IN THE CAR. The solve puts the car on a screen row at a zoom, which can
+    // only stand the camera behind and above it. Under fpv (and a pitch past 45°) the camera is placed outright: eyeH world px
+    // above the road (`?eyeh=`), eyeFwd ahead of the car's centre (`?eyefwd=`). The pitch, the lens and the shift still apply.
+    fpv: _qsp.get('fpv') === '1', eyeH: _tiltNum('eyeh', 12, 2, 80), eyeFwd: _tiltNum('eyefwd', 4, -120, 40),
     cabin: _qsp.get('tiltcabin') !== '0',      // slice 4: a car's roof stands over its bonnet and boot (0 = slice 2's slab). Read at the atlas bake
     hood: _tiltNum('tilthood', 0.62, 0.2, 1),  // …the bonnet and boot's share of the roof's height. Read at the atlas bake
     objH: _tiltNum('tiltobj', 1, 0, 3),        // slice 4: × the roadside objects' heights (TILT_OBJ_H; 0 = flat on the road, as slices 1–3 had them)
@@ -1044,9 +1085,17 @@ const tiltTune = {
     models: _qsp.get('tiltmodels') !== '0' && _tiltDegPin !== 0,   // ADR 238 (#190): cars as 3D models — CC0 models wearing the sprites' markings. DEFAULT ON under a pitch since 2026-11-18 (the owner, ADR 242: drawn in front of the buffer, so a lower resolution never softens them); ?tiltmodels=0 = the raised sprites. Never at 0°, where the cars are flat (ADR 241's copies)
     slices: Math.round(_tiltNum('tiltslices', 8, 0, 16)),
     flatwork: _qsp.get('flatwork') !== '0',   // ADR 256 (#260), FOLDED 2026-11-25 (`?flatwork=0` = old): under the models, no height march when nothing stands up, cash stands as a billboard, no car-light quads
+    modelHaz: _qsp.get('modelhaz') !== '0',   // ADR 257 Amendment: a modelled car's hazards and turn signal blink in its own tail lamps, day and night, and the flat amber bulbs are not drawn under it (`?modelhaz=0` = the bulbs on the road, as before)
+    selfLit: _qsp.get('selflit') === '1',   // ADR 257 note (FOLDED 2026-12-05): your own model takes the light any other car out of the beam takes. `?selflit=1` = the old look: your car stands at the root of its own beam and takes the beam's full light.
+    angular: _qsp.get('angular') !== '0',   // ADR 272 Amendment 9 (FOLDED 2026-12-05, default; ?angular=0 = the smooth `racer2`): every racer wears the angular cut (`racerAng` in models/newcars.json: flat planes, hard facets, 992 triangles)
+    modelSun: _qsp.get('modelsun') !== '0',   // ADR 257 amendment (FOLDED 2026-12-09, default; ?modelsun=0 = the fixed light): the models' key light follows the game's sun (the moon at night), the light the 2D cars' normal maps and the shadows already use; off = the fixed light over the camera's left shoulder
+    modelShade: _tiltNum('modelshade', 0.4, 0, 1),   // the light a model's face takes when it is turned away from the key light (the owner, 2026-12-09: "make the shading more noticeable"; 0.58 = the look before, lower = deeper shade). A face square to the light takes 1.06.
+    racerSat: _tiltNum('racersat', 0.4, 0, 1),   // ADR 272 Amendment 6 (?newracer=1): how far a racer's paint is pushed past its table colour toward full colour (0 = the table's); civilians stay muted
+    newracer: _qsp.get('newracer') !== '0',   // ADR 272 (FOLDED 2026-12-03, default; ?newracer=0 = the downloaded racer with its sprite): every racer wears the car designed on paper first (`racer2` in models/newcars.json): face colours, no sprite projected on it
+    newcars: _qsp.get('newcars') !== '0',   // ADR 270 (FOLDED 2026-12-03, default; ?newcars=0 = the four downloaded models): the civilians wear the cars made in code (tools/models/procedural.mjs → models/newcars.json); racers and the cruiser keep theirs
     modelLights: _qsp.get('modellights') !== '0',   // ADR 257 (#261), FOLDED 2026-11-25 (`?modellights=0` = old): a modelled car's lamps, glows, roof bar, flash and weather sit on its model, not on the road
     haze: _tiltNum('tilthaze', 0, 0, 1100),
-    zoom: Number.isFinite(parseFloat(_qsp.get('tiltz'))) ? _tiltNum('tiltz', 1, 0.5, 4) : 'fit',
+    zoom: Number.isFinite(parseFloat(_qsp.get('tiltz'))) ? _tiltNum('tiltz', 1, 0.5, 12) : 'fit',
     bufW: _tiltNum('tiltbufw', _tiltLand ? 4.5 : 1.8, 1, 6),
     res: _tiltNum('tiltres', 1, 0.25, 2),
     liveZoom: _qsp.get('tiltzoom') === '1',
@@ -1072,10 +1121,27 @@ const DIRECT2D = _direct2dQ !== '0' && tiltTune.on && tiltTune.degPin === 0 && !
 // ADR 247 Amendment 2: not under the direct draw, which has no lifted cars to fall in front of: the rain falls in the world, as the
 // column's did (on the A51 in night + rain that held the column's frame time; in front it cost more).
 const TILT_AIR = tiltTune.on && !DIRECT2D && _qsp.get('tiltair') !== '0';
-// ADR 263 (#252) — `?worldhz=30`: in 3D the world buffer renders every second frame, and between the camera pass slides
-// the buffer it has by the road's scroll and the pan since it was drawn (_w30, in _tiltApply). A trial: off = unchanged.
-const WORLD30 = tiltTune.on && !DIRECT2D && _qsp.get('worldhz') === '30';
-const _w30 = { skip: false, n: 0, s: 0, px: 0, has: false, skips: 0 };   // this frame keeps the last buffer · frame parity · the scroll and pan it was drawn at
+// ADR 263 (#252): in 3D the world buffer renders every second frame, and between the camera pass slides the buffer it has
+// by the road's scroll and the pan since it was drawn (_w30, in _tiltApply). Amendment 1: built in, and a step on AUTO's
+// ladder (GOV_LADDER's `high+30`) turns it on and off. `?worldhz=30` = on always; `?worldhz=0` = not built in (one build).
+const _whzQ = _qsp.get('worldhz');
+const WORLD30 = tiltTune.on && !DIRECT2D && _whzQ !== '0';   // built in; whether it runs this frame is _w30Want()
+const W30_PIN = WORLD30 && _whzQ === '30';
+let _w30Gov = false;   // AUTO's step is on (set by _aqStep, cleared by any preset applied)
+function _w30Want() { return W30_PIN || (_w30Gov && _gfxMode === 'auto'); }
+// ADR 271 (#276): STEADY 30, the whole frame at an even 30 (the mechanism is beside the 65 fps cap). Amendment 1: built in,
+// and AUTO turns it on when it has nothing else left. `?hz=30` = on always; `?hz=0` = not built in (one build). Never under ?bot.
+// Declared here, beside the half rate's, because applyGfxPreset clears the governor's flag and runs at boot.
+const _hzQ = _qsp.get('hz');
+const S30 = _hzQ !== '0' && !_qsp.has('bot');   // built in; whether it runs this frame is _s30Live()
+const S30_PIN = S30 && _hzQ === '30';
+let _s30Gov = false;   // AUTO's step is on (set by the governor, cleared by any preset applied)
+function _s30Want() { return S30_PIN || (_s30Gov && _gfxMode === 'auto'); }
+function _s30Live() { return S30 && _s30Want() && app.ticker.started; }
+const W30_ROAD = WORLD30 && _qsp.get('w30road') !== '0';   // slice 2: a kept frame skips the road's own draw too (`?w30road=0` = slice 1 alone)
+const W30_LIFT = WORLD30 && _qsp.get('w30lift') !== '0';   // slice 3: what follows a car on the ground is drawn in front of the buffer (`?w30lift=0` = in the buffer, as slices 1 and 2 left it)
+const W30_LIGHT = WORLD30 && _qsp.get('w30light') !== '0';   // slice 4: on a kept frame the camera's shader moves the lamp pools back to where the lights are (`?w30light=0` = they slide with the road)
+const _w30 = { prev: false, skip: false, n: 0, s: 0, px: 0, has: false, skips: 0, dt: 0, held: false, wy: NaN, roadHeld: 0 };   // this frame keeps the last buffer · frame parity · the scroll and pan it was drawn at
 // ADR 241 (#191) — CARS AT SCREEN RESOLUTION. DEFAULT ON since 2026-11-18 (the owner's fold); ?carsfull=0 = the cars in
 // the low-res buffer with the road, as before. On a buffered tier the cars' copies (_carLitLayer)
 // and everything stacked above them in the night overlay leave the low-res world buffer for a layer above its picture
@@ -1125,13 +1191,15 @@ const TILT_OBJ_H = { barrier: 10, gasCan: 7, cash: 4 };
 // is Hc = f/z, s_c = yc/z: today's top-down view exactly.
 // The car row the camera frames: the 2D row, lifted under a pitch (tiltTune.lift). Every solve goes through it — the live
 // camera, the fit zoom and the buffer's sizing — so the rows behind the car, the far reach and the zoom agree.
+const _tiltPY = () => HEIGHT * (0.5 - tiltTune.shift);   // the camera's centre row (ADR 253 Amendment 11); HEIGHT / 2 with no shift
 const _tiltCy = (cy) => cy - tiltTune.lift * HEIGHT * clamp01(tiltTune.deg / 10);
 function _tiltSolve(z, cy, o) {
     cy = _tiltCy(cy);
     const th = tiltTune.deg * Math.PI / 180, sn = Math.sin(th), cs = Math.cos(th);
-    const f = (HEIGHT / 2) / Math.tan(tiltTune.fov * Math.PI / 360), yc = HEIGHT / 2 - cy;
+    const f = (HEIGHT / 2) / Math.tan(tiltTune.fov * Math.PI / 360), yc = _tiltPY() - cy;
     o.z = z; o.cy = cy; o.sn = sn; o.cs = cs; o.f = f;
     o.Hc = Math.max(1, (f * cs - yc * sn) / z); o.sc = (f * sn + yc * cs) / z;
+    if (tiltTune.fpv && tiltTune.deg > 45) { o.Hc = tiltTune.eyeH; o.sc = -tiltTune.eyeFwd; }   // Amendment 13: the eye in the car
     o.ahead = Math.min(TILT_AHEAD, _tiltRowS(o, 0) - o.sc);   // rows ahead of the car the view reaches (the ring caps it)
     o.behind = o.sc - _tiltRowS(o, HEIGHT);                    // rows behind the car at the screen's bottom edge
     return o;
@@ -1139,27 +1207,49 @@ function _tiltSolve(z, cy, o) {
 // The ground distance s seen along screen row sy — one value across the whole row, since the camera never rolls or
 // yaws. Infinity at or above the horizon.
 function _tiltRowS(o, sy) {
-    const q = (HEIGHT / 2 - sy) / o.f, den = o.cs - q * o.sn;
+    const q = (_tiltPY() - sy) / o.f, den = o.cs - q * o.sn;
     return den <= 1e-6 ? Infinity : o.Hc * (q * o.cs + o.sn) / den;
 }
 // AMENDMENT 1 — THE FIT ZOOM. The smallest zoom at which the ring head (TILT_AHEAD rows ahead) lands at or above the
 // screen's top edge, at both ends of the car's framing (CAR_Y_FAST..CAR_Y_SLOW) — so it is one constant per dial
 // setting, never a zoom that breathes with speed. Moving in lowers the camera, which lifts the far road up the screen.
 // No fit exists once the horizon itself is on screen (a steep pitch with a wide lens): capped at 4, the sky fills the rest.
-const _tiltFitMemo = { deg: NaN, fov: NaN, z: 1 };
+const _tiltFitMemo = { deg: NaN, fov: NaN, sh: NaN, lf: NaN, z: 1 };
+const FITFAST = _qsp.get('fitfast') !== '0';   // #287 (default on, ?fitfast=0 = the old fit for one build): the same numbers, no garbage
 function _tiltFitZ() {
     const M = _tiltFitMemo;
-    if (M.deg === tiltTune.deg && M.fov === tiltTune.fov) return M.z;
-    const o = {};
-    const headY = (z, cy) => { _tiltSolve(z, cy, o); const s = o.sc + TILT_AHEAD, d = s * o.sn + o.Hc * o.cs; return HEIGHT / 2 - o.f * (s * o.cs - o.Hc * o.sn) / d; };
+    if (M.deg === tiltTune.deg && M.fov === tiltTune.fov && M.sh === tiltTune.shift && M.lf === tiltTune.lift) return M.z;
     let z = 0.5;
-    for (const cy of [CAR_Y_FAST, CAR_Y_SLOW]) {
-        let lo = 0.5, hi = 4;
-        if (headY(hi, cy) > 0) { z = tiltTune.horizonZ; break; }   // the horizon is on the screen: no zoom brings the ring head to the top (Amendment 9; was the cap, 4)
-        for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; if (headY(m, cy) <= 0) hi = m; else lo = m; }
-        z = Math.max(z, hi);
+    if (FITFAST) {
+        // #287: in the shipped view the pitch moves with speed, so this fit runs on most frames. The same sums as
+        // _tiltSolve and the ring head's row, in the same order, with the angle's sine, cosine and the lens worked out
+        // once per fit instead of once per try, and nothing made to hold them.
+        const th = tiltTune.deg * Math.PI / 180, sn = Math.sin(th), cs = Math.cos(th);
+        const f = (HEIGHT / 2) / Math.tan(tiltTune.fov * Math.PI / 360), py = _tiltPY(), eye = tiltTune.fpv && tiltTune.deg > 45;
+        for (let e = 0; e < 2; e++) {
+            const yc = py - _tiltCy(e ? CAR_Y_SLOW : CAR_Y_FAST), a = f * cs - yc * sn, b = f * sn + yc * cs;
+            let lo = 0.5, hi = 4, m = 4, stop = false;
+            for (let i = -1; i < 40; i++) {
+                if (i >= 0) m = (lo + hi) / 2;
+                const Hc = eye ? tiltTune.eyeH : Math.max(1, a / m), s = (eye ? -tiltTune.eyeFwd : b / m) + TILT_AHEAD;
+                const y = py - f * (s * cs - Hc * sn) / (s * sn + Hc * cs);
+                if (i < 0) { if (y > 0) { stop = true; break; } }
+                else if (y <= 0) hi = m; else lo = m;
+            }
+            if (stop) { z = tiltTune.horizonZ; break; }
+            z = Math.max(z, hi);
+        }
+    } else {
+        const o = {};
+        const headY = (z, cy) => { _tiltSolve(z, cy, o); const s = o.sc + TILT_AHEAD, d = s * o.sn + o.Hc * o.cs; return _tiltPY() - o.f * (s * o.cs - o.Hc * o.sn) / d; };
+        for (const cy of [CAR_Y_FAST, CAR_Y_SLOW]) {
+            let lo = 0.5, hi = 4;
+            if (headY(hi, cy) > 0) { z = tiltTune.horizonZ; break; }   // the horizon is on the screen: no zoom brings the ring head to the top (Amendment 9; was the cap, 4)
+            for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; if (headY(m, cy) <= 0) hi = m; else lo = m; }
+            z = Math.max(z, hi);
+        }
     }
-    M.deg = tiltTune.deg; M.fov = tiltTune.fov; M.z = z;
+    M.deg = tiltTune.deg; M.fov = tiltTune.fov; M.sh = tiltTune.shift; M.lf = tiltTune.lift; M.z = z;
     return z;
 }
 // The camera's zoom: under a pitch, the fit (or ?tiltz=) — the far sight line is the camera's job, not the dynamic
@@ -1180,11 +1270,13 @@ function _tiltZ() {
     return z * _tiltWideK();
 }
 // FAR's and CLOSE's own zooms (the fit, or the horizon view's), with the wide window's lens. Worked out when a dial moves.
-const _tiltEnd = { key: '', far: 1, close: 1 };
+const _tiltEnd = { key: '', far: 1, close: 1 }, _tiltEndK = [];
 function _tiltEndZ() {
     const t = tiltTune, E = _tiltEnd, kl = Math.pow(_tiltWideK(), t.wideLens);
-    const key = t.degFar + '|' + t.fovFar + '|' + t.degClose + '|' + t.fovClose + '|' + t.horizonZ + '|' + kl.toFixed(3);
-    if (key !== E.key) {
+    let moved, key = '';
+    if (GCREUSE) { const K = _tiltEndK; moved = _keyPut(K, 0, t.degFar) | _keyPut(K, 1, t.fovFar) | _keyPut(K, 2, t.degClose) | _keyPut(K, 3, t.fovClose) | _keyPut(K, 4, t.horizonZ) | _keyPut(K, 5, Math.round(kl * 1000)); }
+    else { key = t.degFar + '|' + t.fovFar + '|' + t.degClose + '|' + t.fovClose + '|' + t.horizonZ + '|' + kl.toFixed(3); moved = key !== E.key; }
+    if (moved) {
         const d0 = t.deg, f0 = t.fov;
         t.deg = t.degFar; t.fov = _tiltFovCap(_tiltLensNarrow(t.fovFar, kl), t.degFar); E.far = _tiltFitZ();
         t.deg = t.degClose; t.fov = _tiltFovCap(_tiltLensNarrow(t.fovClose, kl), t.degClose); E.close = _tiltFitZ();
@@ -1215,18 +1307,23 @@ const TILT_BUF = (() => {
     const dg = (a) => t.degPin != null ? t.degPin : a, fv = (a) => t.fovPin != null ? t.fovPin : a;
     const views = [[fv(t.fovClose), dg(t.degClose)], [fv(t.fovMed), dg(t.degMed)], [fv(t.fovFar), dg(t.degFar)],
         ...Array.from({ length: 9 }, (_, i) => [fv(t.fovFar + (t.fovClose - t.fovFar) * (i + 1) / 10), dg(t.degFar + (t.degClose - t.degFar) * (i + 1) / 10)]),
-        ...(UI3D ? [UI3D_LO, (UI3D_LO + UI3D_HI) / 2, UI3D_HI].flatMap(d => [t.fovClose, t.fovMed, t.fovFar].map(f => [fv(f), d])) : [])];
+        ...(UI3D ? [UI3D_LO, (UI3D_LO + UI3D_HI) / 2, UI3D_HI].flatMap(d => [t.fovClose, t.fovMed, t.fovFar].map(f => [fv(f), d])) : []),
+        // the explorer's sliders (ADR 253 Amendment 12): every corner of pitch x lens x zoom x car height x horizon shift
+        ...(UI3D ? [40, 55, 70, 82, 88].flatMap(d => [45, 90].flatMap(f => ['fit', 1.5].flatMap(z => [0, 0.3].flatMap(l => [0, 0.3].map(sh => [f, d, z, l, sh]))))) : [])];
     const o = {};
     let ahead = 0, behind = 0, half = WIDTH / 2;
-    for (const [fov, deg] of views) {
+    const lift0 = t.lift, shift0 = t.shift;
+    for (const [fov, deg, zx, lx, sx] of views) {
         t.fov = _tiltFovCap(fov, deg); t.deg = deg;   // #227: the lens each view really uses
-        const zs = t.deg > 0 && !t.liveZoom ? [t.zoom === 'fit' ? _tiltFitZ() : t.zoom] : [ZOOM_MIN_SCALE, 1];
+        t.lift = lx == null ? lift0 : lx; t.shift = sx == null ? shift0 : sx;
+        const zs = zx != null ? [zx === 'fit' ? _tiltFitZ() : zx] : t.deg > 0 && !t.liveZoom ? [t.zoom === 'fit' ? _tiltFitZ() : t.zoom] : [ZOOM_MIN_SCALE, 1];
         for (const z of zs) for (const cy of [CAR_Y_FAST, CAR_Y_SLOW]) {
             _tiltSolve(z, cy, o);
             ahead = Math.max(ahead, o.ahead); behind = Math.max(behind, o.behind);
             half = Math.max(half, (WIDTH / 2 + _tiltLandPad) * ((o.sc + o.ahead) * o.sn + o.Hc * o.cs) / o.f);   // _tiltLandPad: Amendment 8's wider screen (0 otherwise)
         }
     }
+    t.lift = lift0; t.shift = shift0;
     t.fov = t.fovPin != null ? t.fovPin : t.fovMed;   // until _stepTiltFov's first frame reads the picker
     t.deg = t.degPin != null ? t.degPin : t.degMed;
     const carBY = Math.ceil(ahead) + 2;
@@ -1237,28 +1334,101 @@ const TILT_BUF = (() => {
         ahead: Math.ceil(ahead),   // the most rows ahead of the car any lens shows — the traffic feed reaches past it (simRingTune)
     };
 })();
-// ?3dui=1 (#225): the three view pitches on sliders, live. Each writes the tiltTune dial the camera reads every frame;
-// DYNAMIC's fit zoom re-keys on CLOSE and FAR by itself (_tiltEndZ). The line under them is the URL that keeps the values.
+// ?3dui=1 — THE CAMERA EXPLORER (ADR 253 Amendment 12; was #225's three pitch sliders in a box over the picture). A panel
+// docked at the window's side (`?3duiside=left` = the left; the tab on its edge folds it away): the camera's pitch, zoom,
+// lens, the car's height on the screen and the horizon's shift, each written live to the dial the camera reads every
+// frame, with presets, the view picker's three pitches, and the link that keeps the values. A tuning tool: the buffer
+// above is sized for the sliders' whole range.
 if (UI3D && tiltTune.on) {
-    const box = document.createElement('div');
-    box.style.cssText = 'position:fixed;top:6px;left:50%;transform:translateX(-50%);z-index:9999;background:rgba(0,0,0,0.72);color:#fff;font:12px/1.3 sans-serif;padding:6px 10px;border-radius:6px;touch-action:none;user-select:none;min-width:240px';
-    const live = document.createElement('div'), url = document.createElement('div');
-    url.style.cssText = 'opacity:0.7;font-size:11px;margin-top:2px';
-    const keys = [['CLOSE', 'degClose', 'tiltdegclose'], ['MEDIUM', 'degMed', 'tiltdegmed'], ['FAR', 'degFar', 'tiltdegfar']];
-    const showUrl = () => { url.textContent = '?' + keys.map(([, f, q]) => q + '=' + tiltTune[f]).join('&'); };
-    for (const [label, f] of keys) {
-        const row = document.createElement('label'), val = document.createElement('span'), r = document.createElement('input');
-        row.style.cssText = 'display:flex;align-items:center;gap:6px';
-        r.type = 'range'; r.min = String(UI3D_LO); r.max = String(UI3D_HI); r.step = '1'; r.value = String(tiltTune[f]); r.style.flex = '1';
-        val.style.cssText = 'width:30px;text-align:right'; val.textContent = tiltTune[f] + '°';
-        r.addEventListener('input', () => { tiltTune[f] = +r.value; val.textContent = r.value + '°'; showUrl(); });
-        row.append(Object.assign(document.createElement('span'), { textContent: label, style: 'width:52px' }), r, val);
-        box.append(row);
+    const t = tiltTune, left = _qsp.get('3duiside') === 'left', side = left ? 'left' : 'right';
+    const box = document.createElement('div'), body = document.createElement('div'), tab = document.createElement('div');
+    box.style.cssText = `position:fixed;top:50%;${side}:0;transform:translateY(-50%);z-index:9999;background:rgba(0,0,0,0.78);color:#fff;font:12px/1.35 sans-serif;padding:8px 8px 8px 10px;border-radius:${left ? '0 8px 8px 0' : '8px 0 0 8px'};touch-action:none;user-select:none;width:176px;max-height:96vh;overflow-y:auto`;
+    tab.textContent = '3D'; tab.title = 'fold the panel';
+    tab.style.cssText = `position:fixed;top:50%;${side}:0;transform:translateY(-50%);z-index:9998;background:rgba(0,0,0,0.78);color:#fff;font:bold 11px sans-serif;padding:10px 4px;cursor:pointer;display:none;border-radius:${left ? '0 6px 6px 0' : '6px 0 0 6px'}`;
+    const el = (tag, css, text) => { const e = document.createElement(tag); if (css) e.style.cssText = css; if (text != null) e.textContent = text; return e; };
+    const head = el('div', 'display:flex;justify-content:space-between;font-weight:bold;margin-bottom:4px', '');
+    const fold = el('span', 'cursor:pointer;padding:0 4px', '×');
+    head.append(el('span', '', '3D CAMERA'), fold);
+    fold.onclick = () => { box.style.display = 'none'; tab.style.display = 'block'; };
+    tab.onclick = () => { box.style.display = 'block'; tab.style.display = 'none'; };
+    const live = el('div', 'opacity:0.85;font-size:11px;margin:4px 0'), url = el('div', 'opacity:0.7;font-size:10px;word-break:break-all;margin-top:4px');
+    // one dial: [label, query key, lo, hi, step, read, write, unit, pinned?, pin(on)]
+    const fmt = (v, st) => (st < 1 ? (+v).toFixed(st < 0.1 ? 2 : 1) : String(Math.round(v)));
+    /** @type {{ q: string, get: () => (number | null), sync: () => void }[]} */
+    const dials = [];
+    const dial = (label, q, lo, hi, st, read, write, unit, auto) => {
+        const row = el('div', 'margin:5px 0 0'), top = el('div', 'display:flex;justify-content:space-between;align-items:center'), val = el('span', '');
+        const r = document.createElement('input'); r.type = 'range'; r.min = String(lo); r.max = String(hi); r.step = String(st); r.style.cssText = 'width:100%;margin:1px 0 0';
+        let chk = null;
+        const name = el('span', '', label);
+        if (auto) {   // a dial with an automatic setting (the view picker's pitch and lens, the fit zoom): the box pins it
+            chk = document.createElement('input'); chk.type = 'checkbox'; chk.title = auto.tip; chk.style.margin = '0 4px 0 0';
+            const lab = el('label', 'display:flex;align-items:center;cursor:pointer'); lab.append(chk, name); top.append(lab, val);
+            chk.addEventListener('change', () => { if (chk.checked) write(+r.value); else auto.off(); sync(); showUrl(); });
+        } else top.append(name, val);
+        const sync = () => {
+            const pinned = !auto || auto.on();
+            if (chk) chk.checked = pinned;
+            r.value = String(read()); r.style.opacity = pinned ? '1' : '0.45';
+            val.textContent = pinned ? fmt(read(), st) + unit : auto.label;
+        };
+        r.addEventListener('input', () => { write(+r.value); sync(); showUrl(); });
+        row.append(top, r); body.append(row);
+        dials.push({ q, get: () => (!auto || auto.on() ? +fmt(read(), st) : null), sync });
+    };
+    dial('PITCH', 'tiltdeg', 30, 89.5, 0.5, () => (t.degPin != null ? t.degPin : t.deg), (v) => { t.degPin = v; }, '°', { on: () => t.degPin != null, off: () => { t.degPin = null; }, label: 'by view', tip: 'pin the pitch (off: the view picker chooses)' });
+    dial('ZOOM', 'tiltz', 0.8, 12, 0.1, () => (t.zoom === 'fit' ? _tiltZ() : +t.zoom), (v) => { t.zoom = v; }, '×', { on: () => t.zoom !== 'fit', off: () => { t.zoom = 'fit'; }, label: 'fit', tip: 'pin the zoom (off: fitted to the loaded road)' });
+    dial('LENS', 'tiltfov', 30, 110, 1, () => (t.fovPin != null ? t.fovPin : t.fov), (v) => { t.fovPin = v; }, '°', { on: () => t.fovPin != null, off: () => { t.fovPin = null; }, label: 'by view', tip: 'pin the lens (off: the view picker chooses)' });
+    dial('CAR HEIGHT', 'tiltlift', 0, 0.3, 0.01, () => t.lift, (v) => { t.lift = v; }, '', null);
+    dial('HORIZON UP', 'tiltshift', -0.3, 0.45, 0.01, () => t.shift, (v) => { t.shift = v; }, '', null);
+    // Amendment 13: the eye in the car. The box turns first person on; the two dials place the eye.
+    dial('EYE HEIGHT', 'eyeh', 2, 80, 1, () => t.eyeH, (v) => { t.eyeH = v; t.fpv = true; }, ' px', { on: () => t.fpv, off: () => { t.fpv = false; }, label: 'off', tip: 'first person: the camera is placed in the car, not framed around it' });
+    dial('EYE FORWARD', 'eyefwd', -120, 40, 1, () => t.eyeFwd, (v) => { t.eyeFwd = v; }, ' px', null);
+    const defs = { tiltlift: 0.08, tiltshift: 0, eyefwd: 4 };
+    const query = () => (t.fpv ? ['fpv=1'] : []).concat(dials.filter(d => d.get() != null && d.get() !== defs[d.q]).map(d => d.q + '=' + d.get()));
+    const showUrl = () => { url.textContent = '?' + (query().join('&') || '(the shipped camera)'); };
+    const syncAll = () => { for (const d of dials) d.sync(); showUrl(); };
+    // presets: [label, pitch, zoom, lens, car height, horizon up] (null = automatic)
+    const presets = [['SHIPPED', null, null, null, 0.08, 0], ['HORIZON 62', 62, null, null, 0.08, 0], ['LOW 70', 70, null, null, 0.08, 0],
+        ['CHASE 82', 82, 2.6, 70, 0, 0.3], ['BEHIND 87', 87, 7, 50, 0.25, 0.15], ['TOP DOWN', 30, null, null, 0.08, 0],
+        ['FIRST PERSON', 88, 3, 75, 0.08, 0.1, 1], ['ROOF CAM', 86, 3, 75, 0.08, 0.15, 2]];
+    const pre = el('div', 'display:flex;flex-wrap:wrap;gap:3px;margin:2px 0 4px');
+    for (const [label, deg, z, fov, lift, shift, eye] of presets) {
+        const b = el('button', 'font:10px sans-serif;padding:2px 4px;cursor:pointer;background:#2a3140;color:#fff;border:1px solid #556;border-radius:3px', /** @type {string} */ (label));
+        b.onclick = () => { t.degPin = /** @type {number | null} */ (deg); t.zoom = z == null ? 'fit' : /** @type {number} */ (z); t.fovPin = /** @type {number | null} */ (fov); t.lift = /** @type {number} */ (lift); t.shift = /** @type {number} */ (shift);
+            t.fpv = !!eye; if (eye === 1) { t.eyeH = 12; t.eyeFwd = 4; } else if (eye === 2) { t.eyeH = 26; t.eyeFwd = -70; }
+            syncAll(); };
+        pre.append(b);
     }
-    box.append(live, url); showUrl();
-    for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'touchstart', 'touchmove', 'touchend', 'mousedown', 'mouseup', 'wheel', 'keydown']) box.addEventListener(ev, e => e.stopPropagation());
-    setInterval(() => { live.textContent = 'live pitch ' + tiltTune.deg.toFixed(1) + '° · view ' + state.zoomLevel; }, 250);
-    document.body.appendChild(box);
+    box.append(head, pre, body, live);
+    // the view picker's three pitches (#225), read when PITCH is not pinned
+    const views = el('details', 'margin-top:4px'); views.append(el('summary', 'cursor:pointer;font-size:11px', 'view picker pitches'));
+    const vkeys = [['CLOSE', 'degClose', 'tiltdegclose'], ['MEDIUM', 'degMed', 'tiltdegmed'], ['FAR', 'degFar', 'tiltdegfar']];
+    for (const [label, f] of vkeys) {
+        const row = el('label', 'display:flex;align-items:center;gap:4px'), val = el('span', 'width:26px;text-align:right', t[f] + '°'), r = document.createElement('input');
+        r.type = 'range'; r.min = String(UI3D_LO); r.max = String(UI3D_HI); r.step = '1'; r.value = String(t[f]); r.style.cssText = 'flex:1;min-width:0';
+        r.addEventListener('input', () => { t[f] = +r.value; val.textContent = r.value + '°'; });
+        row.append(el('span', 'width:46px;font-size:10px', label), r, val); views.append(row);
+    }
+    const copy = el('button', 'font:11px sans-serif;margin-top:5px;padding:3px 6px;cursor:pointer;width:100%;background:#2a3140;color:#fff;border:1px solid #556;border-radius:3px', 'COPY LINK');
+    copy.onclick = () => {
+        const u = new URL(location.href);
+        for (const d of dials) { const v = d.get(); if (v == null || v === defs[d.q]) u.searchParams.delete(d.q); else u.searchParams.set(d.q, String(v)); }
+        if (t.fpv) u.searchParams.set('fpv', '1'); else u.searchParams.delete('fpv');
+        for (const [, f, q] of vkeys) u.searchParams.set(q, String(t[f]));
+        const done = (ok) => { copy.textContent = ok ? 'COPIED' : 'COPY FAILED'; setTimeout(() => { copy.textContent = 'COPY LINK'; }, 1200); };
+        try { navigator.clipboard.writeText(u.href).then(() => done(true), () => done(false)); } catch (e) { done(false); }
+    };
+    box.append(views, copy, url);
+    if (NO_HORIZON) box.append(el('div', 'color:#fc6;font-size:10px;margin-top:4px', 'the lens is capped below the horizon: add nohorizon=0'));
+    for (const e of [box, tab]) for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'touchstart', 'touchmove', 'touchend', 'mousedown', 'mouseup', 'click', 'wheel', 'keydown', 'keyup']) e.addEventListener(ev, x => x.stopPropagation());
+    setInterval(() => {
+        const L = BASE_CAR.h, hz = _tiltPY() - ((HEIGHT / 2) / Math.tan(t.fov * Math.PI / 360)) / Math.tan(Math.max(1e-6, t.deg * Math.PI / 180));
+        live.textContent = `now ${t.deg.toFixed(1)}° · ${_tiltZ().toFixed(2)}× · lens ${t.fov.toFixed(0)}° · camera ${(_tiltStat.sc / L).toFixed(1)} cars back, ${(_tiltStat.Hc / L).toFixed(1)} up · horizon ${hz > 0 ? Math.round(100 * hz / HEIGHT) + '% down' : 'off the top'}`;
+        for (const d of dials) if (d.get() == null) d.sync();   // an automatic dial follows the camera
+    }, 250);
+    setTimeout(syncAll, 0);   // after the module has loaded: the zoom's read reaches state declared further down
+    document.body.append(box, tab);
 }
 // Whether the camera is live THIS frame — applyZoom writes it (off in the genome lab's overview, where
 // the flat picture stands in: the same buffer, shown 1:1). A plain variable so visibleRowWindow can read it from the
@@ -1605,6 +1775,30 @@ const DASH_ROW = _qsp.get('dashrow') !== '0';
 const DASH_ROW_BAND = 78;
 // The place zone is wide enough for the RACE caption under the ordinal; MPH stands under its dial, so its zone is the dial's.
 const DASH_ROW_Z = { place: [4, 124], time: [132, 114], mph: [250, 74], tank: [328, 208], placeK: 1.3, mphK: 1.25 };
+// ⭐ ONE MESSAGE LINE (ADR 290, #301; the MESSAGES row on the UI page since Amendment 3). In every mode but CLASSIC the centre
+// word (hudSay) and every text said while driving (textSay, a fan's tip) go to ONE line, one message at a time:
+//   top      the default: a black strip across the whole screen, under the top dash where there is one; the picture is fitted
+//            in what is left under it (fitViewport), so the strip covers no road
+//   over     the line stands in the YOU tag's own spot over your car, drawn as the tags are; the tag yields to it (Amendment 2)
+//   under    the line rides under your car, on a dark plate
+//   classic  no line: the centre word and the text bubbles, as before ADR 290
+// Saved as pavement_pursuit_messages (unsaved = top); ?msgline= with the same words forces one for the session, unsaved.
+// The parked conversation and the debrief keep their bubbles, and Road Trip its own quiet line (_mslNow reads '' there).
+//   fsK  the words' size, × the text floor (the bubbles' own body size)   bigK  a short word that fits one line is this much larger
+//   hold / perChar  seconds a spoken line stays, plus per character (a centre word brings its own hold)
+//   cutAfter  seconds a message is owed before an urgent one may cut in   stale  seconds a waiting spoken line keeps
+//   pad  CSS px above and below the words in the strip   underEm  the widest line under the car, in ems   underGap  CSS px below the car
+const MSG_MODES = ['top', 'over', 'under', 'classic'];
+const msgLineTune = { mode: [_qsp.get('msgline'), lsGet('pavement_pursuit_messages')].find((v) => MSG_MODES.includes(v)) || 'top',
+    fsK: 1.12, bigK: 1.5, tIn: 0.12, tOut: 0.25, hold: 1.2, perChar: 0.035, cutAfter: 0.9, stale: 4, pad: 5, underEm: 24, underGap: 8, plateA: 0.75 };
+let _mslA = 0;     // the message's opacity now (0: none showing); the YOU tag reads it to yield its spot in the `over` mode
+let _mslTop = 0;   // CSS px the strip takes at the top of the picture's room now (0: off, or not a driving scene); written by fitViewport
+const _mslNow = () => (state.cruise || msgLineTune.mode === 'classic' ? '' : msgLineTune.mode);   // the line's place in this race: '' = none
+// The strip's height: two lines of words on an upright screen (a spotter line wraps there), one on a wide one.
+function mslTopCss(portrait) {
+    if (_mslNow() !== 'top') return 0;
+    return Math.round((portrait ? 2 : 1) * textMinCss() * msgLineTune.fsK * 1.22 + 2 * msgLineTune.pad);
+}
 const hudTune = {
     band: DASH_ROW ? DASH_ROW_BAND : TOP_BAND, // 144: the reserved band, logical px - row 1 grows for the bigger clock (108 = today's two rows); +22 for the RACE strip on its own line (owner, 2026-10-24)
     rowH: 74,       // row 1's height under the flag (60 today)
@@ -1630,7 +1824,10 @@ const topBandH = () => Math.round(hudTune.band * TOP_HUD_SCALE);
 // column reclaims the band and the road grows to fill it (driven each frame from updateGutterSigns).
 let _hudReserve = 1;
 // First-run default (no saved choice): top bar when horizontal real estate is low, else a left side dock.
-if (!hudSide) hudSide = (app.screen.width / app.screen.height) <= HUD_TOP_ASPECT ? 'top' : 'left';
+// ⚠ By the shape this session is LAID OUT for (_winAspect), not the way the phone is held at load (#278): SIDEWAYS chosen with
+// the phone still upright reloads upright, and the held shape made the dock 'top' for the whole session; turned sideways, a
+// top dock means no wings (_wingPx), so the dash sat in a strip at the top and the control in the middle of the picture.
+if (!hudSide) hudSide = (isMobile ? _winAspect : app.screen.width / app.screen.height) <= HUD_TOP_ASPECT ? 'top' : 'left';
 // The active dock is simply the chosen side ('left' | 'right' | 'top').
 // ⭐ THE U FORCES THE TOP DOCK (owner, 2026-09-14: "let's move the gas and car (health) meters as a
 // second row under to the top hud, and consider radar and gear icon to remain on the playfield").
@@ -2467,7 +2664,9 @@ const _rotateEl = typeof document !== 'undefined' ? document.getElementById('rot
 // shop before the results land, and saveSeason waits for them — so a reload then would drop that race).
 const _turnCanReload = () => { try { return state.gameState === 'title' || (state.gameState === 'shop' && !_qo.away); } catch (e) { return false; } };
 // ADR 245: save the other shape and reload into it. Any ?orient= leaves the address, or it would overrule the save.
-let _turnReloading = false;
+let _turnReloading = false, _rotateSure = false;   // _rotateSure: the race card's restart was pressed once (#279)
+const RESTART_KEY = 'pavement_pursuit_restart';
+const _turnInRace = () => { try { return (state.gameState === 'playing' || state.gameState === 'raceEnd') && !tut.on; } catch (e) { return false; } };
 function orientSwitch(side) {
     if (_turnReloading) return;
     _turnReloading = true;
@@ -2481,18 +2680,23 @@ function updateRotateCard() {
     // nothing is waived — the button switches shape instead (ADR 245).
     _rotateHold = ROTATE_ON && off && !(_rotateWaived && !_wantSideways && !WINGS_AUTO);
     if (_orientTipWait && !_rotateHold) { _orientTipWait = false; showOrientTip(); }
+    if (!_rotateHold) _rotateSure = false;
     if (_rotateEl) {
         _rotateEl.hidden = !_rotateHold;
         if (_rotateHold) {
             const hd = document.getElementById('rotateHd'), sub = _rotateEl.querySelector('.sub'), btn = document.getElementById('rotatePlay');
             if (hd) hd.textContent = _wantSideways ? 'TURN YOUR PHONE SIDEWAYS' : 'TURN YOUR PHONE UPRIGHT';
-            const canSwitch = WINGS_AUTO && _turnCanReload();
+            const canSwitch = WINGS_AUTO && _turnCanReload(), canRestart = WINGS_AUTO && !canSwitch && _turnInRace();
             if (sub) sub.textContent = !WINGS_AUTO ? 'Pavement Pursuit is played in portrait.'
+                : canRestart && _rotateSure ? 'This race starts over.'
                 : canSwitch ? (_wantSideways ? 'You chose to play sideways.' : 'You chose to play upright.')
                 : (_wantSideways ? 'This race is played sideways.' : 'This race is played upright.');
             if (btn) {
-                btn.hidden = WINGS_AUTO ? !canSwitch : _wantSideways;
-                btn.textContent = WINGS_AUTO ? (_wantSideways ? 'PLAY UPRIGHT INSTEAD' : 'PLAY SIDEWAYS INSTEAD') : 'PLAY ANYWAY';
+                // #279 (owner, 2026-12-03): in a race the card offers the other shape as a restart, asked twice.
+                btn.hidden = WINGS_AUTO ? !(canSwitch || canRestart) : _wantSideways;
+                btn.textContent = !WINGS_AUTO ? 'PLAY ANYWAY'
+                    : canRestart ? (_rotateSure ? 'ARE YOU SURE???' : `RESTART RACE IN ${_wantSideways ? 'UPRIGHT' : 'SIDEWAYS'} MODE`)
+                    : (_wantSideways ? 'PLAY UPRIGHT INSTEAD' : 'PLAY SIDEWAYS INSTEAD');
             }
             _rotateEl.classList.toggle('side', _wantSideways);
         }
@@ -2507,7 +2711,19 @@ if (ROTATE_ON) {
     addEventListener('resize', updateRotateCard);
     if (screen.orientation && screen.orientation.addEventListener) screen.orientation.addEventListener('change', updateRotateCard);
     const waive = document.getElementById('rotatePlay');
-    if (waive) waive.addEventListener('click', () => { if (WINGS_AUTO) { if (_turnCanReload()) orientSwitch(!_wantSideways); return; } _rotateWaived = true; updateRotateCard(); });
+    if (waive) waive.addEventListener('click', () => {
+        if (WINGS_AUTO) {
+            if (_turnCanReload()) orientSwitch(!_wantSideways);
+            else if (_turnInRace()) {
+                if (!_rotateSure) { _rotateSure = true; updateRotateCard(); return; }
+                // the reload lands on the title; RESTART_KEY has it start the same kind of race again (_restartTick)
+                try { sessionStorage.setItem(RESTART_KEY, _quickOne ? 'quick' : selectedGameType); } catch (e) { /* no storage: the title */ }
+                orientSwitch(!_wantSideways);
+            }
+            return;
+        }
+        _rotateWaived = true; updateRotateCard();
+    });
     addEventListener('pointerup', (e) => {   // a user gesture is the only key to fullscreen; spend it once
         if (_lockTried || _rotateWaived || (e.target && e.target.closest && e.target.closest('#rotatePlay'))) return;
         _lockTried = true;
@@ -2573,11 +2789,11 @@ let _topBarK = 0;   // CSS px per bar px for the top dash at TOP_HUD_SCALE 1 (po
 const DESK_BAR_SHARE = _tiltNum('deskbar', 0.12, 0.05, 0.3);   // Amendment 19: the desktop top bar's most share of the screen's height (?deskbar=)
 function fitViewport() {
     const sw = app.screen.width;
-    const sh = app.screen.height;
+    const shAll = app.screen.height;
     const dock = hudDock();
     // PORTRAIT (narrow): fill the screen and reserve the HUD by POSITION (no black bars). LANDSCAPE (wide):
     // contain the column → side-bars by design.
-    const portrait = (sw / sh) <= HUD_TOP_ASPECT;
+    const portrait = (sw / shAll) <= HUD_TOP_ASPECT;
     // ⭐ PUBLISHED because other code needs it (the landscape gutter maths below, and the pad).
     // ⚠ The U is NO LONGER portrait-only. ADR 061 gated it on this and thereby grew the SECOND LAYOUT the
     // U was built to kill. ADR 062: portrait is the game, and landscape is the SAME column with more room
@@ -2587,6 +2803,10 @@ function fitViewport() {
     // The HUD band is only reserved while the dashboard is actually up (playing / race-end). On title /
     // shop / mode-select / game-over the playfield fills fully — no reserved band, no dead top gap (#5).
     const hudScene = state.gameState === 'playing' || state.gameState === 'raceEnd';
+    // ADR 290 (MESSAGES: TOP): the message strip takes its own row. Every fit below works in the height left under
+    // it (sh), and the picture is set down by the strip at the end — under the top bar on an upright screen, which keeps the
+    // screen's top edge (updateTopBar). 0 in the other modes: sh is the screen's height.
+    const mt = _mslTop = hudScene ? mslTopCss(portrait) : 0, sh = shAll - mt;
     const tband = (hudScene ? topBandH() : 0) * _hudReserve, sband = (hudScene ? HUD_BAND : 0) * _hudReserve; // bands shrink as the HUD fades → column reclaims the space
     // BOTTOM JOYPAD — the thumb band is the one band that must clear the CAR, not just the HUD: it hugs
     // the screen's bottom edge. In LANDSCAPE it is reserved in full (there is no rear view below the car
@@ -2685,15 +2905,15 @@ function fitViewport() {
         vx = (L + R) / 2 - WIDTH * scale / 2;
     }
     viewport.x = Math.round(vx);
-    viewport.y = Math.round(vy);
+    viewport.y = Math.round(vy + mt);
     if (tiltTune.land && _wideReady) _wideFit();   // ADR 240: the picture runs between the dash and the radar, not under them
     // Pin the Ko-fi link 10px inside the bottom-right corner of the VISIBLE column (clamped to the screen,
     // since portrait crops the column's bottom/edges off-screen) — and above the joypad band when it's up.
     if (kofiLink) {
         const colRight = Math.min(sw, viewport.x + WIDTH * scale);
-        const colBottom = Math.min(sh, viewport.y + HEIGHT * scale) - padBandH() * scale;   // live: the transform above is set, so this is the band the player sees
+        const colBottom = Math.min(shAll, viewport.y + HEIGHT * scale) - padBandH() * scale;   // live: the transform above is set, so this is the band the player sees
         kofiLink.style.right = (sw - colRight + 10) + 'px';
-        kofiLink.style.bottom = (sh - colBottom + 10) + 'px';
+        kofiLink.style.bottom = (shAll - colBottom + 10) + 'px';
     }
 }
 fitViewport();
@@ -2834,11 +3054,11 @@ function visibleRowWindow(raw = false) {   // raw: the sim's window (#251: the u
 // ADR 237: the pitched camera's window. `top` reaches as far up the road as the camera sees (the whole ring at 35°).
 // `bottom` stays today's on purpose — the spawn sites read it (_streetCullBack), and the sim must never learn the flag —
 // so the camera's own bottom edge widens only the render WALK (`end`).
-const _tiltWinCam = { key: NaN, cy: NaN, deg: NaN, fov: NaN };
+const _tiltWinCam = { key: NaN, cy: NaN, deg: NaN, fov: NaN, sh: NaN };
 function _tiltRowWindow(z, cy, cr) {
     const zc = _tiltZ(), o = _tiltWinCam;
-    if (o.key !== zc || o.cy !== _tiltCy(cy) || o.deg !== tiltTune.deg || o.fov !== tiltTune.fov) {   // o.cy is the solve's (lifted) row
-        _tiltSolve(zc, cy, o); o.key = zc; o.deg = tiltTune.deg; o.fov = tiltTune.fov;
+    if (o.key !== zc || o.cy !== _tiltCy(cy) || o.deg !== tiltTune.deg || o.fov !== tiltTune.fov || o.sh !== tiltTune.shift) {   // o.cy is the solve's (lifted) row
+        _tiltSolve(zc, cy, o); o.key = zc; o.deg = tiltTune.deg; o.fov = tiltTune.fov; o.sh = tiltTune.shift;
     }
     const top = Math.max(0, Math.floor(cr - Math.max(0, o.ahead)));
     const bottom = Math.min(MAX_GAME_ROWS, Math.ceil(cr + (HEIGHT - cy) / z));
@@ -3116,12 +3336,17 @@ function _seasonNow() {
 // SETTLED snow lying on the ground this race — how white the landscape is, NOT whether snow is
 // falling (see snowCoverAt). Cached per (biome, season, precip) because stepTheme asks once per row.
 // Read the TARGET biome: this is a target the crossfade eases toward, never a live render value.
-let _snowTgt = 0, _snowTgtKey = '';
+let _snowTgt = 0, _snowTgtKey = ''; const _snowTgtK = [];
+// ADR 197 slice 3b: while the bake replays the theme, the precip of the row being replayed, as the weather arc will have
+// it when the live generator reaches that row. null = no arc (a `?rain` pin, a manual sky): the level at load, as before.
+let _replayPrecip = null;
 function _snowCoverTarget() {
     if (!B26_ON) return 0;
-    const bi = state.themeTargetIdx | 0, pl = state.precipLevel | 0;
-    const key = bi + '|' + pl + '|' + (state.raceNumber | 0) + '|' + _forceSeason + '|' + _winterNow();
-    if (key !== _snowTgtKey) { _snowTgtKey = key; _snowTgt = snowCoverAt(ROAD_THEMES[bi] || ROAD_THEMES[0], _winterNow(), pl); }
+    const bi = state.themeTargetIdx | 0, pl = (_themeReplay && _replayPrecip != null ? _replayPrecip : state.precipLevel) | 0;
+    let moved;
+    if (GCREUSE) { const K = _snowTgtK; moved = _keyPut(K, 0, bi) | _keyPut(K, 1, pl) | _keyPut(K, 2, state.raceNumber | 0) | _keyPut(K, 3, _forceSeason) | _keyPut(K, 4, _winterNow()); }
+    else { const key = bi + '|' + pl + '|' + (state.raceNumber | 0) + '|' + _forceSeason + '|' + _winterNow(); moved = key !== _snowTgtKey; _snowTgtKey = key; }
+    if (moved) _snowTgt = snowCoverAt(ROAD_THEMES[bi] || ROAD_THEMES[0], _winterNow(), pl);
     return _snowTgt;
 }
 // This race's verge colour offset per channel: the walked drift (grassWarm/grassLum) PLUS the
@@ -3801,9 +4026,61 @@ function _raceGenomeRow() {
     const g = _raceGenome;
     stepIntensity();
     const wy = state.rowCounter;
-    const row = _raceRowAt(wy, _raceRowStep(g, wy), g);
+    const B = ROWBAKE && _roadBake && _roadBake.geo && !_roadBake.rbDead ? _roadBake : null;
+    let row = null;
+    if (B) {
+        // ADR 275: the next row in order, inside the bake, with the frame it was built for. Anything else returns to the live
+        // step from the right theme state; a row out of order (a reverse) or past the bake's end keeps it live for the race.
+        const seq = wy === B.rbAt + 1 && wy <= B.lastWy;
+        if (seq && B.genome === g && B.plan === _roadPlan && !roadBakeStat.forceLive && newengineTune.on && newengineTune.frameD === B.geo.D) row = _rowBakeTake(B, g, wy);
+        else { _rowBakeCatchUp(B); if (!seq) { B.rbDead = true; roadBakeStat.rowDead = wy > B.lastWy ? 'end' : 'order'; } }
+    }
+    if (!row) {
+        row = _raceRowAt(wy, _raceRowStep(g, wy), g);
+        if (B && !B.rbDead) { B.rbAt = B.rbTc = wy; roadBakeStat.rowLive++; }
+    }
     state.gen.center = row.cx; state.gen.hw = row.hw;   // keep the gen mirror sane for spawn/debug readers
     return row;
+}
+// ── ROWS READ FROM THE BAKE (ADR 275, ?rowbake=0) ───────────────────────────────────────────────────────────────────────
+// The bake's replay already ran the generator's step for every row. _rowBakeKeep stores what the live generator would
+// make again: the row's geometry (six numbers) and, where the replay made a new snapshot, the unrounded colours it stood at.
+function _rowBakeKeep(G, tcs, snap, wy, g) {
+    const r = _raceRowAt(wy, snap[wy], g);
+    G.cx[wy] = r.cx; G.hw[wy] = r.hw; G.m[wy] = r.m; G.th[wy] = r.theta; G.sec[wy] = r.sec; G.s[wy] = r.s;
+    if (snap[wy] !== snap[wy - 1]) { const c = {}, tc = state.themeColors; for (const k in tc) { const v = tc[k]; c[k] = Array.isArray(v) ? v.slice() : v; } tcs[wy] = c; }
+}
+// One row for the live generator: the kept snapshot and geometry, and the short half of the step that is a plain function
+// of the row (the place and its weather side effect, the section's pattern and width mirrors). The colour ease is not run:
+// the live colours are set from the replay's copy where a snapshot starts, so they move at the snapshot's own 20-row grain.
+function _rowBakeTake(B, g, wy) {
+    const t = B.snap[wy], c = B.tcs[wy];
+    if (c) {
+        const tc = state.themeColors;
+        for (const k in c) { const v = c[k]; if (Array.isArray(v)) { const a = tc[k]; if (Array.isArray(a)) { a[0] = v[0]; a[1] = v[1]; a[2] = v[2]; } else tc[k] = v.slice(); } else tc[k] = v; }
+        B.rbTc = wy; state._snapCounter = 0;
+    } else state._snapCounter++;
+    state._lastSnap = t;
+    state.themeHold--;
+    const ni = planPlaceAt(_roadPlan, wy);
+    if (ni !== state.themeTargetIdx) { state.themeTargetIdx = ni; applyWeatherSim(); state._wxDirty = 1; }
+    state.rowCounter = wy + 1;
+    const sec = sectionAt(wy, g);
+    state.patternIdx = sec.patternIdx; state.roadHwTarget = sec.hw;
+    B.rbAt = wy; roadBakeStat.rowTake++;
+    const G = B.geo, cx = G.cx[wy], hw = G.hw[wy], sc = G.sec[wy], hwx = hw * sc;
+    return { left: cx - hwx, right: cx + hwx, cx, hw, wy, t, m: G.m[wy], theta: G.th[wy], sec: sc, s: G.s[wy] };
+}
+// Leaving the bake: the live colours stand at row rbTc and the generator is at rbAt, so the rows between are stepped
+// as the replay stepped them (its weather by the row, no weather side effect: _rowBakeTake already made it).
+function _rowBakeCatchUp(B) {
+    if (B.rbAt > B.rbTc) {
+        const rc = state.rowCounter;
+        _themeReplay = true;
+        try { for (let w = B.rbTc + 1; w <= B.rbAt; w++) { state.rowCounter = w; _replayPrecip = B.arc ? wxLevelsAt(B.arc, (w - B.wy0) / B.arcDen).p : null; stepTheme(); roadBakeStat.rowCatch++; } }
+        finally { _themeReplay = false; _replayPrecip = null; state.rowCounter = rc; }
+    }
+    B.rbTc = B.rbAt;
 }
 // ONE race-row step and ONE race-row builder, shared by the live generator above and the road bake's replay (ADR 197),
 // so the baked road can never drift from the driven one. The step advances the stateful half (the theme drift, the
@@ -5215,7 +5492,7 @@ function _obSet(on) {
     // The night layers exist only once the overlay is built (null before; _obSet runs again there).
     // + the TOUCH CONTROLS (Amendment 5, #240): padLayer (the held ring and knob redrawn while a thumb is down) and
     // touchUiLayer (1-HAND's Graphics, redrawn every frame, and its pooled labels).
-    for (const c of [roadGrassLayer, roadDetailLayer, _mkDetailBox, hazardLayer, progressRadar,
+    for (const c of [roadGrassLayer, roadDetailLayer, _mkDetailBox, hazardLayer, progressRadar, radarMarks,
         trafficLayer, carShadowLayer, _carLitLayer, _lampGlowLayer, _lampSolidLayer, _ioItemLayer, _ioSignLayer,
         padLayer, touchUiLayer]) {
         if (!c) continue;
@@ -5303,7 +5580,7 @@ function _reflBeamGlsl() {
     // reflMaskTex's triangle: apex (.5, .94)·S, top corners (.24, .07)·S and (.76, .07)·S
     const ax = 0.5 * S, ay = 0.94 * S, lx = 0.24 * S, rx = 0.76 * S, ty = 0.07 * S;
     const nl = [ay - ty, -(ax - lx)], nr = [-(ay - ty), -(rx - ax)];   // inward normals of the two sides
-    const ll = Math.hypot(nl[0], nl[1]), lr = Math.hypot(nr[0], nr[1]);
+    const ll = hyp2(nl[0], nl[1]), lr = hyp2(nr[0], nr[1]);
     return `
                 // Gaussian CDF of a signed distance in bake px, σ = the canvas's blur(12px) (Abramowitz–Stegun erf)
                 float reflPhi(float d) {
@@ -5523,7 +5800,8 @@ let _reflGrowDir = 0;         // …the same, for the reflective-glow treadmill
 let _detailInvBy = '?';                 // who last called forceDetailRebuild — read by _detailFullRebuild's tag
 const _detailInvCount = Object.create(null);
 let _detailBakeLive = null;            // ADR 197: the race's baked road while its DETAIL is drawn — a content change un-bakes it (sticky)
-function forceDetailRebuild(why = '?') { if (_detailBakeLive && !_detailBakeLive.detailDead) _detailBakeLive.detailDead = 'inv:' + why; _detailRows = -1; _detailInvBy = why; _detailInvCount[why] = (_detailInvCount[why] || 0) + 1; }
+// keepBake (ADR 197 slice 3d): the live treadmill is invalidated but the race's baked detail stays (AUTO's resolution step, when what the bake holds did not change).
+function forceDetailRebuild(why = '?', keepBake = false) { if (_detailBakeLive && !_detailBakeLive.detailDead) { if (keepBake) roadBakeStat.dKept++; else _detailBakeLive.detailDead = 'inv:' + why; } _detailRows = -1; _detailInvBy = why; _detailInvCount[why] = (_detailInvCount[why] || 0) + 1; }
 
 // #128 (2026-11-04): Pixi batches a Graphics in 'auto' mode only under 200 vertices (`vertices.length < 400`), and a
 // gravel/dirt chunk of the road plan sits on that line (48 rects batch, 52 don't). Forcing 'batch' cut the phone's
@@ -6215,6 +6493,8 @@ const _ogK = [0, 0, 0, 0, 0, 0];                             // scratch for over
 // in it: the painter bakes each side street into the detail chunks as its rows scroll in (like a stop bay, so nothing is
 // redrawn per frame), the sim reads the asphalt's reach to widen the drivable edge, and the blockers are parked
 // civilians spawned as the mouth enters the traffic window (like the fans at the finish).
+/** @type {any[]} */
+let _jxLine = [];        // every junction of the race as planJunctions placed it ({ J, lo, hi, e }, by row): ADR 297's strips stop short of them
 let _dwPlan = null;      // ADR 230: the race's driveways ({ wy, side, kind, w, R, k }, sorted), or null
 let _rxPlan = null;      // ADR 229: the race's rail crossings ({ wy, k }, sorted), or null
 let _ssPlan = null;      // the race's side streets and town junctions (planJunctions' entries, sorted), or null: none this road
@@ -6265,10 +6545,11 @@ function _jxInput() {
         bands: _jxBands(_roadPlan.rows), bendD: newengineTune.on ? newengineTune.frameD : 0 };
 }
 function _jxBake() {
-    _exPlan = null; _exClearBars(); _ssPlan = null; _rxPlan = null; _dwPlan = null;
+    _exPlan = null; _exClearBars(); _ssPlan = null; _rxPlan = null; _dwPlan = null; _jxLine = [];
     _tjJumpPending = false; _rxJumpPending = false; _dwJumpPending = false;
     if (!_junctionsOn()) return;
-    const k = planJunctions(_jxInput()).kinds, streets = k.sidestreet.concat(k.town).sort((p, q) => p.wy - q.wy);
+    const { kinds: k, line } = planJunctions(_jxInput()), streets = k.sidestreet.concat(k.town).sort((p, q) => p.wy - q.wy);
+    _jxLine = line;
     for (const e of streets) e.spawned = false;
     _exPlan = k.exit[0] || null;
     _ssPlan = streets.length ? streets : null;
@@ -6344,20 +6625,22 @@ function _ssBlocksStop(side, wyHead) {
 function _ssGrainTex(ch) {
     if (!sideStreetLook.grain || !GRAIN_ON || currentLook !== 'paved') return null;
     _ensureGrain();
-    if (_ssGrain && _ssGrain.seed === _grainSeed && _ssGrain.tex[ch]) return _ssGrain.tex[ch];
-    if (!_ssGrain || _ssGrain.seed !== _grainSeed) {
-        if (_ssGrain) for (const t of _ssGrain.tex) if (t) t.destroy(true);
-        _ssGrain = { seed: _grainSeed, tex: [null, null, null] };
-    }
+    // #289: a tile is never destroyed. Road pieces painted earlier still fill with it, and a destroyed texture under a
+    // live fill stops the renderer. When the grain's key changes the tile's bytes are rewritten in place.
+    if (!_ssGrain) _ssGrain = { tex: [null, null, null], seed: [NaN, NaN, NaN] };
+    const old = _ssGrain.tex[ch];
+    if (old && _ssGrain.seed[ch] === _grainSeed) return old;
     const N = GRAIN_TILE;
     let src = _grainBuf;
     if (!src && _grainCv) src = _grainCv.getContext('2d').getImageData(0, 0, N, N).data;
-    if (!src) return null;
-    const out = new Uint8Array(N * N * 4), k = 2 / sideStreetLook.grainGain;
+    if (!src) return old;
+    const out = old ? old.source.resource : new Uint8Array(N * N * 4), k = 2 / sideStreetLook.grainGain;
     for (let i = 0; i < N * N; i++) {
         const v = Math.max(0, Math.min(255, Math.round(src[i * 4 + ch] * k)));
         out[i * 4] = out[i * 4 + 1] = out[i * 4 + 2] = v; out[i * 4 + 3] = 255;
     }
+    _ssGrain.seed[ch] = _grainSeed;
+    if (old) { old.source.update(); return old; }
     return _ssGrain.tex[ch] = new Texture({ source: new BufferImageSource({ resource: out, width: N, height: N, format: 'rgba8unorm',
         alphaMode: GRAIN_PM ? 'premultiplied-alpha' : 'no-premultiply-alpha', addressMode: 'repeat', autoGenerateMipmaps: true }) });
 }
@@ -6388,7 +6671,8 @@ function _streetRowRGB(seg, ti, gravel) {
     if (pavedLook) _journeyAt(seg.wy);
     const wet = pavedLook && _wetAmt > 0.004 ? 1 - wetTune.darken * _wetAmt : 1;
     const jr = pavedLook ? _jR : 1, jg = pavedLook ? _jG : 1, jb = pavedLook ? _jB : 1;
-    const gr = pavedLook ? _gR : 1, gg = pavedLook ? _gG : 1, gb = pavedLook ? _gB : 1;
+    _rowGround(seg.wy, pavedLook);   // ADR 197 slice 3a: the tint of this row, so a chunk and a bake paint the same thing
+    const gr = _rowG[0], gg = _rowG[1], gb = _rowG[2];
     if (gravel) { const G = sideStreetLook.gravel; _sR = G[0] * gr; _sG = G[1] * gg; _sB = G[2] * gb; }
     else { _sR = clamp255(t.r[0] + ti[0]) * jr * wet; _sG = clamp255(t.r[1] + ti[1]) * jg * wet; _sB = clamp255(t.r[2] + ti[2]) * jb * wet * (wet < 1 ? 0.97 : 1); }
     _sShoulder = rgbHex(t.s[0] * gr, t.s[1] * gg, t.s[2] * gb);
@@ -6482,7 +6766,8 @@ function _drawTownJunction(g, e, base, len, yOff, wyHi, glow = false) {
         const seg = roadAt(base + ly), dyS = seg.wy - e.wy, dy = Math.abs(dyS), y = ly + yOff, q = dy - half;
         if (!glow) _streetRowRGB(seg, ti, false);
         const wet = pl && _wetAmt > 0.004 ? 1 - wetTune.darken * _wetAmt : 1;
-        const gr = (pl ? _gR : 1) * wet, gg = (pl ? _gG : 1) * wet, gb = (pl ? _gB : 1) * wet;
+        _rowGround(seg.wy, pl);
+        const gr = _rowG[0] * wet, gg = _rowG[1] * wet, gb = _rowG[2] * wet;
         const walkC = rgbHex(T.walkRGB[0] * gr, T.walkRGB[1] * gg, T.walkRGB[2] * gb), curbC = rgbHex(T.curbRGB[0] * gr, T.curbRGB[1] * gg, T.curbRGB[2] * gb);
         const jointC = rgbHex(T.jointRGB[0] * gr, T.jointRGB[1] * gg, T.jointRGB[2] * gb);
         // Across the main road: the two crosswalks, stripes running with the traffic.
@@ -6574,7 +6859,8 @@ function _drawRailPass(g, base, len, yOff, glow) {
             };
             if (!glow) _streetRowRGB(seg, ti, false);
             const wet = pl && _wetAmt > 0.004 ? 1 - wetTune.darken * _wetAmt : 1;
-            const gr = (pl ? _gR : 1) * wet, gg = (pl ? _gG : 1) * wet, gb = (pl ? _gB : 1) * wet;
+            _rowGround(seg.wy, pl);
+            const gr = _rowG[0] * wet, gg = _rowG[1] * wet, gb = _rowG[2] * wet;
             const c3 = (c, k = 1) => rgbHex(c[0] * gr * k, c[1] * gg * k, c[2] * gb * k);
             const left = seg.left, right = seg.right, pL = left - K.panelOut, pR = right + K.panelOut, xA = left - K.len, xB = right + K.len;
             if (au <= K.bed) {   // the track: ballast in the verge, the panel on the road
@@ -6673,7 +6959,8 @@ function _drawDrivewayPass(g, base, len, yOff) {
             };
             _streetRowRGB(seg, ti, false);
             const wet = pl && _wetAmt > 0.004 ? 1 - wetTune.darken * _wetAmt : 1;
-            const gr = (pl ? _gR : 1) * wet, gg = (pl ? _gG : 1) * wet, gb = (pl ? _gB : 1) * wet;
+            _rowGround(seg.wy, pl);
+            const gr = _rowG[0] * wet, gg = _rowG[1] * wet, gb = _rowG[2] * wet;
             const c3 = (c, k = 1) => rgbHex(c[0] * gr * k, c[1] * gg * k, c[2] * gb * k);
             // A strip out to `to`, full for the first `fadeAt` of the length, then fading out in steps into the verge. The
             // end is ragged: each row's fade starts a hashed few px early or late.
@@ -6740,7 +7027,7 @@ function _ssEdgeDot(wy, side) {
 // traffic window, by hash alone (no random stream moves). Each is ordinary traffic with the handbrake on (stepTraffic's
 // parked branch): solid in every contact path, shoved by the shared contact law, culled like any car.
 function _stepSideStreetCars() {
-    const topWy = roadAt(0).wy, T = sideStreetTune, pitch = BASE_CAR.h + 8;
+    const topWy = roadAt(0).wy, T = sideStreetTune, pitch = BASE_CAR.h * _szMaxL + 8;
     for (let i = 0; i < _ssPlan.length; i++) {
         const e = _ssPlan[i];
         if (e.spawned) continue;
@@ -7381,7 +7668,11 @@ function _reliefForms(id, N, seed, k) {
     for (let i = 0; i < out.length; i++) out[i] -= mean;
     return out;
 }
-function _bakeGrain(seed) {
+// The tile's bake as STEPS (ADR 197, 2026-12-04): the same work in the same order, yielding between its parts so the
+// loading bar can spread it over frames (650-730 ms in one call on a phone). Nothing live is touched until the last
+// step, so a job left unfinished leaves the old tile. _bakeGrain runs it to the end in one call, as before.
+function _bakeGrain(seed) { const job = _bakeGrainGen(seed); while (!job.next().done) { /* to the end */ } return _grainTex; }
+function* _bakeGrainGen(seed) {
     perfNote('bakeGrain');
     const N = GRAIN_TILE;
     if (!_grainCv) { _grainCv = document.createElement('canvas'); _grainCv.width = N; _grainCv.height = N; }
@@ -7425,8 +7716,10 @@ function _bakeGrain(seed) {
                 for (let i = 0; i < a.length; i++) a[i] = rnd();
                 return a;
             }));
-            const forms = RELIEF_GRAIN && ROAD_NRM && reliefTune.forms > 0 ? ch.map((c, k) => _reliefForms(c.id, N, (seed ^ Math.imul(k + 1, 0x7f4a7c15)) >>> 0, reliefTune.forms * (_archNow() ? Math.min(1, _archNow().grainMul) : 1))) : null;   // ADR 222: a smoother archetype (the freeway, 0.7) carries shallower forms
-            for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+            let forms = null;
+            if (RELIEF_GRAIN && ROAD_NRM && reliefTune.forms > 0) { forms = []; for (let k = 0; k < ch.length; k++) { yield; forms.push(_reliefForms(ch[k].id, N, (seed ^ Math.imul(k + 1, 0x7f4a7c15)) >>> 0, reliefTune.forms * (_archNow() ? Math.min(1, _archNow().grainMul) : 1))); } }   // ADR 222: a smoother archetype (the freeway, 0.7) carries shallower forms
+            yield;
+            for (let y = 0; y < N; y++) { if (y && (y & 63) === 0) yield; for (let x = 0; x < N; x++) {
                 const ampMod = gVary + (1 - gVary) * smp(mot, motN, (x + 128) % N, (y + 128) % N);
                 const mo = smp(mot, motN, x, y) - 0.5, i = (y * N + x) * 4;
                 for (let c = 0; c < 3; c++) {
@@ -7437,9 +7730,9 @@ function _bakeGrain(seed) {
                         128 + ((v - 0.5) * 2 * gAmp * ch[k].gMul * ampMod + mo * 2 * _gl.mottle * ch[k].mMul) * GRAIN_DUAL_COMP + (forms ? forms[k][y * N + x] : 0)));
                 }
                 d[i + 3] = 255;
-            }
+            } }
         } else
-        for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+        for (let y = 0; y < N; y++) { if (y && (y & 63) === 0) yield; for (let x = 0; x < N; x++) {
             let v = 0;
             for (let o = 0; o < octs.length; o++) v += smp(latt[o], N / octs[o][0], x, y) * octs[o][1];
             // Mean-neutral (128) + a decoupled 64px field varying the SPECKLE AMOUNT (gVary) so some stretches
@@ -7449,19 +7742,20 @@ function _bakeGrain(seed) {
                 128 + ((v - 0.5) * 2 * gAmp * ampMod + (smp(mot, motN, x, y) - 0.5) * 2 * _gl.mottle) * GRAIN_DUAL_COMP));
             const i = (y * N + x) * 4;
             d[i] = d[i + 1] = d[i + 2] = g; d[i + 3] = 255;
-        }
+        } }
     }
+    yield;
     if (OVERGROW) {
         // ADR 220: the tile's ALPHA (a constant 255 until now) carries the growth's ragged threshold, so the cut costs
         // no texture read of its own. ⚠ That rules the canvas out as the source: a canvas premultiplies, and alpha
         // under 255 would scale the three grain channels with it. The same bytes go up from a raw buffer instead.
-        if (seed) _bakeGrowNoise(d, N, seed);
+        if (seed) { _bakeGrowNoise(d, N, seed); yield; }
         if (!_grainBuf) _grainBuf = new Uint8Array(N * N * 4);
         _grainBuf.set(d);
         if (!_grainTex) _grainTex = new Texture({ source: new BufferImageSource({ resource: _grainBuf, width: N, height: N, format: 'rgba8unorm',
             alphaMode: 'no-premultiply-alpha', addressMode: 'repeat', autoGenerateMipmaps: true }) });
         else _grainTex.source.update();
-        return _grainTex;
+        return;
     }
     ctx.putImageData(img, 0, 0);
     if (!_grainTex) {
@@ -7469,21 +7763,34 @@ function _bakeGrain(seed) {
         _grainTex.source.style.addressMode = 'repeat'; // hardware wrap — both axes
         _grainTex.source.autoGenerateMipmaps = true;   // scrolling at speed minifies; mips stop sparkle
     } else _grainTex.source.update(); // same TextureSource — the shader binding never changes
-    return _grainTex;
 }
 // Seed-tracked ensure — ONE mechanism for every reseed path (race start, lab reroll,
 // ghost, gallery): the first mesh build after worldSeed OR the archetype changes re-bakes.
 // That frame is race-setup territory (same synchronous block as the car/marking bakes),
 // not mid-play. The archetype's grainMul folds into the bake key so a new archetype
 // (same seed, e.g. __pixi.setArchetype) re-bakes the coarser/finer tile.
+function _grainKey(on) {
+    const _gl = _grainLook(), gA = _gl.amp, gV = _gl.vary;
+    return on ? ((((state.worldSeed || 1) >>> 0) ^ Math.round(gA * 97) ^ Math.round(gV * 613)
+        ^ Math.round(_gl.mottle * 31) ^ Math.imul(_matIdx(_gl.matId) + 1, 0x9e37) ^ _gl.nrKey) || 1) : 0;   // nrKey: ADR 173's surface set (0 without the plan)
+}
+// The loading bar's grain job (ADR 197, 2026-12-04): the tile this race's first surface build would bake, made in steps
+// ahead of it. `on` is GRAIN_ON as that build will see it (the road bake's fill forces it on). null = the tile is current.
+// The key is set only when the last step lands, so a job dropped part-way leaves _ensureGrain to bake as it always did.
+function* _grainLoadJob(on) {
+    const gs = _grainKey(on);
+    if (gs === _grainSeed) return;
+    yield* _bakeGrainGen(on ? (((state.worldSeed || 1) >>> 0) || 1) : 0);
+    perfNote(`grainKey ${_grainSeed}->${gs} (load)`);
+    _grainSeed = gs;
+}
 function _ensureGrain() {
     // WS7: grain strength + variation walk per race (decoupled from the archetype). Re-key on the walked
     // values so the tile re-bakes when they drift (the walk carries the amount).
     // Keyed off _grainLook, so the archetype's scaling AND the material's octave mix are part of
     // the key: pinning either at the same seed re-bakes the tile instead of keeping the old one.
     const _gl = _grainLook(), gA = _gl.amp, gV = _gl.vary;
-    const gs = GRAIN_ON ? ((((state.worldSeed || 1) >>> 0) ^ Math.round(gA * 97) ^ Math.round(gV * 613)
-        ^ Math.round(_gl.mottle * 31) ^ Math.imul(_matIdx(_gl.matId) + 1, 0x9e37) ^ _gl.nrKey) || 1) : 0;   // nrKey: ADR 173's surface set (0 without the plan)
+    const gs = _grainKey(GRAIN_ON);
     if (gs !== _grainSeed) {
         // Tag the KEY TRANSITION, not just the fact of a bake: a re-bake is ~28 ms, so the
         // question is never "did it bake" but "what changed to make it bake again".
@@ -7795,6 +8102,24 @@ function _vergeWarm() {
     const t0 = performance.now();
     _warmDraw(objs);
     perfNote(`vergeWarm n${objs.length} ${(performance.now() - t0).toFixed(1)}ms`);
+}
+// #298 (ADR 052 amendment 2026-12-09): the plan's warm above misses a look the race reaches by a change of biome (a
+// replan stays lazy): on the phone look 10 was uploaded 100 s into a race. Every look that has loaded is warmed as a warm
+// job, one a call (the title, the loading bar, startNextRace's fallback). false = none left to do now. `?lookwarm=0` = off.
+const LOOK_WARM = _qsp.get('lookwarm') !== '0';
+function _prewarmVerge() {
+    if (!WARM_ALL || !LOOK_WARM) return false;
+    for (const id of VERGE_LOOKS) {
+        const t = _vergeTex[id];
+        if (!t || _vergeWarmed.has(t)) continue;
+        _vergeWarmed.add(t);
+        const sp = new Sprite(t); sp.width = sp.height = 4;
+        const t0 = performance.now();
+        _warmDraw([sp]);
+        perfNote(`prewarmVerge look${id} ${(performance.now() - t0).toFixed(1)}ms`);
+        return true;
+    }
+    return false;
 }
 // Continue the plan with a new biome's set (or a new day) from just above the top of the screen: every boundary
 // whose hand-over could already be on screen stays, and the new looks start no sooner than a full stretch after it.
@@ -8179,6 +8504,23 @@ function _crossCanopyNear(st) {
     return hit;
 }
 function _crossRollAt(st) {
+    if (CROSSTAB && _raceGenome && _placesOn()) {   // ADR 288: the roll is kept on the run's record (both callers pass a run's start)
+        const r = _demoRunRec(st);
+        if (r.start === st) {
+            // The key is checked once a tick, and at once when the genome, the plan, the finish row or the launch row is another
+            // (a race being set up changes those inside one tick). Checked on every read, its 18 number compares made 19 KB of
+            // boxed numbers a frame on the A51, more than the lookups it saved.
+            const g = _raceGenome;
+            if (_crossKeyTick !== _tickNo || g !== _crossKeyG || _roadPlan !== _crossKeyPlan || state.checkpointTarget !== _crossKeyCp || g.startWy !== _crossKeyStart) {
+                _crossKey(); _crossKeyTick = _tickNo; _crossKeyCp = state.checkpointTarget; _crossKeyStart = g.startWy;
+            }
+            if (r.rollEp !== _crossEpoch) { r.roll = _crossRollCalc(st); r.rollEp = _crossEpoch; }
+            return r.roll;
+        }
+    }
+    return _crossRollCalc(st);
+}
+function _crossRollCalc(st) {
     if (!hazardsOpen()) return '';   // ⛔ ADR 189: no drops while the difficulty keeps the hazards shut (pure per race, like every rule below)
     // ⛔ The canopy wins the tie. Both want the same stretch of road and they cannot share it, so
     // the wood — which is a REGION, hundreds of metres of it — suppresses the crossing rather than
@@ -8471,7 +8813,45 @@ let _demoRunKey = NaN, _demoRunGen = null, _demoRunStart = 0, _demoRunLen = 0;
 // ~20 sections — and each section's answer is cached) and a long run is cut into fixed chunks of DEMO_RUN_MAX
 // sections counted from that start, the same span the old window allowed, so every row in a chunk agrees.
 const DEMO_RUN_MAX = 17;
+// ── ADR 288 (default since 2026-12-09, `?crosstab=0` = worked out per read): A RACE'S RUNS AND THEIR ROLLS ARE REMEMBERED ──
+// Every crossing lookup found its run again (a section search, cached for one section, a new object per call) and repeated
+// the whole roll. A run is kept as one record per race (start, len, end) and the roll's answer is kept on it. The record
+// last used is tried first, so a row in the same run costs three compares. Every stored value is the old code's own result.
+// The records go when the genome's section chain is replaced; the rolls go when anything the roll reads changes (_crossKey).
+// The roll is only kept while the wood comes from the race's place plan (_placesOn): the older wood reads a live amount.
+const CROSSTAB = _qsp.get('crosstab') !== '0';
+const _runRecs = [];
+let _runRecSecs = null, _runRecGen = null, _runLast = null, _crossEpoch = 1, _crossKeyG = null, _crossKeyPlan = null, _crossKeyKind = '';
+const _crossK = new Float64Array(18);
+let _tickNo = 0, _crossKeyTick = -1, _crossKeyCp = NaN, _crossKeyStart = NaN;   // _tickNo: the ticker's count (the shell adds one a tick)
+function _demoRunRec(wy) {
+    const g = _raceGenome, L = _runLast;
+    if (L && g === _runRecGen && g._secs === _runRecSecs && wy >= L.start && wy < L.end) return L;
+    const sec = sectionAt(wy, g);
+    if (g !== _runRecGen || g._secs !== _runRecSecs) { _runRecs.length = 0; _runRecGen = g; _runRecSecs = g._secs; }
+    for (let i = 0; i < _runRecs.length; i++) { const r = _runRecs[i]; if (sec.wyStart >= r.start && sec.wyStart < r.end) return (_runLast = r); }
+    let a = sec;
+    while (a.i > 0) { const prev = g._secs[a.i - 1]; if (prev.lanes !== sec.lanes) break; a = prev; }
+    const s0 = g._secs[a.i + Math.floor((sec.i - a.i) / DEMO_RUN_MAX) * DEMO_RUN_MAX];
+    let b = s0;
+    for (let n = 1; n < DEMO_RUN_MAX; n++) { const nxt = sectionAt(b.wyStart + b.len, g); if (nxt.lanes !== sec.lanes || nxt.wyStart === b.wyStart) break; b = nxt; }
+    const r = { start: s0.wyStart, len: (b.wyStart + b.len) - s0.wyStart, end: b.wyStart + b.len, roll: '', rollEp: 0 };
+    _runRecs.push(r);
+    return (_runLast = r);
+}
+// Everything _crossRollAt reads besides the row, compared as numbers; a change starts a new epoch (every kept roll is stale).
+function _crossKey() {
+    const K = _crossK, g = _raceGenome, c = crossTune, d = demoTune;
+    const ch = (g === _crossKeyG && _roadPlan === _crossKeyPlan && c.kind === _crossKeyKind ? 0 : 1)
+        + _keyPut(K, 0, hazardsOpen() ? 1 : 0) + _keyPut(K, 1, state.checkpointTarget) + _keyPut(K, 2, state.worldSeed)
+        + _keyPut(K, 3, g.startWy == null ? -1 : g.startWy) + _keyPut(K, 4, g.seed >>> 0) + _keyPut(K, 5, c.chance)
+        + _keyPut(K, 6, c.aridBridge) + _keyPut(K, 7, c.aridGorge) + _keyPut(K, 8, c.wetBridge) + _keyPut(K, 9, c.wetGorge)
+        + _keyPut(K, 10, c.launchBehind) + _keyPut(K, 11, c.launchAhead) + _keyPut(K, 12, c.finishOn ? 1 : 0) + _keyPut(K, 13, c.finishClear)
+        + _keyPut(K, 14, d.len) + _keyPut(K, 15, d.secMargin) + _keyPut(K, 16, d.warnAt) + _keyPut(K, 17, SHOWCASE_ON ? 1 : 0);
+    if (ch) { _crossKeyG = g; _crossKeyPlan = _roadPlan; _crossKeyKind = c.kind; _crossEpoch++; }
+}
 function _demoRunAt(wy) {
+    if (CROSSTAB) return _demoRunRec(wy);
     const g = _raceGenome, sec = sectionAt(wy, g);
     if (sec.wyStart !== _demoRunKey || g !== _demoRunGen) {
         _demoRunKey = sec.wyStart; _demoRunGen = g;
@@ -8813,11 +9193,120 @@ function _titlePrewarm() {
     if (state.gameState !== 'title' || ++_titleWarmFrames < TITLE_PREWARM_FRAMES) return;
     // ONE heavy job per frame: the crossing first, the grudge outlines (#84) on a later title frame, so the two
     // long frames never stack into one.
-    if (!_crossWarm && CROSSINGS_ON && CROSS_PREWARM) { _prewarmCrossing(); return; }
-    if (_prewarmOutlines()) return;
-    if (_prewarmSmoke()) return;
-    _prewarmAll();     // #247: the road shaders, then the night ones — one job per title frame
+    _warmNext();
+}
+// The next warm job, one a call: the crossing, the grudge outlines, the smoke atlas, then #247's shader jobs (the road
+// ones, then the night ones). false = nothing left. The title runs one a frame; so does the loading bar (ADR 197, 3e).
+function _warmNext() {
+    if (!_crossWarm && CROSSINGS_ON && CROSS_PREWARM) { _prewarmCrossing(); return true; }
+    if (_prewarmOutlines()) return true;
+    if (_prewarmSmoke()) return true;
+    if (_prewarmPhys()) return true;
+    if (_prewarmVerge()) return true;
+    if (_prewarmGlyphs()) return true;
+    return _prewarmAll();
 }   // `?crosswarm=0` = the old lazy bake on the first crossing frame (the A/B); `?outlinewarm=0` the same for the outlines
+// ⚑ RAPIER'S FIRST CONTACT, BEFORE THE RACE (#298, ADR 052 amendment 2026-12-09). The island's first step with cars in
+// contact was one 52 ms frame six seconds into a phone race: its wasm functions ran for the first time there. A throwaway
+// world with the island's own collider kinds is stepped through overlaps and one fast pass (CCD), read back as the island
+// reads, and freed. The game's world is not touched. false = nothing done (off, done, or the wasm is not up yet: the
+// title and the loading bar ask again). `?physwarm=0` = off.
+const PHYS_WARM = _qsp.get('physwarm') !== '0';
+let _physWarm = null;
+function _prewarmPhys() {
+    if (!PHYS_WARM || _physWarm || !phys || !phys.RAPIER) return false;
+    const t0 = performance.now(), R = phys.RAPIER, w = new R.World({ x: 0, y: 0 });
+    w.integrationParameters.lengthUnit = physTune.lengthUnit;
+    const box = _isleBox(), hx = box.hx, hy = box.hy, shape = _isleShape(), r = shape ? shape.r : box.r, v = { x: 0, y: 0 }, bs = [];
+    for (let i = 0; i < 6; i++) {
+        const b = w.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(0, 0).setCanSleep(false).setCcdEnabled(true));
+        const desc = (shape && i < 4 && R.ColliderDesc.roundConvexHull(Float32Array.from(shape), r))
+            || R.ColliderDesc.roundCuboid(Math.max(1, hx - r), Math.max(1, hy - r), r);
+        bs.push({ b, c: w.createCollider(desc.setFriction(physTune.friction).setRestitution(0).setMass(1 + i), b) });
+    }
+    let sum = 0;
+    for (let s = 0; s < 12; s++) {
+        for (let i = 0; i < 6; i++) {
+            const b = bs[i].b, fast = i === 5 && s >= 6;   // the last body crosses the group in one step from far off: the CCD path
+            v.x = (i % 3 - 1) * hx * 1.5; v.y = fast ? -600 : ((i / 3 | 0) - 0.5) * hy * 1.5; b.setTranslation(v, true);
+            b.setRotation(fast ? 0 : 0.15 * s * (i & 1 ? 1 : -1), true);
+            v.x = fast ? 0 : -(i % 3 - 1) * 60; v.y = fast ? 60000 : -400; b.setLinvel(v, true);
+            b.setAngvel(fast ? 0 : 0.5, true);
+        }
+        if (s === 8) bs[0].c.setMass(4);   // the cop's ram mass changes on a live body
+        w.timestep = 1 / 60; w.step();
+        for (let i = 0; i < 6; i++) { const b = bs[i].b, t = b.translation(), l = b.linvel(); sum += t.x + t.y + l.x + l.y + b.rotation() + b.angvel(); }
+    }
+    for (let i = 0; i < 6; i++) w.removeRigidBody(bs[i].b);
+    w.free();
+    _physWarm = { ms: +(performance.now() - t0).toFixed(1), ok: isFinite(sum) };
+    perfNote(`prewarmPhys ${_physWarm.ms}ms`);
+    return true;
+}
+// ⚑ A PLAIN STRING IS SPLIT INTO CHARACTERS WITHOUT Intl.Segmenter (#298, ADR 052 amendment 2026-12-09, point 8). Pixi
+// splits a string into its written characters each time a bitmap text changes (twice: the font's check for new
+// characters, and the layout) and at each canvas-text measure, with the browser's Intl.Segmenter: 125 ms a phone race,
+// the largest text cost left. For a string made only of characters that are always one written character each (below
+// U+0300 and not a carriage return, or the arrows, shapes and punctuation the game writes) the split is one entry a
+// code unit, the array the segmenter gives (checked against it over every such character and pair). Any other string
+// goes to Pixi's own splitter. `?segfast=0` = off.
+const SEG_FAST = _qsp.get('segfast') !== '0';
+function _segPlain(c) {   // a code unit that is always a written character of its own
+    return (c < 0x300 && c !== 13) || (c >= 0x2010 && c <= 0x2027) || (c >= 0x2190 && c <= 0x21FF) || (c >= 0x25A0 && c <= 0x25FF);
+}
+if (SEG_FAST) {
+    const slow = CanvasTextMetrics.graphemeSegmenter;
+    CanvasTextMetrics.graphemeSegmenter = (s) => {
+        const n = s.length, out = new Array(n);
+        for (let i = 0; i < n; i++) { if (!_segPlain(s.charCodeAt(i))) return slow(s); out[i] = s[i]; }
+        return out;
+    };
+}
+// ⚑ EVERY BITMAP FONT HAS ITS CHARACTERS BEFORE THE RACE (#298, ADR 052 amendment 2026-12-09, point 4). The HUD's bitmap
+// texts share a few fonts that Pixi builds as it goes: the first time a character is needed ("PIT", "LOW GAS", a "$") it
+// is drawn into the font's atlas page and the whole page is uploaded again, mid-race (14 times in a 9,000-frame race). One
+// font a call gets the whole set. The game has two (bold, and bold italic, which no text asks for until a race is on):
+// the first calls make both, as a BitmapText would. Any other font is done by the call after its first use.
+// Each font grows to 4 atlas pages of 512 px (it was 2 or 3). false = none left to do now. `?glyphwarm=0` = off.
+const GLYPH_WARM = _qsp.get('glyphwarm') !== '0';
+const GLYPH_SET = (() => { let s = ''; for (let c = 33; c < 127; c++) s += String.fromCharCode(c); return s + '←→↑↓▲▼•×'; })();
+const _glyphWarmed = new WeakSet();
+let _glyphMade = 0;
+function _prewarmGlyphs() {
+    const all = /** @type {any} */ (Cache)._cache;
+    if (!GLYPH_WARM || !all || typeof all.values !== 'function') return false;
+    if (_glyphMade < 2) {
+        const t0 = performance.now();
+        const f = BitmapFontManager.getFont(GLYPH_SET, new TextStyle({ fontFamily: 'sans-serif', fontWeight: 'bold', fontStyle: _glyphMade ? 'italic' : 'normal' }));
+        _glyphMade++; _glyphWarmed.add(f);
+        perfNote(`prewarmGlyphs made${_glyphMade} pages${f.pages.length} ${(performance.now() - t0).toFixed(1)}ms`);
+        return true;
+    }
+    for (const f of all.values()) {
+        if (!(f instanceof DynamicBitmapFont) || _glyphWarmed.has(f)) continue;
+        _glyphWarmed.add(f);
+        const t0 = performance.now();
+        f.ensureCharacters(GLYPH_SET);
+        perfNote(`prewarmGlyphs pages${f.pages.length} ${(performance.now() - t0).toFixed(1)}ms`);
+        return true;
+    }
+    return false;
+}
+// ⚑ PIXI'S RESOURCE SWEEP WAITS FOR THE RACE TO END (#298, same amendment). Every 30 s Pixi unloads the GPU side of
+// anything not drawn for 60 s; on the phone that was one 35 ms frame 79 s into a race. While a finite race is on screen
+// (playing or its finish) the sweep is off, and it runs once on the first frame after. ROAD TRIP never ends, so it keeps
+// Pixi's timer. `?gcpace=0` = Pixi's timer everywhere.
+const GC_PACE = _qsp.get('gcpace') !== '0';
+const _gcPaceS = { held: false, runs: 0, ms: 0 };
+function _gcPace() {
+    const gc = /** @type {any} */ (app.renderer).gc;
+    if (!gc || typeof gc.run !== 'function') return;
+    const hold = (state.gameState === 'playing' || state.gameState === 'raceEnd') && !state.cruise && !state.endless;
+    if (hold === _gcPaceS.held) return;
+    _gcPaceS.held = hold;
+    gc.enabled = !hold;
+    if (!hold) { const t0 = performance.now(); gc.run(); _gcPaceS.runs++; _gcPaceS.ms = +(performance.now() - t0).toFixed(1); perfNote(`gcPace sweep ${_gcPaceS.ms}ms`); }
+}
 let _crossWarm = null;
 function _prewarmCrossing() {
     if (_crossWarm) return { ..._crossWarm, already: true };   // what the one real prewarm cost (bench.html reads it)
@@ -9072,20 +9561,27 @@ function stepDemoFalls(dt) {
         }
     }
     // rv.y is SIM state (stepRivals writes it) — never read a render-derived row here.
-    const _offRing = (o) => o.y < 0 || o.y >= MAX_GAME_ROWS;
+    // (#287: the skip / lateral / landing / hold functions are module constants below. Written inline they were made anew
+    // for every car on every frame.)
     if (state.rivals) for (const rv of state.rivals)
-        stepBodyFall(rv, dt, 'carX', (o) => !o.live || o.dnf || o.finished || _offRing(o), (o) => o.lateralVel || 0,
-            (o) => { o.dnf = true; o.dnfReason = 'wreck'; _feudCheck(o); });   // the same end every other wreck gets, and the same FEUD if you pushed it over (ADR 079 round 10)
+        stepBodyFall(rv, dt, 'carX', _fallSkipRival, _fallLat, _fallLandRival);   // the same end every other wreck gets, and the same FEUD if you pushed it over (ADR 079 round 10)
     if (state.traffic) for (const tc of state.traffic)
         // ⚠ `latVel` — civilians' one lateral channel. Preserved as-is here (the peers read `lateralVel`,
         // which a civilian does not have, so this copy silently dropped their sideways momentum at the
         // lip); the fix is its own Wave-1 step so it shows up as a behaviour change, not a refactor.
-        stepBodyFall(tc, dt, 'x', _offRing, (o) => o.lateralVel || 0,
-            (o) => { o._fell = true; }, (o) => { o.y = MAX_GAME_ROWS + 120; });  // the scroll cull removes + releases it by the normal path
+        stepBodyFall(tc, dt, 'x', _fallOffRing, _fallLat, _fallLandMark, _fallHoldTraffic);  // the scroll cull removes + releases it by the normal path
+    if (state.bus) stepBodyFall(state.bus, dt, 'carX', _fallSkipDead, _fallLat, _fallLandMark);   // ADR 265 Amdt 3: the Rivals race's bus falls like any body; _stepBus retires it
     if (state.chasers) for (const ch of state.chasers)
-        stepBodyFall(ch, dt, 'carX', (o) => !o.live || _offRing(o), (o) => o.lateralVel || 0,
-            (o) => { o._fell = true; }, (o) => { o.y = MAX_GAME_ROWS + 400; o.live = false; });   // parked off-ring; stepCopSwell/stepLaw sweep it from the squad
+        stepBodyFall(ch, dt, 'carX', _fallSkipDead, _fallLat, _fallLandMark, _fallHoldCop);   // parked off-ring; stepCopSwell/stepLaw sweep it from the squad
 }
+const _fallOffRing = (o) => o.y < 0 || o.y >= MAX_GAME_ROWS;
+const _fallSkipRival = (o) => !o.live || o.dnf || o.finished || _fallOffRing(o);
+const _fallSkipDead = (o) => !o.live || _fallOffRing(o);
+const _fallLat = (o) => o.lateralVel || 0;
+const _fallLandRival = (o) => { o.dnf = true; o.dnfReason = 'wreck'; _feudCheck(o); };
+const _fallLandMark = (o) => { o._fell = true; };
+const _fallHoldTraffic = (o) => { o.y = MAX_GAME_ROWS + 120; };
+const _fallHoldCop = (o) => { o.y = MAX_GAME_ROWS + 400; o.live = false; };
 
 // ⚑ THE LOWER PLANE'S POSITION, in one place so the tiling sprite, the miniature road on it and the
 // verification probe can never disagree about where "down there" currently is. It advances at
@@ -9137,8 +9633,15 @@ function _drawDemoLower(ox, wTop, wEnd, bgL, bgW) {
     // lower-plane layer off, and the physics — which reads the geometry — went on dropping cars into
     // a canyon that was no longer drawn. Reported three times before I found it, because I kept
     // fixing the consumers one at a time instead of deleting the second source of truth.
-    let peak = 0;
-    for (let y = wTop; y <= wEnd; y += COAST_STRIDE) {
+    // ADR 295: the race's own list answers the gate and the depth, where it was tabled.
+    const tab = CUT_TAB && !_demoWatchOn && _cutTabOn(roadAt(wTop).wy);
+    const tabE = tab ? _cutTabNear(roadAt(wTop).wy, roadAt(wEnd - 1).wy, roadAt(Math.round(carY())).wy) : null;
+    if (tab) {
+        if (!tabE) { if (_demoLow) _demoLow.visible = false; return; }
+        _demoDepthNow = _demoDepthOf(tabE.idx);
+    }
+    let peak = tab ? 1 : 0;
+    if (!tab) for (let y = wTop; y <= wEnd; y += COAST_STRIDE) {
         const p = _demoGeoAt(roadAt(Math.min(y, wEnd - 1)).wy);
         if (p > peak) peak = p;
     }
@@ -9152,7 +9655,7 @@ function _drawDemoLower(ox, wTop, wEnd, bgL, bgW) {
     // Settle THIS crossing's depth once per frame — the car's row wins, else the nearest present row
     // scanning outward from the car (never the horizon, which may belong to the NEXT crossing), and
     // HOLD the last answer otherwise: changing depth while a crossing is on screen resizes its floor.
-    {
+    if (!tab) {
         const cw = roadAt(Math.round(carY())).wy;
         let idx = _demoGeoAt(cw) > 0.001 ? _demoFeatureIdx(cw) : -1;
         if (idx < 0) {
@@ -9209,6 +9712,8 @@ function _drawDemoLower(ox, wTop, wEnd, bgL, bgW) {
         _demoLowTexR.tint = rgbHex(v + (sc[0] * k - v) * m, v + (sc[1] * k - v) * m, v + (sc[2] * k - v) * m);
         _demoLowTexW.tint = 0xffffff;
     }
+    if (tab) { _cutTabDraw(ox, wTop, wEnd, padL, padW, mini); return; }
+    if (CUT_TAB) _cutTabHide();
     if (CUT_SHADE) { _drawCrossCut(ox, wTop, wEnd, padL, padW, mini); return; }   // ADR 086: one quad, no masks, no rim rects
     if (_cutMesh) _cutMesh.visible = false;
     _demoLowTexR.visible = true; _demoWaterWrap.visible = true; _cutCleared = false;
@@ -9259,6 +9764,174 @@ function _drawDemoLower(ox, wTop, wEnd, bgL, bgW) {
                 _demoLowEdge.rect(side < 0 ? nx - demoTune.rimW : nx, y, demoTune.rimW, 4).fill({ color: demoTune.lipCol, alpha: 0.9 });
         }
     }
+}
+// ── ADR 295 (#310, default on since 2026-12-15, `?cuttab=0` off): THE CROSSING CUT IS TABLED FOR THE RACE ─────────────────────────────────────────
+// Where each crossing's lip runs depends only on the row and is fixed when the race is made, so it is walked ONCE, in the
+// road bake after its theme replay, through the same _demoBandAt / _demoKindAt / _demoSideAt the physics asks: one small
+// texture a crossing, each side's lip every DEMO_EDGE_STRIDE rows as a 16-bit x in the ROAD's frame (the crossing's own
+// origin and span are uniforms, so no road edge is needed beside it). A crossing is one kind on one side or both for its
+// whole length, so the material and the open sides are uniforms too. A race frame tests the window against the list,
+// settles the depth from the entry, and places one quad a crossing in view; the shader finds its sample pair by the row
+// and draws the straight line between them. The floor's scroll, tint and ripple stay live.
+// Not tabled (the per-frame fill draws, as before): no road bake, the showcase, `?crosstab=0`, `?cutshade=0`, a row past
+// the table, a dial or a roll that changed since (T.stale).
+const CUT_TAB = _qsp.get('cuttab') !== '0';
+const CUT_TAB_MAX = 2048;   // samples a texture: any GPU's floor; the longest crossing (demoTune.len) is 1,067
+/** @type {any} */
+let _cutTab = null;   // { g, plan, seed, lastWy, epoch, stale, dials, list: entries by row, ms, used, force }
+/** @type {any} */
+let _cutTabGeo = null;
+const _cutTabDials = () => [demoTune.rimRamp, demoTune.holdMin, demoTune.lipOff, demoTune.parapet, demoTune.openFrom, demoTune.sweepPow];
+const CUT_TAB_VERT = `
+    in vec2 aPosition;
+    in vec2 aUV;
+    out vec2 vPos;
+    uniform mat3 uProjectionMatrix;
+    uniform mat3 uWorldTransformMatrix;
+    uniform mat3 uTransformMatrix;
+    uniform vec4 uRect;     // the quad in local px: x, y, w, h
+    void main() {
+        mat3 mvp = uProjectionMatrix * uWorldTransformMatrix * uTransformMatrix;
+        gl_Position = vec4((mvp * vec3(aPosition, 1.0)).xy, 0.0, 1.0);
+        vPos = uRect.xy + aUV * uRect.zw;
+    }`;
+// ⚠ highp as the very first characters, and bytes not floats: CUT_FRAG's two rules (#73). Every texture read in uniform flow.
+const CUT_TAB_FRAG = `precision highp float;
+    in vec2 vPos;
+    uniform sampler2D uRock;
+    uniform sampler2D uWater;
+    uniform sampler2D uData;
+    uniform vec4 uPad;      // padL, the lips' x origin on screen, their span, water (1) or rock (0)
+    uniform vec4 uRow;      // rows from the table's first row up to local y 0, samples, left side open, right side open
+    uniform vec4 uTileR;    // as CUT_FRAG
+    uniform vec4 uTileB;
+    uniform vec4 uRockTint;
+    uniform vec4 uLip;
+    float dec(vec2 hl) { vec2 b = floor(hl * 255.0 + 0.5); return (b.x * 256.0 + b.y) / 65535.0; }
+    void main() {
+        float s = clamp((uRow.x - vPos.y) / ${DEMO_EDGE_STRIDE.toFixed(1)}, 0.0, uRow.y - 1.0);
+        float i = min(floor(s), uRow.y - 2.0), f = s - i;
+        vec4 a = texture(uData, vec2((i + 0.5) / uRow.y, 0.5));
+        vec4 b = texture(uData, vec2((i + 1.5) / uRow.y, 0.5));
+        vec2 p = vec2(vPos.x - uPad.x, vPos.y);
+        vec3 rock = texture(uRock, (p - uTileR.xy) / uTileR.z).rgb * uRockTint.rgb;
+        vec3 wat = texture(uWater, (p - uTileR.xy) / uTileR.z).rgb;
+        vec3 rip = texture(uWater, (p - uTileB.xy) / uTileB.z).rgb;
+        float lx = uPad.y + mix(dec(a.rg), dec(b.rg), f) * uPad.z, rx = uPad.y + mix(dec(a.ba), dec(b.ba), f) * uPad.z;
+        bool L = uRow.z > 0.5 && vPos.x < lx;
+        bool R = uRow.w > 0.5 && vPos.x > rx;
+        if (!(L || R)) discard;
+        vec3 c = uPad.w > 0.5 ? mix(wat, rip, uTileB.w) : rock;
+        float d = L ? lx - vPos.x : vPos.x - rx;
+        if (d < uRockTint.w) c = mix(c, uLip.rgb, uLip.a);
+        gl_FragColor = vec4(c, 1.0);
+    }`;
+// The race's crossings, one at most a run: the first and last row with a hole (a, b), the kind, the open side, the depth's key.
+function _cutTabList(lastWy) {
+    const out = [];
+    for (let wy = 0; wy <= lastWy;) {
+        const run = _demoRunAt(wy), next = Math.max(wy + 1, run.start + run.len), st = _demoCrossStartAt(wy);
+        if (st >= 0) {
+            let a = Math.max(0, Math.ceil(st)), b = Math.min(lastWy, Math.floor(st + _demoCrossLenAt(wy)));
+            while (a < b && _demoGeoAt(a) <= 0.001) a++;
+            while (b > a && _demoGeoAt(b) <= 0.001) b--;
+            if (b - a >= DEMO_EDGE_STRIDE) { const kind = _demoKindAt(a); out.push({ a, b, kind, side: kind === 'cliff' ? _demoSideAt(a) : 0, idx: _demoFeatureIdx(a) }); }
+        }
+        wy = next;
+    }
+    return out;
+}
+// The bake's call: the list, then each entry's lips from the rows the race will make (_raceRowAt, the generator's own).
+function _cutTabBuild(g, plan, lastWy) {
+    const t0 = performance.now();
+    _cutTabFree();
+    if (!CROSSTAB || !CUT_SHADE || SHOWCASE_ON || !_crossArmed()) return;
+    const list = _cutTabList(lastWy);
+    for (const e of list) {
+        const n = e.n = Math.floor((e.b - e.a) / DEMO_EDGE_STRIDE) + 1;
+        if (n > CUT_TAB_MAX) return;
+        e.b = e.a + (n - 1) * DEMO_EDGE_STRIDE;   // ends ON a sample, as the walk's stretches do (the lip is far off-frame there)
+        const L = new Float64Array(n), R = new Float64Array(n);
+        let lo = Infinity, hi = -Infinity;
+        for (let i = 0; i < n; i++) {
+            const wy = e.a + i * DEMO_EDGE_STRIDE, seg = _raceRowAt(wy, null, g), near = _demoBandAt(wy).near;
+            L[i] = seg.left - near; R[i] = seg.right + near;
+            if (L[i] < lo) lo = L[i]; if (R[i] > hi) hi = R[i];
+        }
+        e.x0 = lo; e.span = Math.max(1, hi - lo);
+        e.data = new Uint8Array(n * 4);
+        for (let i = 0; i < n; i++) {
+            const l = Math.round((L[i] - lo) / e.span * 65535), r = Math.round((R[i] - lo) / e.span * 65535);
+            e.data[i * 4] = l >> 8; e.data[i * 4 + 1] = l & 255; e.data[i * 4 + 2] = r >> 8; e.data[i * 4 + 3] = r & 255;
+        }
+    }
+    if (list.length) {
+        _ensureDemoLow();
+        for (const t of [_demoGroundTex, _demoWaterTex]) t.source.addressMode = 'repeat';
+        if (!_cutTabGeo) _cutTabGeo = new MeshGeometry({ positions: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), uvs: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), indices: new Uint32Array([0, 1, 2, 0, 2, 3]) });
+    }
+    const v4 = () => ({ value: new Float32Array(4), type: 'vec4<f32>' });
+    for (const e of list) {
+        e.src = new BufferImageSource({ resource: e.data, width: e.n, height: 1, format: 'rgba8unorm',
+            scaleMode: 'nearest', alphaMode: 'no-premultiply-alpha', autoGenerateMipmaps: false });
+        e.ug = new UniformGroup(/** @type {any} */ ({ uRect: v4(), uPad: v4(), uRow: v4(), uTileR: v4(), uTileB: v4(), uRockTint: v4(), uLip: v4() }));
+        e.shader = Shader.from({ gl: { vertex: CUT_TAB_VERT, fragment: CUT_TAB_FRAG }, resources: { uRock: _demoGroundTex.source, uWater: _demoWaterTex.source, uData: e.src, cut: e.ug } });
+        e.mesh = new Mesh({ geometry: _cutTabGeo, shader: e.shader });
+        e.mesh.label = 'crossCutTab';   // the bake draws it once, hides it and puts it under the floor sprites' box
+    }
+    _cutTab = { g, plan, seed: state.worldSeed, lastWy, epoch: _crossEpoch, stale: false, dials: _cutTabDials(), list, ms: performance.now() - t0, used: 0, force: false };
+}
+function _cutTabHide() { if (_cutTab) for (const e of _cutTab.list) if (e.mesh.visible) e.mesh.visible = false; }
+function _cutTabFree() {
+    if (!_cutTab) return;
+    for (const e of _cutTab.list) { if (e.mesh.parent) e.mesh.parent.removeChild(e.mesh); e.mesh.destroy(); e.shader.destroy(); e.src.destroy(); }   // the geometry and the floor's tiles are shared
+    _cutTab = null;
+}
+// May the table speak for the window whose top row is wyTop? A new roll epoch (ADR 288's key) asks the runs again, once.
+function _cutTabOn(wyTop) {
+    const T = _cutTab;
+    if (!T || T.force || !CUT_SHADE || T.g !== _raceGenome || T.plan !== _roadPlan || T.seed !== state.worldSeed || wyTop > T.lastWy) return false;
+    const D = T.dials, d = demoTune;
+    if (D[0] !== d.rimRamp || D[1] !== d.holdMin || D[2] !== d.lipOff || D[3] !== d.parapet || D[4] !== d.openFrom || D[5] !== d.sweepPow) return false;
+    if (T.epoch !== _crossEpoch) {
+        const now = _cutTabList(T.lastWy);
+        T.stale = now.length !== T.list.length || now.some((e, i) => { const o = T.list[i]; return e.a !== o.a || e.kind !== o.kind || e.side !== o.side || e.idx !== o.idx || e.b - o.b >= DEMO_EDGE_STRIDE || e.b < o.b; });
+        T.epoch = _crossEpoch;
+    }
+    return !T.stale;
+}
+// The crossing in view nearest the car (its own row's, when it is in one), or null: the gate and the depth in one answer.
+function _cutTabNear(wyTop, wyBot, wyCar) {
+    let best = null, bd = Infinity;
+    for (const e of _cutTab.list) {
+        if (e.a > wyTop || e.b < wyBot) continue;
+        const d = wyCar < e.a ? e.a - wyCar : wyCar > e.b ? wyCar - e.b : 0;
+        if (d < bd) { bd = d; best = e; }
+    }
+    return best;
+}
+function _cutTabDraw(ox, wTop, wEnd, padL, padW, mini) {
+    const T = _cutTab, head = roadAt(0).wy;
+    if (_cutMesh) _cutMesh.visible = false;
+    _demoLowTexR.visible = false; _demoWaterWrap.visible = false;
+    if (!_cutCleared) { _demoLowMaskR.clear(); _demoLowMaskW.clear(); _demoLowEdge.clear(); _demoLowRoad.clear(); _cutCleared = true; }
+    const per = DEMO_LOW_TILE * mini, tR = _demoLowTexR.tilePosition, tB = _demoWaterB.tilePosition, tint = _demoLowTexR.tint, lip = demoTune.lipCol;
+    for (const e of T.list) {
+        const y0 = Math.max(wTop, head - e.b), y1 = Math.min(wEnd + 1, head - e.a), on = y1 > y0;
+        if (e.mesh.visible !== on) e.mesh.visible = on;
+        if (!on) continue;
+        e.mesh.position.set(padL, y0); e.mesh.scale.set(padW, y1 - y0);
+        const u = e.ug.uniforms;
+        u.uRect[0] = padL; u.uRect[1] = y0; u.uRect[2] = padW; u.uRect[3] = y1 - y0;
+        u.uPad[0] = padL; u.uPad[1] = e.x0 + ox; u.uPad[2] = e.span; u.uPad[3] = e.kind === 'bridge' ? 1 : 0;
+        u.uRow[0] = head - e.a; u.uRow[1] = e.n; u.uRow[2] = e.side <= 0 ? 1 : 0; u.uRow[3] = e.side >= 0 ? 1 : 0;
+        u.uTileR[0] = tR.x; u.uTileR[1] = tR.y; u.uTileR[2] = per;
+        u.uTileB[0] = tB.x; u.uTileB[1] = tB.y; u.uTileB[2] = per * demoTune.rippleScale; u.uTileB[3] = demoTune.rippleA;
+        u.uRockTint[0] = ((tint >> 16) & 255) / 255; u.uRockTint[1] = ((tint >> 8) & 255) / 255; u.uRockTint[2] = (tint & 255) / 255; u.uRockTint[3] = demoTune.rimW;
+        u.uLip[0] = ((lip >> 16) & 255) / 255; u.uLip[1] = ((lip >> 8) & 255) / 255; u.uLip[2] = (lip & 255) / 255; u.uLip[3] = 0.9;
+        e.ug.update();
+    }
+    T.used++;
 }
 // ADR 086: the floor's per-row table + uniforms, then the one quad. The walk is the mask walk's own — the same 6-row
 // stride, the same stretches broken by kind, the same edge formula — and the rows between two samples of one stretch
@@ -9389,12 +10062,13 @@ const wearTune = {                              // pokeable via __pixi.wear({...
 // after the context exists. So a dpr-3 phone that switches INTO a buffered tier keeps rendering the
 // full-res UI side at dpr 3 instead of the capped 2 — it costs a little fillrate versus booting on
 // that tier, and is invisible otherwise.
-function _applyBufScale(scale, persist) {
+function _applyBufScale(scale, persist, gov = false) {
     // A tier change re-creates render targets AND invalidates both treadmills, so it lands as one
     // heavy frame. Tagged because it is about to become an AUTOMATIC event (the quality governor),
     // and an automatic derate that shows up in a dump as an unexplained hitch is worse than none.
     perfNote('bufScale:' + scale);
     const _tq = perfClock();
+    const _ll0 = LOWRES_LINE, _mw0 = MARK_WIDEN;
     _bufScale = scale;
     BUFFER_ON = _bufScale < 1.0;
     PIXEL_SCALE = BUFFER_ON ? _bufScale : NATIVE_RES;  // set BEFORE attaching so a fresh RT is made at the right res
@@ -9415,7 +10089,10 @@ function _applyBufScale(scale, persist) {
     _wearRgbSnap = null;       // same for the wear palette
     _grainSeed = -1;           // asphalt grain tile — keyed on amp
     _grassTexKey = -1;         // verge mottle tile — keyed on amp + fine
-    forceDetailRebuild('lowresLine');      // marking//gutter geometry re-tessellates at the new LOWRES_LINE
+    // marking/gutter geometry re-tessellates at the new LOWRES_LINE. ADR 197 slice 3d: AUTO's own step keeps the race's baked
+    // detail when neither the line width nor the marking widen changed (a phone's rungs never change them); its wear
+    // density and marking softness then stay at the race-start rung until the next race. The player's change repaints.
+    forceDetailRebuild('lowresLine', gov && _ll0 === LOWRES_LINE && _mw0 === MARK_WIDEN);
     _reflRows = -1;            // retroreflective overlay rebuild
     if (BUFFER_ON) setPixelScale(scale);   // resize the world buffer RT (no-op / skipped when unbuffered)
     setNightmapScale(NIGHTMAP_SUBSCALE);   // re-create _nightRT at the new nightmapRes() (reads _bufScale)
@@ -10277,16 +10954,203 @@ let _gR = 1, _gG = 1, _gB = 1; // scratch: this frame's whole-ground tint multip
 // One evaluation per FRAME (not per row, not per band) — the whole ground shares this tint, which
 // is the entire point: a shared tint cannot produce a seam.
 function _stepGroundTint(wy) {
-    const amt = groundTune.base + groundTune.fields * _fieldsAmt;
-    if (amt <= 0.001) { _gR = _gG = _gB = 1; return; }
+    _groundTintAt(wy, groundTune.base + groundTune.fields * _fieldsAmt, _rowG);
+    _gR = _rowG[0]; _gG = _rowG[1]; _gB = _rowG[2];
+}
+// The tint of ONE row, a pure function of the row, the season's seed and the drift depth (ADR 197 slice 3a). The frame's
+// tint above is this at the window top. The junction painters (side streets, town junctions, rail, driveways, exit
+// shoulders) paint into chunks and bake blocks that outlive the frame, so they take the tint of the row they paint:
+// a live chunk and the bake then hold the same colour. The depth is the one input a row does not carry (_fieldsAmt eases).
+const _rowG = [1, 1, 1];   // scratch
+function _groundTintAt(wy, amt, out) {
+    if (amt <= 0.001) { out[0] = out[1] = out[2] = 1; return out; }
     const blk = Math.floor(wy / GROUND_BLOCK);
     let f = wy / GROUND_BLOCK - blk;
     f = f * f * (3 - 2 * f);                       // smoothstep — no waypoint is ever visible
     const a = CROP_TINTS[(hash01(blk, state.worldSeed, 0x5c) * CROP_TINTS.length) | 0];
     const b = CROP_TINTS[(hash01(blk + 1, state.worldSeed, 0x5c) * CROP_TINTS.length) | 0];
-    _gR = 1 + ((a[0] + (b[0] - a[0]) * f) - 1) * amt;
-    _gG = 1 + ((a[1] + (b[1] - a[1]) * f) - 1) * amt;
-    _gB = 1 + ((a[2] + (b[2] - a[2]) * f) - 1) * amt;
+    out[0] = 1 + ((a[0] + (b[0] - a[0]) * f) - 1) * amt;
+    out[1] = 1 + ((a[1] + (b[1] - a[1]) * f) - 1) * amt;
+    out[2] = 1 + ((a[2] + (b[2] - a[2]) * f) - 1) * amt;
+    return out;
+}
+function _rowGround(wy, paved) { if (paved) _groundTintAt(wy, groundTune.base + groundTune.fields * (GROUND_BAKE && _gTabOn() ? _gTabDepth(wy) : _fieldsAmt), _rowG); else _rowG[0] = _rowG[1] = _rowG[2] = 1; }
+// ── ADR 293 (#308, default on since 2026-12-15, `?groundbake=0` off): THE GROUND IS BAKED WITH THE ROAD ──────────────────────────────────────────
+// The bands' colour becomes a value of the row: the row's grass colour (the bake's own theme snapshot) × the tint of that
+// row, whose Farmland depth ramps IN ROWS on the grass colour's own crossfade (THEME_TRANSITION_RATE a row from each place
+// border, from where the last place had got to) instead of easing in time at the window top. Made once, in the road
+// bake, right after its theme replay: a depth per row, and a colour per MESH_V-th row, uploaded as 1-texel-wide textures
+// of GTAB_CHUNK samples each and drawn by one stretched, linearly filtered sprite per texture under the shore strip. The
+// road's fringe and shoulder columns read the same tint of their own row (_buildRoadMesh), and the junction painters the
+// same depth (_rowGround), so no seam opens along the edge. Live a frame: the sprites' row and the gain (a re-upload
+// only when the gain changes). Only where the race baked: the title, Road Trip, an unpaved look keep today's bands.
+// ⚠ The shore is not in it (owner, 2026-12-14: foam and waves to come): the strip stays live over the table.
+const GROUND_BAKE = _qsp.get('groundbake') !== '0';
+// ADR 297 (#311, default on since 2026-12-17, `?groundcols=0` off): THE GROUND VARIES ACROSS THE ROAD. Which strips (GROUND_STRIPS, game-logic.js):
+// ab = between a and b, the owner's pick and the default; ?groundcols=a / b / c = the others. ?groundamt=N scales them (1 = as tuned).
+// Off = '' and nothing below is built; nor is it for a race none of whose places has strips.
+const GROUND_COLS = (() => { const q = (_qsp.get('groundcols') || '').toLowerCase(); return !GROUND_BAKE || q === '0' ? '' : q === 'a' || q === 'b' || q === 'c' ? q : 'ab'; })();
+if (GROUND_COLS && Number.isFinite(parseFloat(_qsp.get('groundamt')))) groundStripTune.amt = Math.max(0, Math.min(4, parseFloat(_qsp.get('groundamt'))));
+const GTAB_CHUNK = 1024;   // samples a texture: ≤ 1025 + the pad texels tall, under any GPU's 2048 floor
+/** @type {any} */
+let _gTab = null;   // { g, plan, n, lastWy, depth: Float32Array a row, rgb: Float32Array 3 a sample (grass × tint, 0..255, no gain), gain, chunks, ms, used }
+const _gTabT = [1, 1, 1];   // scratch: one row's tint
+function _gTabOn() { const T = _gTab; return !!T && T.g === _raceGenome && T.plan === _roadPlan; }
+function _gTabDepth(wy) { const d = _gTab.depth; return d[wy < 0 ? 0 : wy >= d.length ? d.length - 1 : wy | 0]; }
+function _gTabTintAt(wy, out) { return _groundTintAt(wy, groundTune.base + groundTune.fields * _gTabDepth(wy), out); }
+// The bake's call (after its theme replay): snap[wy] is every row's theme snapshot, 0..lastWy; rows ≤ wy0 are the prefill.
+function _gTabBuild(g, plan, snap, lastWy, wy0) {
+    const t0 = performance.now();
+    _gTabFree();
+    const depth = new Float32Array(lastWy + 1);
+    let d = ROAD_THEMES[plan.places[0].idx].fields ? 1 : 0;   // the race start's _fieldsAmt (_snapSurfaceWeather)
+    for (let wy = 0; wy <= lastWy; wy++) {
+        if (wy > wy0) d += ((ROAD_THEMES[planPlaceAt(plan, wy)].fields ? 1 : 0) - d) * THEME_TRANSITION_RATE;   // stepTheme's ease, row for row
+        depth[wy] = d;
+    }
+    const T = _gTab = { g, plan, n: 0, lastWy, depth, rgb: null, gain: NaN, chunks: [], ms: 0, used: 0, cols: [], colOn: false, colMs: 0, colGain: NaN, colU: null };
+    const n = T.n = Math.floor(lastWy / MESH_V) + 1, rgb = T.rgb = new Float32Array(n * 3);
+    for (let s = 0; s < n; s++) {
+        const wy = s * MESH_V, c = snap[wy].g;
+        _gTabTintAt(wy, _gTabT);
+        rgb[s * 3] = c[0] * _gTabT[0]; rgb[s * 3 + 1] = c[1] * _gTabT[1]; rgb[s * 3 + 2] = c[2] * _gTabT[2];
+    }
+    // Chunk k holds samples k·C … k·C + C (the last one shared with the next chunk, so the filter has no gap), top texel =
+    // the highest row. Chunk 0 carries PAD more texels of sample 0 under it: the ring's deep rows (wy clamped to 0) stay covered.
+    const PAD = Math.ceil(MAX_GAME_ROWS / MESH_V) + 1;
+    for (let lo = 0; lo < n - 1 || lo === 0; lo += GTAB_CHUNK) {
+        const hi = Math.min(n - 1, lo + GTAB_CHUNK), pad = lo === 0 ? PAD : 0, m = hi - lo + 1 + pad;
+        const data = new Uint8Array(m * 4);
+        const src = new BufferImageSource({ resource: data, width: 1, height: m, format: 'rgba8unorm',
+            scaleMode: 'linear', alphaMode: 'no-premultiply-alpha', autoGenerateMipmaps: false });
+        const spr = new Sprite(new Texture({ source: src }));
+        spr.label = 'groundTab'; spr.visible = false; /** @type {any} */ (spr)._h = NaN; /** @type {any} */ (spr)._w = NaN;
+        roadGrassLayer.addChildAt(spr, 0);
+        T.chunks.push({ lo, hi, m, data, src, spr });
+        if (hi === n - 1) break;
+    }
+    T.ms = performance.now() - t0;
+}
+function _gTabFill(T, gain) {
+    T.gain = gain;
+    const rgb = T.rgb;
+    for (const c of T.chunks) {
+        const D = c.data;
+        for (let r = 0; r < c.m; r++) {
+            const s = Math.max(c.lo, c.hi - r), o = r * 4;   // r past hi - lo: the pad, sample 0
+            D[o] = Math.max(0, Math.min(255, Math.round(rgb[s * 3] * gain)));
+            D[o + 1] = Math.max(0, Math.min(255, Math.round(rgb[s * 3 + 1] * gain)));
+            D[o + 2] = Math.max(0, Math.min(255, Math.round(rgb[s * 3 + 2] * gain)));
+            D[o + 3] = 255;
+        }
+        c.src.update();
+    }
+}
+function _gTabHide() { if (_gTab) { for (const c of _gTab.chunks) if (c.spr.visible) c.spr.visible = false; for (const c of _gTab.cols) if (c.mesh.visible) c.mesh.visible = false; } }
+// ADR 297: the same table with 16 columns a side. Per chunk a 32-texel-wide texture (left side mirrored, then the right) holding the
+// finished colour without the gain, on a strip mesh with six points every MESH_V rows: the frame's far left, the last column, the road's
+// two edges, the last column, the far right. The edges are the road mesh's own rows (rowAt), so the two cannot separate. The
+// distances scale with the row's `sec`, as the road's width does. A step of the bake: one chunk between two yields.
+const GCOL_FAR = 4000;   // px past the edge the outer points sit: past any frame
+const GCOL_VERT = `#version 300 es
+    in vec2 aPosition;
+    in vec2 aUV;
+    out vec2 vUV;
+    uniform mat3 uProjectionMatrix;
+    uniform mat3 uWorldTransformMatrix;
+    uniform mat3 uTransformMatrix;
+    void main() {
+        mat3 mvp = uProjectionMatrix * uWorldTransformMatrix * uTransformMatrix;
+        gl_Position = vec4((mvp * vec3(aPosition, 1.0)).xy, 0.0, 1.0);
+        vUV = aUV;
+    }`;
+const GCOL_FRAG = `#version 300 es
+    in vec2 vUV;
+    uniform sampler2D uCols;
+    uniform float uGain;
+    out vec4 fragColor;
+    void main() { fragColor = vec4(min(texture(uCols, vUV).rgb * uGain, vec3(1.0)), 1.0); }`;
+function* _gColBuild(T, rowAt, snap, R, rt) {
+    const G = groundStripTune, C = G.cols, W = 2 * C, OUT = (C - 1) * G.step, P = T.plan.places;
+    const seed = (state.worldSeed ^ Math.imul(state.raceNumber | 0, 0x9E3779B9)) | 0, jx = _jxLine;
+    const fac = new Float32Array(C * 3), was = new Float32Array(C * 3);
+    T.colU = new UniformGroup({ uGain: { value: 1, type: 'f32' } });
+    for (const c of T.chunks) {
+        const t0 = performance.now(), m = c.m, data = new Uint8Array(m * W * 4), pos = new Float32Array(m * 12), uv = new Float32Array(m * 12), idx = new Uint32Array((m - 1) * 30);
+        for (let r = 0; r < m; r++) {
+            const s = c.hi - r, sc = Math.max(0, s), wy = sc * MESH_V, row = rowAt(wy), k = row.sec || 1;   // s < 0: the pad under row 0
+            let i = 0;
+            while (i + 1 < P.length && P[i + 1].at <= wy) i++;
+            const into = i ? Math.min(1, (wy - P[i].at) / G.placeFade) : 1, pk = into * into * (3 - 2 * into);   // the last place's strips hand over to this one's
+            let clear = 1;
+            for (const j of jx) { const d = j.lo > wy ? j.lo - wy : wy > j.hi ? wy - j.hi : 0; if (d < 360) { const q = Math.max(0, (d - 60) / 300); clear = Math.min(clear, q * q * (3 - 2 * q)); } }
+            const bare = 1 - Math.min(1, (snap[wy].snow || 0) * 1.5);   // settled snow hides the strips
+            for (let side = 0; side < 2; side++) {
+                groundStripsAt(ROAD_THEMES[P[i].idx].id, GROUND_COLS, side, wy, seed, clear, fac);
+                if (pk < 1) { groundStripsAt(ROAD_THEMES[P[i - 1].idx].id, GROUND_COLS, side, wy, seed, clear, was); for (let q = 0; q < fac.length; q++) fac[q] = was[q] + (fac[q] - was[q]) * pk; }
+                for (let q = 0; q < C; q++) {
+                    const o = (r * W + (side ? C + q : C - 1 - q)) * 4;
+                    for (let h = 0; h < 3; h++) data[o + h] = Math.max(0, Math.min(255, Math.round(T.rgb[sc * 3 + h] * (1 + (fac[q * 3 + h] - 1) * bare))));
+                    data[o + 3] = 255;
+                }
+            }
+            const v = (r + 0.5) / m, y = -s * MESH_V, o = r * 12;
+            const xs = [row.left - GCOL_FAR, row.left - OUT * k, row.left, row.right, row.right + OUT * k, row.right + GCOL_FAR], us = [0.5, 0.5, C - 0.5, C + 0.5, W - 0.5, W - 0.5];
+            for (let q = 0; q < 6; q++) { pos[o + q * 2] = xs[q]; pos[o + q * 2 + 1] = y; uv[o + q * 2] = us[q] / W; uv[o + q * 2 + 1] = v; }
+            if (r < m - 1) for (let q = 0; q < 5; q++) { const a = r * 6 + q, z = (r * 5 + q) * 6; idx[z] = a; idx[z + 1] = a + 1; idx[z + 2] = a + 7; idx[z + 3] = a; idx[z + 4] = a + 7; idx[z + 5] = a + 6; }
+        }
+        const src = new BufferImageSource({ resource: data, width: W, height: m, format: 'rgba8unorm', scaleMode: 'linear', alphaMode: 'no-premultiply-alpha', autoGenerateMipmaps: false });
+        const shader = Shader.from({ gl: { vertex: GCOL_VERT, fragment: GCOL_FRAG, preferredFragmentPrecision: 'highp' }, resources: { uCols: src, gcol: T.colU } });
+        const mesh = new Mesh({ geometry: new MeshGeometry({ positions: pos, uvs: uv, indices: idx }), shader });
+        mesh.label = 'groundCols';
+        const box = new Container();   // a throwaway parent: rendered as the root it would stay a render group of its own
+        box.addChild(mesh);
+        R.render({ container: box, target: rt, clear: false });   // upload and compile under the load
+        mesh.visible = false;
+        roadGrassLayer.addChildAt(mesh, 0);
+        box.destroy();
+        T.cols.push({ c, mesh, shader, src });
+        T.colMs += performance.now() - t0;
+        yield;
+    }
+    T.colOn = true;
+}
+function _gTabFree() {
+    if (!_gTab) return;
+    for (const c of _gTab.chunks) { if (c.spr.parent) c.spr.parent.removeChild(c.spr); c.spr.destroy({ texture: true, textureSource: true }); }
+    for (const c of _gTab.cols) { if (c.mesh.parent) c.mesh.parent.removeChild(c.mesh); const g = c.mesh.geometry; c.mesh.destroy(); g.destroy(true); c.shader.destroy(); c.src.destroy(); }
+    _gTab = null;
+}
+// The frame's ground from the table, in roadGrassLayer's kept space (x 0 = bgL). False = the window is past the table: the
+// bands draw as before. Also writes the 3D far ground's colour (ADR 253 Amendment 1) from the table at the window top.
+function _gTabDraw(wTop, wEnd, bgW, gain, worldX) {   // worldX: the road's own x in this layer (ADR 297's mesh stands in the world, the bands on the screen)
+    const T = _gTab, top = roadAt(0).wy, wyTop = top - wTop;
+    if (wyTop > (T.n - 1) * MESH_V) return false;
+    if (T.colOn) {
+        if (gain !== T.colGain) { T.colU.uniforms.uGain = T.colGain = gain; T.colU.update(); }
+        for (const q of T.cols) {
+            const c = q.c, y = top - c.hi * MESH_V, on = y < wEnd && y + (c.m - 1) * MESH_V > wTop;
+            if (on) { if (q.mesh.y !== top) q.mesh.y = top; if (q.mesh.x !== worldX) q.mesh.x = worldX; }
+            if (q.mesh.visible !== on) q.mesh.visible = on;
+            if (c.spr.visible) c.spr.visible = false;
+        }
+    } else if (gain !== T.gain) _gTabFill(T, gain);
+    if (!T.colOn) for (const c of T.chunks) {
+        const sp = c.spr, y = top - c.hi * MESH_V - MESH_V / 2, h = c.m * MESH_V;   // texel r's centre lands on row hi - r
+        const on = y < wEnd && y + h > wTop;
+        if (on) {
+            if (sp.y !== y) sp.y = y;
+            if (sp.x !== 0) sp.x = 0;
+            if (sp._h !== h) { sp.height = h; sp._h = h; }
+            if (sp._w !== bgW) { sp.width = bgW; sp._w = bgW; }
+        }
+        if (sp.visible !== on) sp.visible = on;
+    }
+    const f = Math.max(0, Math.min(T.n - 1, wyTop / MESH_V)), s0 = Math.floor(f), s1 = Math.min(T.n - 1, s0 + 1), k = f - s0, rgb = T.rgb;
+    for (let i = 0; i < 3; i++) _grassFarRGB[i] = Math.max(0, Math.min(255, (rgb[s0 * 3 + i] + (rgb[s1 * 3 + i] - rgb[s0 * 3 + i]) * k) * gain)) / 255;
+    _grassFarRGB[3] = 1;
+    T.used++;
+    return true;
 }
 // Coastal shoreline. The water is SCENERY, not terrain: it sits far beyond anywhere a car can
 // reach, so running wide onto the verge never puts you in the sea. `beach` is px of sand between
@@ -10514,7 +11378,7 @@ const _gndLight = { x: 0, y: 1, elev: 1, i: 0 };
 function _groundLight() {
     const sun = _sunNow(), L = _gndLight;
     if (sun.up > 0) { L.x = sun.x; L.y = sun.y; L.elev = sun.elev; L.i = sun.i; }
-    else { const ml = Math.hypot(carNrmTune.moonX, carNrmTune.moonY) || 1; L.x = carNrmTune.moonX / ml; L.y = carNrmTune.moonY / ml; L.elev = carNrmTune.moonElev; L.i = reliefTune.moon * _smooth01((clamp01(state.dark) - 0.5) / 0.3); }
+    else { const ml = hyp2(carNrmTune.moonX, carNrmTune.moonY) || 1; L.x = carNrmTune.moonX / ml; L.y = carNrmTune.moonY / ml; L.elev = carNrmTune.moonElev; L.i = reliefTune.moon * _smooth01((clamp01(state.dark) - 0.5) / 0.3); }
     return L;
 }
 // ROAD LIGHTING's one setter (the preset and the CUSTOM row): the relief, the tile's shaped detail (re-baked once) and the ruts.
@@ -10545,6 +11409,7 @@ function _buildRoadMesh(ox, wTop, wEnd) {
         if (ROAD_NRM) _reliefStep();
     }
     const pavedLook = currentLook === 'paved';
+    const gRow = GROUND_BAKE && pavedLook && _gTabOn();   // ADR 293: the edge columns take their own row's tint, not the frame's
     if (!_meshBaking) _stepSurfaceWeather();   // once per frame — the per-sample loop below just reads the eased amounts
     if (_mudU && !_meshBaking) _mudStep();     // ADR 232: after the wetness it reads
     if (_carryU && !_meshBaking) _carryStep(); // ADR 232 slice 2: the same
@@ -10633,6 +11498,7 @@ function _buildRoadMesh(ox, wTop, wEnd) {
         // Journey drift is PAVEMENT-only (gutter + surface): the verge and shoulder belong to the
         // landscape, and drifting them here would fight the theme crossfade that already owns them.
         if (pavedLook) _journeyAt(seg.wy);
+        if (gRow) _gTabTintAt(seg.wy, _gTabT);
         // Region colours once per SAMPLE (4 regions), not once per COLUMN (15) — journey drift, wet
         // darken and sand warm are pure functions of the REGION, so 11 of every 15 column iterations
         // were re-deriving values already in hand. Same arithmetic in the same order → identical.
@@ -10642,7 +11508,7 @@ function _buildRoadMesh(ox, wTop, wEnd) {
             // they take the whole-GROUND tint instead — otherwise the verge drifts while the road's
             // own edge stays put and the join between them separates.
             const pav = pavedLook && rg >= 2, land = pavedLook && rg < 2;
-            const jr = pav ? _jR : land ? _gR : 1, jg = pav ? _jG : land ? _gG : 1, jb = pav ? _jB : land ? _gB : 1;
+            const jr = pav ? _jR : land ? (gRow ? _gTabT[0] : _gR) : 1, jg = pav ? _jG : land ? (gRow ? _gTabT[1] : _gG) : 1, jb = pav ? _jB : land ? (gRow ? _gTabT[2] : _gB) : 1;
             let r = C[rg4] * jr, gcol = C[rg4 + 1] * jg, b = C[rg4 + 2] * jb;
             if (pavedLook) {
                 if (_wetAmt > 0.004 && rg >= 2) {
@@ -10755,7 +11621,7 @@ function _buildRoadMesh(ox, wTop, wEnd) {
     if (_meshSW) _meshGeo.getBuffer('aSurf').update();
 }
 
-// ── THE BAKED ROAD SURFACE (ADR 197 step 1, #145 — opt-in `?roadbake=1`) ──────────────────────────────────────────────
+// ── THE BAKED ROAD SURFACE (ADR 197 step 1, #145 — default, `?roadbake=0` off) ──────────────────────────────────────────────
 // A race's road is known at its start, so the surface mesh _buildRoadMesh refills every frame is built ONCE, at race
 // load, for the whole course: blocks of 8k+1 rows that share their boundary sample row (watertight, no seam — the spike
 // measured it), uploaded during the load, and per frame only MOVED (mesh.y follows the ring head) and shown when in view.
@@ -10770,9 +11636,15 @@ function _buildRoadMesh(ox, wTop, wEnd) {
 // frame whose on-screen rows' colours no longer match the bake draws the live mesh instead (roadBakeStat counts both).
 // Left live, by rule (_roadBakeLiveWhy, #255 slice 5): ROAD TRIP, the title road, the old unplanned roads (?newroads=0), ?surfaa=0,
 // non-paved looks. THE LAW bakes like a race.
-const ROADBAKE = _qsp.get('roadbake') === '1';
-const roadBakeStat = { forceLive: false, builds: 0, ms: 0, wallMs: 0, rowsMs: 0, fillMs: 0, uploadMs: 0, blocks: 0, verts: 0, mb: 0, hits: 0, misses: 0, why: '',
-    dBlocks: 0, dPaintMs: 0, dUploadMs: 0, dIns: 0, dQuads: 0, dHits: 0, detailDead: '', skip: '' };
+const ROWBAKE = _qsp.get('rowbake') !== '0';   // ADR 275 (#282): a race's rows are read from the bake, not made again (default on since 2026-12-07; ?rowbake=0 = made live, as before)
+const CXTAB = _qsp.get('cxtab') !== '0';   // ADR 274 (#281): the race road's centre line worked out once per row (default on since 2026-12-07; ?cxtab=0 = worked out per read, as before)
+const ROADBAKE = _qsp.get('roadbake') !== '0';   // FOLDED 2026-12-03 (Step 3 slice 3f): the default; `?roadbake=0` = the live road, for one build
+const roadBakeStat = { forceLive: false, builds: 0, ms: 0, wallMs: 0, rowsMs: 0, fillMs: 0, uploadMs: 0, blocks: 0, verts: 0, mb: 0, hits: 0, misses: 0, scanRows: 0, rowTake: 0, rowLive: 0, rowCatch: 0, rowDead: '', why: '',
+    dBlocks: 0, dPaintMs: 0, dUploadMs: 0, dIns: 0, dQuads: 0, dHits: 0, dSoft: 0, dKept: 0, detailDead: '', skip: '' };   // dSoft: frames the baked detail drew over a live surface (slice 3c); dKept: AUTO steps the baked detail lived through (3d)
+// ADR 294 (#309): the night glow of the road paint is painted with the detail at load, and a lit frame only moves it.
+const GLOW_BAKE = ROADBAKE && _qsp.get('bakeglow') !== '0';   // default on since 2026-12-15 (?bakeglow=0 = the treadmill)
+const bakeGlowTune = { cpSecs: 50, skip: 0.1 };   // seconds a checkpoint's length is taken to last, and the share of the race's start whose light alone does not pay for a bake
+const glowBakeStat = { skip: '', blocks: 0, quads: 0, rects: 0, mb: 0, paintMs: 0, uploadMs: 0, frames: 0, shown: 0, forceLive: false, dead: '' };
 let _roadBake = null;   // { genome, plan, endWy, snap: t per wy, blocks: [{ top, bot, mesh }] }
 let _bakeShader = null, _bakeU = null, _bakeShaderRl = null;
 // #255 slice 2: `og` = the fringe variant (ADR 220's aGrow / aEdge, plus ADR 232's mud and carry varyings), for the fringe shaders.
@@ -10864,8 +11736,64 @@ const _roadBakeVert = (og, rl = false, mud = og && MUD_DRAW, cy = og && CARRY_DR
         vLit = rSide * uSun.x * uSun.z;
         vColor.rgb *= 1.0 + (col == 6 ? -1.0 : col == 8 ? 1.0 : 0.0) * uSun.x * uSun.z * uRelief.y;` : ''}
     }`;
+// ADR 294: why this race's glow is not baked ('' = bake it). The sky is rolled before the bake, so a race that stays in
+// daylight is known here. A race that lights up after all (a slower drive than cpSecs, a debug dial) takes the live treadmill.
+function _glowBakeSkip(plan) {
+    if (!reflectTune.on) return 'setting';
+    if (!_reflShadeOn) return 'mask';   // ?reflshade=0: the sprite-mask pass keeps its own chunks
+    const lit = (dark) => _smooth01((dark - 0.45) / 0.27) >= 0.02;   // updateNightLighting's ramp, renderRoadReflective's floor
+    const pin = _dbgDark != null ? _dbgDark : FORCE_DARK != null ? FORCE_DARK : NIGHT_FORCE ? 1 : null;
+    if (pin != null && lit(pin)) return '';
+    const days = plan.rows / FINISH_INTERVAL * bakeGlowTune.cpSecs / DAY_CYCLE_SECONDS;
+    for (let f = bakeGlowTune.skip; f <= 1; f += 0.02) {
+        const lv = state.wxArc ? wxLevelsAt(state.wxArc, f) : { p: state.precipLevel, h: state.hazeLevel, s: state.sandLevel };
+        if (lv.p >= 1 || lv.h >= 1 || lv.s >= 1) return '';   // applyWeatherSim: any of the three floors the lights on
+        if (pin == null && lit(darkFromPhase(state.dayPhase + f * days))) return '';
+    }
+    return 'day';
+}
+// A painted block's strips as one fixed mesh: the arrays cut to length, the colour in bytes, a 16-bit index where it fits
+// (92 bytes a quad against the treadmill's 152, whose buffers grow by doubling).
+function _glowStripMesh(gr) {
+    const m = gr._mk;
+    if (!m || !m.mesh) return null;
+    const n = m.n, col = new Uint8Array(n * 16), idx = n * 4 <= 65536 ? new Uint16Array(_mkIdx(n)) : _mkIdx(n).slice();
+    for (let i = 0; i < col.length; i++) col[i] = Math.round(clamp01(m.col[i]) * 255);
+    const geometry = new MeshGeometry({ positions: m.pos.slice(0, n * 8), uvs: m.uv.slice(0, n * 8), indices: /** @type {any} */ (idx) });
+    geometry.addAttribute('aColor', { buffer: col, format: 'unorm8x4' });
+    if (m.mesh.parent) m.mesh.parent.removeChild(m.mesh);
+    m.mesh.geometry.destroy(); m.mesh.destroy();
+    gr._mk = null;
+    glowBakeStat.quads += n; glowBakeStat.mb += (n * 80 + idx.byteLength) / 1048576;
+    return new Mesh({ geometry, shader: _mkShader(true) });
+}
+function _glowFree(G) {
+    for (const b of G.blocks) for (const o of b.objs) { if (o.context) o.destroy({ context: true }); else { o.geometry.destroy(); o.destroy(); } }
+    G.box.destroy({ children: true });
+}
+// Per lit frame, in place of the glow treadmill: the box follows the ring head, and a block shows when the beam reaches it.
+// It stands in only while the baked DETAIL is on screen, so the glow never lights paint that is not there. false = the treadmill.
+function _roadBakeGlowDraw() {
+    const B = _roadBake, G = B && B.glow;
+    if (!G) return false;
+    if (G.dead || glowBakeStat.forceLive || !B.dl.visible || !_reflShadeOn) { G.box.visible = false; glowBakeStat.dead = G.dead || (glowBakeStat.forceLive ? 'forced' : B.dl.visible ? 'mask' : 'detail'); return false; }
+    if (_reflRows !== -1) _reflClear();   // the treadmill's chunks, if it ran
+    glowBakeStat.dead = ''; glowBakeStat.frames++;
+    roadReflectiveLayer.x = _oxDraw(); roadReflectiveLayer.y = subRowY();
+    const head = roadAt(0).wy, win = reflCullTune.on ? _reflConeWindow() : null, top = win ? win.top : 0, bot = win ? win.bot : MAX_GAME_ROWS;
+    G.box.visible = true; G.box.y = head;
+    let n = 0;
+    for (const b of G.blocks) {
+        const y = head - b.top, on = y < bot && y + b.len > top;
+        if (on) n++;
+        for (const o of b.objs) if (o.visible !== on) o.visible = on;
+    }
+    glowBakeStat.shown = n;
+    return true;
+}
 function _roadBakeFree() {
     if (!_roadBake) return;
+    if (_roadBake.glow) _glowFree(_roadBake.glow);
     for (const b of _roadBake.blocks) { b.mesh.geometry.destroy(); b.mesh.destroy(); }
     if (_roadBake.dl) {
         for (const b of _roadBake.dblocks) { if (b.strip) { b.strip.geometry.destroy(); b.strip.destroy(); } b.g.destroy({ context: true }); }
@@ -10882,7 +11810,7 @@ function _roadBakeHide() { if (_roadBake) { _roadBake.frameOk = false; for (cons
 // borrows the live ring / theme / mesh state and hands it back before it yields, so the live game is whole between
 // slices. A race abandoned mid-job cancels it (generator return → its finally frees what it built).
 let _bakeJob = null, _bakeWait = false;   // _bakeWait: the handover is on (ADR 207): the spotter types until baked, then "HERE THEY COME NOW"
-const bakeTune = { sliceMs: 10, waitSliceMs: 40, convoSlow: 2, goPause: 1.2 };   // goPause: seconds to read "HERE THEY COME NOW" before the text clears
+const bakeTune = { sliceMs: 10, waitSliceMs: 40, convoSlow: 2, goPause: 1.2, softRGB: 10, softSnow: 0.08 };   // softRGB / softSnow: how far a row's colours may sit from the bake's before the baked detail is dropped too (slice 3c); goPause: seconds to read "HERE THEY COME NOW" before the text clears
 let _goT = null;   // the handover's read time left once the line lands, then the fade below zero (null = not yet)
 // The handover bubble: the spotter typing until the road is baked, then the line (waitBake 1 = typing on, 2 = baked).
 // The rest of the script is dropped. A chat read to its end keeps its bubbles above this one; a press clears them (ADR 207).
@@ -10896,7 +11824,68 @@ function _roadBakeBuild() {
     _roadBakeCancel();
     _roadBakeFree();
     _bakeJob = _roadBakeJob();
-    if (_bakeJob && (state.lawBriefHold == null || (window.__bot && window.__bot.on))) _roadBakeDrain();
+    if (_bakeJob && !_load.want && (state.lawBriefHold == null || (window.__bot && window.__bot.on))) _roadBakeDrain();
+}
+// ── THE LOADING BAR (ADR 197, Amendment 2026-12-03, slice 3e) ───────────────────────────────────────────────────────────
+// A start a person makes opens on a loading screen while pre-race work is left: the warm jobs the title did not reach
+// (one a frame), then the bake (loadTune.sliceMs a frame). While it is up the ticker runs nothing else of the race: no
+// primer, briefing, chat, countdown, tutorial step or world draw, so the CPU goes to the queue. The bot and a replay
+// finish the queue in one call, and so does a countdown set to 0 under the bar (the rigs' setCountdown(0)).
+// `?loadbar=0` = ADR 199's bake sliced under the chat.
+const LOADBAR = ROADBAKE && _qsp.get('loadbar') !== '0';
+const loadTune = { sliceMs: 26 };
+const _load = { want: false, on: false, show: false, warming: false, warmN: 0, frac: 0, cover: 0, hush: false,
+    grain: null, grainN: 0, grass: false,   // the grain tile's job and its steps done, the grass tile owed (2026-12-04)
+    pre: null };                             // a start pressed on the title: the plate is drawn first, the start runs on the next frame
+const GRAIN_LOAD_STEPS = 14;   // about what the grain job yields (the bar's share of it); a wrong count only moves the bar unevenly
+let _bakeProg = 0;   // the live job's progress, 0..1 (theme replay 15 %, surface 35 %, detail 50 %)
+function _loadWanted() { return LOADBAR && !(window.__bot && window.__bot.on) && !_replayStarting && driveRec.mode !== 'play'; }
+function _loadArm() {
+    Object.assign(_load, { on: true, show: !!_bakeJob, warming: true, warmN: 0, frac: 0, cover: 0, hush: true, grainN: 0, grass: true,
+        grain: roadSurfaceMesh || _bakeJob ? _grainLoadJob(GRAIN_ON || !!_bakeJob) : null });   // hush: _loadDraw quiets the race sound (the shell's side, not this one)
+}
+// One frame of loading. true = this frame belongs to the bar (the caller skips the race's frame).
+function _loadStep() {
+    const L = _load, t0 = performance.now();
+    const rush = state.countdown <= 0 || !!(window.__bot && window.__bot.on) || driveRec.mode === 'play';
+    perfNote('load');
+    while (L.warming) {
+        if (!_warmNext()) { L.warming = false; break; }
+        L.warmN++;
+        if (!rush) break;   // each warm job is one long GPU call
+    }
+    // The asphalt grain tile, then the grass tile: the first surface build made both in one frame (the grain alone is
+    // 650-730 ms on a phone). A rush drops the job: that build bakes the tile itself, as it always did.
+    if (!L.warming && rush) { L.grain = null; L.grass = false; }
+    while (!L.warming && L.grain) {
+        if (L.grain.next().done) { L.grain = null; break; }
+        L.grainN++;
+        if (performance.now() - t0 >= loadTune.sliceMs) break;
+    }
+    if (!L.warming && !L.grain && L.grass) { L.grass = false; if (GRAIN_ON && performance.now() - t0 < loadTune.sliceMs) _ensureGrassTex(); else if (GRAIN_ON) L.grass = true; }
+    const tiles = !!L.grain || L.grass;
+    if (!L.warming && !tiles && _bakeJob) { if (rush) _roadBakeDrain(); else if (performance.now() - t0 < loadTune.sliceMs) _roadBakeStep(Math.max(1, loadTune.sliceMs - (performance.now() - t0))); }
+    if (L.warming || tiles || _bakeJob) {
+        L.show = true;
+        const base = L.warmN ? 0.1 : 0, gW = L.grainN ? (_bakeJob ? 0.25 : 1) : 0;   // the grain's share of the bar after the warm jobs
+        const gP = tiles ? Math.min(0.95, L.grainN / GRAIN_LOAD_STEPS) : 1;
+        L.frac = Math.max(L.frac, L.warming ? Math.min(base, 0.03 * L.warmN) : base + (1 - base) * (gW * gP + (1 - gW) * (tiles ? 0 : _bakeProg)));
+        return true;
+    }
+    const cover = L.show && !rush;   // the plate stays for this last frame; the race draws from the next one
+    _loadEnd();
+    L.cover = cover ? 1 : 0;
+    return cover;
+}
+function _loadEnd() {
+    Object.assign(_load, { want: false, on: false, show: false, warming: false, cover: 0, hush: false, grain: null, grass: false });
+    _lawBriefKey = _lawBriefTap = false; _lawBriefPadUp = false; _primerTap = false;   // nothing pressed under the bar reaches the primer, the card or the chat
+}
+// A race left under the bar (quit to the title): the job is cancelled and what it built is freed.
+function _loadCancel() {
+    _load.pre = null;
+    if (_bakeJob) _roadBakeCancel();
+    if (_load.on || _load.want) _loadEnd();
 }
 function _roadBakeStep(ms) {
     const t0 = performance.now();
@@ -10961,7 +11950,8 @@ function* _roadBakeGen(g, plan, wy0) {
     const dl = new Container(), dStrips = new Container();
     dl.label = 'roadBakeDetail'; dStrips.label = 'roadBakeStrips';
     const R = app.renderer, rt = RenderTexture.create({ width: 1, height: 1 });
-    let done = false;
+    let done = false, glow = null;
+    _bakeProg = 0;
     try {
         // 1. THE THEME REPLAY — the live generator's own step (_raceRowStep), row by row from the race-start state, on its
         // OWN copy of the theme state: each chunk swaps it in, runs, and swaps the live state back.
@@ -10972,17 +11962,40 @@ function* _roadBakeGen(g, plan, wy0) {
             [state.themeColors, state.themeTargetIdx, state.themeHold, state._lastSnap, state._snapCounter, state.patternIdx, state.roadHwTarget, state.rowCounter] = inS;
             return out;
         };
+        // ADR 275 (?rowbake=0 off): each row's geometry in six packed arrays, and the unrounded colours beside each new snapshot.
+        const geo = ROWBAKE && newengineTune.on ? { D: newengineTune.frameD, cx: new Float64Array(lastWy + 1), hw: new Float64Array(lastWy + 1), m: new Float64Array(lastWy + 1), th: new Float64Array(lastWy + 1), sec: new Float64Array(lastWy + 1), s: new Float64Array(lastWy + 1) } : null;
+        const tcs = geo ? new Array(lastWy + 1) : null;
+        const arc0 = state.wxArc, arcDen0 = Math.max(1, Math.max(1, Math.min(state.checkpointTarget | 0 || 1, WX_MAX_CPS)) * FINISH_INTERVAL);
+        const cx = !!g._cxTab;   // ADR 274 (#281): every row's centre is asked for here, so the race reads the table and fills none of it
+        if (cx) for (let wy = -64; wy <= wy0 + 0.5; wy += 0.5) roadCenterAt(wy, g);
         for (let wy = wy0 + 1; wy <= lastWy;) {
             const live = swapTheme(rep);
             _themeReplay = true;
-            try { for (const end = Math.min(lastWy, wy + 1023); wy <= end; wy++) { state.rowCounter = wy; snap[wy] = _raceRowStep(g, wy); } }
-            finally { _themeReplay = false; rep = swapTheme(live); }
-            lap('theme'); yield; tk = now(); if (!alive()) return;
+            // 3b: the live generator makes row wy when the car is (wy - wy0) rows into the race, so the snow target of that
+            // row follows the arc's precip there (_wxRaceFrac's own fraction). The settled snow is then in the bake.
+            const arc = state.wxArc, arcDen = Math.max(1, Math.max(1, Math.min(state.checkpointTarget | 0 || 1, WX_MAX_CPS)) * FINISH_INTERVAL);
+            try { for (const end = Math.min(lastWy, wy + 1023); wy <= end; wy++) { state.rowCounter = wy; _replayPrecip = arc ? wxLevelsAt(arc, (wy - wy0) / arcDen).p : null; snap[wy] = _raceRowStep(g, wy); if (cx) { roadCenterAt(wy, g); roadCenterAt(wy + 0.5, g); } if (geo) _rowBakeKeep(geo, tcs, snap, wy, g); } }
+            finally { _themeReplay = false; _replayPrecip = null; rep = swapTheme(live); }
+            lap('theme'); _bakeProg = 0.15 * Math.min(1, (wy - wy0) / (lastWy - wy0)); yield; tk = now(); if (!alive()) return;
+        }
+        // ADR 293: the ground's table, from the replay's snapshots, before the fill: the blocks' edge columns read its tint.
+        if (GROUND_BAKE) _gTabBuild(g, plan, snap, lastWy, wy0);
+        const gTab = GROUND_BAKE && _gTabOn();
+        const rows = new Array(lastWy + 1);   // each row built once, shared by the ground's columns, the surface and the detail (wy < 0 = the prefill's row 0)
+        const rowAt = (wy) => wy <= 0 ? saveRing[wy0] : wy <= wy0 ? saveRing[wy0 - wy] : rows[wy] || (rows[wy] = _raceRowAt(wy, snap[wy], g));
+        if (GROUND_COLS && gTab && plan.places.some((p) => GROUND_STRIPS[ROAD_THEMES[p.idx].id])) for (const s = _gColBuild(_gTab, rowAt, snap, R, rt); !s.next().done;) { yield; tk = now(); if (!alive()) return; }   // ADR 297
+        if (CUT_TAB) {   // ADR 295: the race's crossings, uploaded (and their shader compiled) under the load
+            _cutTabBuild(g, plan, lastWy);
+            if (_cutTab && _cutTab.list.length) {
+                const box = new Container();   // a throwaway parent: a mesh rendered as the root would stay a render group of its own
+                for (const e of _cutTab.list) box.addChild(e.mesh);
+                R.render({ container: box, target: rt, clear: false });
+                for (const e of _cutTab.list) { e.mesh.visible = false; _demoLowInner.addChildAt(e.mesh, 0); }
+                box.destroy();
+            }
         }
         // 2. THE FILL + 3. THE UPLOAD — block by block through the borrowed ring. _buildRoadMesh reads only its SAMPLE rows
         // (every MESH_V-th and the last), so only those are built; every block's samples sit on the one global grid.
-        const rows = new Array(lastWy + 1);   // each row built once, shared by the surface and the detail (wy < 0 = the prefill's row 0)
-        const rowAt = (wy) => wy <= 0 ? saveRing[wy0] : wy <= wy0 ? saveRing[wy0 - wy] : rows[wy] || (rows[wy] = _raceRowAt(wy, snap[wy], g));
         if (!_bakeShader) {
             _bakeU = new UniformGroup({
                 uWet: { value: 0, type: 'f32' }, uSand: { value: 0, type: 'f32' }, uGround: { value: new Float32Array([1, 1, 1]), type: 'vec3<f32>' },
@@ -11021,7 +12034,7 @@ function* _roadBakeGen(g, plan, wy0) {
                 _wetAmt = sWet; _sandAmt = sSand; [_gR, _gG, _gB] = sG; GRAIN_ON = sGrain; roadSurfaceMesh.x = sX; roadSurfaceMesh.visible = sVis; ROAD_NRM = sNrm;
                 _bakeStops = null; _ogWy = NaN;   // the growth memo held a baked row
             }
-            lap('fill');
+            lap('fill'); yield; tk = now(); if (!alive()) return;   // 3e: the fill and the upload are separate steps
             const geo = new MeshGeometry({ positions: f.pos, uvs: f.uv, indices: f.idx });
             geo.addAttribute('aColor', { buffer: f.col, format: 'float32x4' });
             geo.addAttribute('aD', { buffer: f.d, format: 'float32x2' });
@@ -11041,7 +12054,7 @@ function* _roadBakeGen(g, plan, wy0) {
             verts += f.pos.length / 2;
             bytes += f.pos.byteLength + f.col.byteLength + f.uv.byteLength + f.idx.byteLength + f.d.byteLength + f.nl.byteLength + f.nr.byteLength + f.sw.byteLength;
             { const _gl = /** @type {any} */ (R).gl; if (_gl && _gl.finish) _gl.finish(); }
-            lap('up'); yield; tk = now(); if (!alive()) return;
+            lap('up'); _bakeProg = 0.15 + 0.35 * top / endWy; yield; tk = now(); if (!alive()) return;
         }
         // 4. THE DETAIL (step 2) — paint, wear, bays and the marking strips, painted by _renderDetailRange itself into blocks of
         // DBLOCK rows through the borrowed ring. The live treadmill samples rows on a 4-row grid anchored at wy0 (the head
@@ -11050,9 +12063,8 @@ function* _roadBakeGen(g, plan, wy0) {
         // box sits above every chunk.
         const DBLOCK = 1536;
         let dIns = 0, dQuads = 0;   // what the detail costs to build: Pixi instructions (tessellated at upload) vs strip quads (copied)
-        for (let top = endWy + ((((wy0 - endWy) % 4) + 4) % 4); top > 0; top -= DBLOCK) {
-            const gr = new Graphics();
-            gr.context.batchMode = 'no-batch';
+        const dTop = endWy + ((((wy0 - endWy) % 4) + 4) % 4);
+        const lend = (top, paint) => {   // the block's rows in the ring and the plan's stops in play, for one painter
             const sCP = state.checkpointTarget;
             try {
                 _bakeBorrowRing(() => {
@@ -11062,20 +12074,56 @@ function* _roadBakeGen(g, plan, wy0) {
                     for (let i = 0; i < DBLOCK + 8; i++) road[i] = (i & 1) ? null : rowAt(top - i);   // + a margin below: a row's paint reads the row under it
                     _pfWy = NaN;
                     _bakeStops = { pit: stopPlanRange(0, top - DBLOCK, top).map(w => ({ wyStart: w })), gas: stopPlanRange(1, top - DBLOCK, top).map(w => ({ wyStart: w })) };
-                    _renderDetailRange(gr, 0, DBLOCK);
+                    paint();
                 });
             } finally { _bakeStops = null; state.checkpointTarget = sCP; }
+        };
+        Object.assign(glowBakeStat, { skip: GLOW_BAKE ? _glowBakeSkip(plan) : 'off', blocks: 0, quads: 0, rects: 0, mb: 0, paintMs: 0, uploadMs: 0, frames: 0, shown: 0, dead: '' });
+        const glowOn = !glowBakeStat.skip, dShare = glowOn ? 0.35 : 0.5;   // the detail's share of the bar
+        for (let top = dTop; top > 0; top -= DBLOCK) {
+            const gr = new Graphics();
+            gr.context.batchMode = 'no-batch';
+            lend(top, () => _renderDetailRange(gr, 0, DBLOCK));
             const strip = gr._mk && gr._mk.mesh ? gr._mk.mesh : null;
             if (strip && strip.parent) strip.parent.removeChild(strip);   // out of the live strip box _mkFlush put it in
             dblocks.push({ top, len: DBLOCK, g: gr, strip });
             dIns += gr.context.instructions.length; dQuads += gr._mk ? gr._mk.n : 0;
-            lap('dPaint');
+            lap('dPaint'); yield; tk = now(); if (!alive()) return;   // 3e: the paint and the upload are separate steps
             R.render({ container: gr, target: rt, clear: false });   // tessellate + upload this block now, before GO
             if (strip) R.render({ container: strip, target: rt, clear: false });
             { const _gl = /** @type {any} */ (R).gl; if (_gl && _gl.finish) _gl.finish(); }
             dl.addChild(gr);
             if (strip) dStrips.addChild(strip);
-            lap('dUp'); yield; tk = now(); if (!alive()) return;
+            lap('dUp'); _bakeProg = 0.5 + dShare * Math.min(1, (dTop - top + DBLOCK) / dTop); yield; tk = now(); if (!alive()) return;
+        }
+        // 4b. THE NIGHT GLOW (ADR 294) — the same blocks, painted by the treadmill's own _renderReflRange, with the beam's shader on them.
+        if (glowOn) {
+            glow = { box: new Container(), blocks: [], dead: '' };
+            glow.box.label = 'roadBakeGlow'; glow.box.visible = false;
+            if (roadReflectiveLayer.isRenderGroup) glow.box.blendMode = 'add';   // ADR 231: a group root's 'add' is not inherited
+            for (let top = dTop; top > 0; top -= DBLOCK) {
+                const t0 = now(), gr = new Graphics(), b = { top, len: DBLOCK, objs: [] };
+                gr.context.customShader = _reflShader;
+                glow.blocks.push(b); b.objs.push(gr);
+                lend(top, () => _renderReflRange(gr, 0, DBLOCK));
+                const strip = _glowStripMesh(gr), rects = gr.context.instructions.length;
+                if (strip) b.objs.push(strip);
+                if (!rects) { b.objs.shift(); gr.destroy({ context: true }); }
+                glowBakeStat.rects += rects; glowBakeStat.paintMs += now() - t0;
+                yield; if (!alive()) return;
+                const t1 = now();
+                if (b.objs.length) {
+                    const up = new Container();   // a throwaway parent: rendered as the root, each would stay a render group and lose the layer's beam space
+                    up.addChild(...b.objs);
+                    R.render({ container: up, target: rt, clear: false });
+                    { const _gl = /** @type {any} */ (R).gl; if (_gl && _gl.finish) _gl.finish(); }
+                    for (const o of b.objs) { o.visible = false; o.y = -top; glow.box.addChild(o); }
+                    up.destroy();
+                }
+                glowBakeStat.blocks++; glowBakeStat.uploadMs += now() - t1;
+                _bakeProg = 0.85 + 0.15 * Math.min(1, (dTop - top + DBLOCK) / dTop); yield; if (!alive()) return;
+            }
+            roadReflectiveLayer.addChildAt(glow.box, 0);
         }
         // 5. INTO THE ROAD — everything built and uploaded; the per-frame draw picks it up from the next frame.
         let at = roadLayer.getChildIndex(roadSurfaceMesh) + 1;
@@ -11083,12 +12131,15 @@ function* _roadBakeGen(g, plan, wy0) {
         dl.addChild(dStrips);
         dl.visible = false;
         roadLayer.addChildAt(dl, roadLayer.getChildIndex(roadDetailLayer) + 1);
-        _roadBake = { genome: g, plan, endWy, snap, blocks, dl, dblocks, detailDead: '', frameOk: false, frameTop: 0, frameBot: 0 };
+        _roadBake = { genome: g, plan, endWy, snap, blocks, dl, dblocks, detailDead: '', frameOk: false, frameSoft: false, frameTop: 0, frameBot: 0,
+            wy0, lastWy, geo, tcs, arc: arc0, arcDen: arcDen0, rbAt: wy0, rbTc: wy0, rbDead: false, gTab, glow };   // ADR 275: rbAt = the last row the generator made, rbTc = the row the live colours stand at
+        roadBakeStat.rowDead = '';
         _detailBakeLive = _roadBake;
         const r1 = (v) => +v.toFixed(1);
         Object.assign(roadBakeStat, { builds: roadBakeStat.builds + 1, ms: r1(ph.theme + ph.fill + ph.up + ph.dPaint + ph.dUp), wallMs: r1(now() - T0),
             rowsMs: r1(ph.theme), fillMs: r1(ph.fill), uploadMs: r1(ph.up), blocks: blocks.length, verts, mb: r1(bytes / 1048576), hits: 0, misses: 0, why: '',
-            dBlocks: dblocks.length, dPaintMs: r1(ph.dPaint), dUploadMs: r1(ph.dUp), dIns, dQuads, dHits: 0, detailDead: '' });
+            dBlocks: dblocks.length, dPaintMs: r1(ph.dPaint), dUploadMs: r1(ph.dUp), dIns, dQuads, dHits: 0, dSoft: 0, dKept: 0, detailDead: '' });
+        _bakeProg = 1;
         done = true;
     } finally {
         rt.destroy(true);
@@ -11096,16 +12147,21 @@ function* _roadBakeGen(g, plan, wy0) {
             for (const b of blocks) { b.mesh.geometry.destroy(); b.mesh.destroy(); }
             for (const b of dblocks) { if (b.strip) { b.strip.geometry.destroy(); b.strip.destroy(); } b.g.destroy({ context: true }); }
             dl.destroy({ children: true });
+            if (glow) _glowFree(glow);
         }
     }
 }
-// Per frame, in place of the live detail treadmill: the baked blocks in view, while this frame's surface drew the bake and
-// nothing has un-baked the detail (a miss, a content invalidation, a stop outside the plan — sticky for the race, since
-// the live treadmill's return costs one full rebuild). false = run the live treadmill.
+// Per frame, in place of the live detail treadmill: the baked blocks in view, while nothing has un-baked the detail (a ring
+// or end miss, a content invalidation, a stop outside the plan — sticky for the race, since the live treadmill's return
+// costs one full rebuild). false = run the live treadmill.
+// Slice 3c (ADR 197 Amdt 2026-12-03): a THEME miss near the bake's colours is not one of those. The surface draws live for
+// that frame and the baked detail stays over it (frameSoft); when the colours come back the surface is the bake again.
+// What the detail holds of the theme is small (rumble strips, the gutter line, softened paint, salt, junction pieces), so
+// inside bakeTune's soft bounds the difference does not read. Past them the detail is dropped, as before.
 function _roadBakeDetailDraw(ox) {
     const B = _roadBake;
     if (!B || !B.dl) return false;
-    if (B.detailDead || !B.frameOk) {
+    if (B.detailDead || !(B.frameOk || B.frameSoft)) {
         if (B.dl.visible) { B.dl.visible = false; roadDetailLayer.visible = true; }
         roadBakeStat.detailDead = B.detailDead;
         return false;
@@ -11113,7 +12169,7 @@ function _roadBakeDetailDraw(ox) {
     roadDetailLayer.visible = false;
     B.dl.visible = true;
     B.dl.x = ox;
-    roadBakeStat.dHits++;
+    roadBakeStat.dHits++; if (!B.frameOk) roadBakeStat.dSoft++;
     const head = roadAt(0).wy, top = B.frameTop, bot = B.frameBot;
     for (const b of B.dblocks) {
         const on = b.top >= bot && b.top - b.len < top;
@@ -11125,11 +12181,46 @@ function _roadBakeDetailDraw(ox) {
 }
 // The live row's snapshot against the baked one: equal after an exact replay, a channel or two off after a reverse
 // (accepted — the drift is far slower than that), well off once settled snow has moved with the weather (live).
-function _bakeSameT(a, b) {
+const _BAKE_T_KEYS = ['r', 's', 'g'];
+function _bakeSameT(a, b, tolC = 2, tolS = 0.02) {
     if (!b) return false;
-    for (const k of ['r', 's', 'g']) { const x = a[k], y = b[k]; if (Math.abs(x[0] - y[0]) > 2 || Math.abs(x[1] - y[1]) > 2 || Math.abs(x[2] - y[2]) > 2) return false; }
-    return Math.abs((a.snow || 0) - (b.snow || 0)) <= 0.02 && Math.abs((a.w0 ?? 1) - (b.w0 ?? 1)) <= 0.02
+    for (const k of _BAKE_T_KEYS) { const x = a[k], y = b[k]; if (Math.abs(x[0] - y[0]) > tolC || Math.abs(x[1] - y[1]) > tolC || Math.abs(x[2] - y[2]) > tolC) return false; }
+    return Math.abs((a.snow || 0) - (b.snow || 0)) <= tolS && Math.abs((a.w0 ?? 1) - (b.w0 ?? 1)) <= 0.02
         && Math.abs((a.w1 ?? 0) - (b.w1 ?? 0)) <= 0.02 && Math.abs((a.w2 ?? 0) - (b.w2 ?? 0)) <= 0.02;
+}
+// ADR 197 Amendment (2026-12-04, default on, `?bakescan=0` = old): EACH ROW IS CHECKED AGAINST THE BAKE ONCE. The check
+// below walked every row in view every frame, though a row and its snapshot never change once the row is made (themeSnap
+// makes a new object, mkRoadRow a new row). B keeps the span of world rows already found equal (vBot..vTop) and the row
+// object at its top; while that object is still where the ring says that row is, the span is intact (the ring only gains
+// and loses rows at its two ends, a whole-ring swap puts the same objects back, a reset makes new ones), and only the
+// rows in view outside the span are read. True = all equal. False = something differs, or the span is gone: the full
+// walk below runs and decides, exactly as before; the span starts again on the next clean frame.
+const BAKE_SCAN = _qsp.get('bakescan') !== '0';
+function _bakeScanNew(B, wTop, wEnd, top, bot) {
+    const head = roadAt(0).wy;
+    let lo = wEnd, hi = wTop;   // the ring indices already covered: [lo, hi)
+    if (B.vOk) {
+        const i = head - B.vTop;
+        if (i >= 0 && i < MAX_GAME_ROWS && roadAt(i) === B.vTopRow && B.vTop >= bot && B.vBot <= top) { lo = Math.max(wTop, i); hi = Math.min(wEnd, head - B.vBot + 1); }
+        else B.vOk = false;
+    }
+    let lastT = null, n = 0;
+    for (let y = wTop; y < wEnd; y++) {
+        if (y === lo && hi > lo) { y = hi - 1; lastT = null; continue; }
+        const seg = roadAt(y), t = seg.t;
+        n++;
+        if (t === lastT) continue;
+        lastT = t;
+        const b = B.snap[seg.wy];
+        if (!(b === t || _bakeSameT(t, b))) { roadBakeStat.scanRows += n; return false; }
+    }
+    roadBakeStat.scanRows += n;
+    // the span now holds the view too; its foot never reaches below the ring's last row, so a row the ring takes back at that end is read
+    const tail = head - (MAX_GAME_ROWS - 1);
+    if (B.vOk) { B.vTop = Math.max(B.vTop, top); B.vBot = Math.max(tail, Math.min(B.vBot, bot)); }
+    else { B.vOk = true; B.vTop = top; B.vBot = bot; }
+    B.vTopRow = roadAt(head - B.vTop);
+    return true;
 }
 // Per frame, in place of _buildRoadMesh: false = draw the live mesh this frame (and why, in roadBakeStat.why).
 // #255 slice 1 (ADR 197 Step 3): the colour the live build gives the surface at the window's far sample (ADR 237 Amendment
@@ -11148,27 +12239,32 @@ function _roadBakeDraw(ox, wTop, wEnd) {
     if (B.genome !== _raceGenome || B.plan !== _roadPlan) { _roadBakeFree(); return false; }
     const live = _roadBakeLiveWhy(true);
     if (live) { roadBakeStat.skip = live; _roadBakeFree(); return false; }   // slice 5: the rule, not an accident, keeps these live
-    let why = '';
+    let why = '', far = false;
     const top = roadAt(wTop).wy, bot = roadAt(wEnd - 1).wy;
     if (roadBakeStat.forceLive) why = 'forced';   // debug: __pixi.roadBake({ live: true }) — the A/B against the live mesh on one frame
     else if (wEnd - wTop < 2 || top - bot !== wEnd - 1 - wTop) why = 'ring';
     else if (top > B.endWy) why = 'end';
+    else if (BAKE_SCAN && _bakeScanNew(B, wTop, wEnd, top, bot)) { /* every row in view already matched the bake */ }
     else {
+        B.vOk = false;
         let lastT = null;
         for (let y = wTop; y < wEnd; y++) {
             const seg = roadAt(y), t = seg.t;
             if (t === lastT) continue;
             lastT = t;
             const b = B.snap[seg.wy];
-            if (b !== t && !_bakeSameT(t, b)) { why = 'theme'; break; }
+            if (b === t || _bakeSameT(t, b)) continue;
+            why = 'theme';
+            if (!_bakeSameT(t, b, bakeTune.softRGB, bakeTune.softSnow)) { far = true; break; }   // 3c: the scan goes on past a near miss, to know that no row is far
         }
     }
-    B.frameOk = !why; B.frameTop = top; B.frameBot = bot;
+    const soft = why === 'theme' && !far;
     if (why) {
         roadBakeStat.misses++; roadBakeStat.why = why; _roadBakeHide();
-        if (why !== 'forced' && !B.detailDead) B.detailDead = why;   // the debug A/B is the one non-sticky miss
-        return false;
+        if (why !== 'forced' && !soft && !B.detailDead) B.detailDead = why;   // the debug A/B and a near theme miss (3c) are the non-sticky ones
     }
+    B.frameOk = !why; B.frameSoft = soft; B.frameTop = top; B.frameBot = bot;
+    if (why) return false;
     roadBakeStat.hits++;
     _stepSurfaceWeather();   // _buildRoadMesh's once-a-frame ease, which this frame skips
     // #255 slice 3: and its other per-frame steps — ROAD LIGHTING's light, the mud, the carry — in its order (after the weather)
@@ -11179,7 +12275,9 @@ function _roadBakeDraw(ox, wTop, wEnd) {
     const sh = rl ? _bakeShaderRl : _bakeShader;
     const u = _bakeU.uniforms;
     u.uCrown = ROAD_NRM ? 0 : 1;
-    u.uWet = _wetAmt; u.uSand = _sandAmt; u.uGround[0] = _gR; u.uGround[1] = _gG; u.uGround[2] = _gB;
+    u.uWet = _wetAmt; u.uSand = _sandAmt;
+    if (GROUND_BAKE && B.gTab) u.uGround[0] = u.uGround[1] = u.uGround[2] = 1;   // ADR 293: the blocks carry each row's tint
+    else { u.uGround[0] = _gR; u.uGround[1] = _gG; u.uGround[2] = _gB; }
     u.uGrain = GRAIN_ON ? 1 : 0; u.uDarken = wetTune.darken; u.uSheen = wetTune.sheen; u.uSandWarm = wetTune.sandWarm;
     _bakeU.update();
     _bakeFarRGB(roadAt(wTop));   // #255 slice 1: the 3D far road's colour, which only _buildRoadMesh wrote
@@ -11193,6 +12291,42 @@ function _roadBakeDraw(ox, wTop, wEnd) {
     return true;
 }
 
+// ADR 263 slice 2: the race's call. A frame that keeps the last world buffer does not draw the road either; the next one
+// draws it with both frames' time, so the eases inside keep their pace. `late` = a held road drawn after all (a scene
+// change forced the buffer): the time owed already holds this frame's.
+function _renderRoadPaced(late) {
+    if (!W30_ROAD) { renderRoad(); return; }
+    const top = roadAt(0).wy;
+    if (_w30.skip && !late) {
+        // the rows made since the last draw, plus one more frame at this speed, must fit one detail chunk (past it _detailStep rebuilds in full)
+        const v = Math.max(Math.abs(state.speed || 0), Math.abs(state.fwdSpeed || 0), Math.abs(state.camVel || 0));
+        if (Math.abs(top - _w30.wy) + v * MAX_SIM_DT * SCROLL_MULTIPLIER <= DETAIL_CHUNK_ROWS) {
+            _w30.dt += _lastDt; _w30.held = true; _w30.roadHeld++;
+            roadLayer.y = subRowY();   // the one transform anything outside the road could read
+            return;
+        }
+        _w30.skip = false;   // too far to hold: this frame draws
+    }
+    const d = _lastDt;
+    _lastDt = late ? _w30.dt : d + _w30.dt;
+    _w30.dt = 0; _w30.held = false; _w30.wy = top;
+    renderRoad();
+    _lastDt = d;
+}
+const GROUND_KEEP = _qsp.get('groundkeep') !== '0';
+/** @type {number[]} */
+const _gBandNow = [];
+/** @type {number[]} */
+const _gBandWas = [];
+let _gBandN = -1, _gBandW = 0;
+const _gBandStat = { frames: 0, draws: 0 };
+// #298 (ADR 197 Amendment 2026-12-09, default on, `?bandspr=0` = the Graphics): THE BANDS ARE SPRITES. A band's colour
+// carries the whole-ground tint, which eases, so the kept Graphics was still cleared and filled again in about 3 frames
+// of 10; each refill's shapes outlive the nursery and die in the old space (the phone's long collector pauses). A band
+// is now a white sprite under the shore strip: its row, height and tint are written when they change, nothing is built.
+const BAND_SPR = _qsp.get('bandspr') !== '0';
+/** @type {any[]} */
+const _gBandSpr = [];
 function renderRoad() {
     const _tpG = _tpT();   // ?trafprobe=1: xGround = everything before the surface (grass, verge, canopy shadow, cover)
     const ox = _oxDraw();
@@ -11230,7 +12364,17 @@ function renderRoad() {
     // gameplayLayer local space: the camera transform does ALL the zoom work, nothing about
     // the geometry depends on z, so nothing can slide. Off-screen overdraw at narrower zooms
     // is scissored by the render target — free.
-    roadGrassLayer.clear();
+    // ADR 197 Amendment (2026-12-04, default on, `?groundkeep=0` = old): THE BANDS ARE REDRAWN ONLY WHEN ONE CHANGES. They
+    // were cleared and filled again every frame, which rebuilt the Graphics and its draw list each time. Now the frame's
+    // bands (row, height, colour) are listed first and compared with the ones drawn: equal → nothing is touched. So that
+    // the camera's pan is not a change, the fills start at x 0 and the layer itself sits at bgL (its one child, the
+    // shore strip, is moved back by the same). Only with the shore strip (SHORE_AA): the old polygon sea is drawn into
+    // this Graphics every frame, so that path keeps the old way.
+    const gKeep = GROUND_KEEP && SHORE_AA, gX = gKeep ? 0 : bgL;
+    if (roadGrassLayer.x !== (gKeep ? bgL : 0)) roadGrassLayer.x = gKeep ? bgL : 0;
+    { const sm = /** @type {any} */ (roadGrassLayer)._sm; if (sm && sm.x !== (gKeep ? -bgL : 0)) sm.x = gKeep ? -bgL : 0; }
+    let gN = 0;
+    if (!gKeep) roadGrassLayer.clear();
     const gTex = GRAIN_ON ? _ensureGrassTex() : null;
     // ADR 081: a pre-rendered look replaces the mottle. It modulates around the band's own colour, so the bands
     // stop pre-brightening under it. Always false below Road detail HIGH and under `?verge=0`.
@@ -11244,7 +12388,8 @@ function renderRoad() {
         // The one-sided Math.min that used to be here is gone: rgbHex clamps both ends now, and a
         // strong ground tint on a below-1 crop tint takes a channel NEGATIVE, which Pixi rejects
         // outright ("Unable to convert color -1") and the whole road stops drawing.
-        roadGrassLayer.rect(x, y, w, h).fill({ color: rgbHex(r, gg, b) });
+        if (gKeep) { _gBandNow[gN++] = y; _gBandNow[gN++] = h; _gBandNow[gN++] = rgbHex(r, gg, b); }
+        else roadGrassLayer.rect(x, y, w, h).fill({ color: rgbHex(r, gg, b) });
     };
     // Grass bands are large and change slowly (theme transitions take ~30-70s), so scan for
     // band edges every GBAND rows instead of every row — invisible, but ~4× fewer iterations.
@@ -11265,14 +12410,44 @@ function renderRoad() {
     let bandG = _segTop.t.g;
     // ADR 253 Amendment 1: the ground's colour as drawn at the window's far end (band × gain × ground tint), for the 3D far ground to carry on in
     _grassFarRGB[0] = Math.max(0, Math.min(255, bandG[0] * gGain * _gR)) / 255; _grassFarRGB[1] = Math.max(0, Math.min(255, bandG[1] * gGain * _gG)) / 255; _grassFarRGB[2] = Math.max(0, Math.min(255, bandG[2] * gGain * _gB)) / 255; _grassFarRGB[3] = 1;
-    for (let y = wTop + GBAND; y < wEnd; y += GBAND) {
-        const g = roadAt(y).t.g;
-        if (g[0] !== bandG[0] || g[1] !== bandG[1] || g[2] !== bandG[2]) {
-            grassFill(bgL, bandY, bgW, y - bandY, bandG);
-            bandY = y; bandG = g;
+    // ADR 293 (?groundbake=0 = off): the race's table draws the ground; the band scan below is the fallback (no table, or past it).
+    const gTabDrawn = GROUND_BAKE && gKeep && BAND_SPR && _gTabOn() && _gTabDraw(wTop, wEnd, bgW, gGain, ox - bgL);
+    if (gTabDrawn) { for (const sp of _gBandSpr) if (sp.visible) sp.visible = false; }
+    else {
+        if (GROUND_BAKE) _gTabHide();
+        for (let y = wTop + GBAND; y < wEnd; y += GBAND) {
+            const g = roadAt(y).t.g;
+            if (g[0] !== bandG[0] || g[1] !== bandG[1] || g[2] !== bandG[2]) {
+                grassFill(bgL, bandY, bgW, y - bandY, bandG);
+                bandY = y; bandG = g;
+            }
         }
+        grassFill(bgL, bandY, bgW, MAX_GAME_ROWS - bandY, bandG); // final band runs to the ring's end — constant extent, any zoom's bottom edge is covered
+        if (gKeep && BAND_SPR) {
+            const nb = gN / 3;
+            for (let i = 0; i < nb; i++) {
+                let sp = _gBandSpr[i];
+                if (!sp) { sp = _gBandSpr[i] = new Sprite(Texture.WHITE); sp._by = 0; sp._bh = 1; sp._bw = 1; sp._bc = 0xFFFFFF; roadGrassLayer.addChildAt(sp, i); }
+                const y = _gBandNow[i * 3], h = _gBandNow[i * 3 + 1], c = _gBandNow[i * 3 + 2];
+                if (sp._by !== y) { sp.y = y; sp._by = y; }
+                if (sp._bh !== h) { sp.height = h; sp._bh = h; }
+                if (sp._bw !== bgW) { sp.width = bgW; sp._bw = bgW; }
+                if (sp._bc !== c) { sp.tint = c; sp._bc = c; _gBandStat.draws++; }
+                if (!sp.visible) sp.visible = true;
+            }
+            for (let i = nb; i < _gBandSpr.length; i++) if (_gBandSpr[i].visible) _gBandSpr[i].visible = false;
+            _gBandStat.frames++;
+        } else if (gKeep) {
+            let same = gN === _gBandN && bgW === _gBandW;
+            for (let i = 0; same && i < gN; i++) same = _gBandNow[i] === _gBandWas[i];
+            if (!same) {
+                roadGrassLayer.clear();
+                for (let i = 0; i < gN; i += 3) { roadGrassLayer.rect(gX, _gBandNow[i], bgW, _gBandNow[i + 1]).fill({ color: _gBandNow[i + 2] }); _gBandWas[i] = _gBandNow[i]; _gBandWas[i + 1] = _gBandNow[i + 1]; _gBandWas[i + 2] = _gBandNow[i + 2]; }
+                _gBandN = gN; _gBandW = bgW; _gBandStat.draws++;
+            }
+            _gBandStat.frames++;
+        } else _gBandN = -1;   // the old path owns the Graphics: the next kept frame draws
     }
-    grassFill(bgL, bandY, bgW, MAX_GAME_ROWS - bandY, bandG); // final band runs to the ring's end — constant extent, any zoom's bottom edge is covered
 
     // ---- COASTAL: the two sides of the road are not the same place -------------------
     // Every other biome paints one verge colour edge to edge. A shore road has BEACH on one side
@@ -11393,7 +12568,7 @@ function renderRoad() {
         roadRibbonLayer.visible = false;
         if (!(ROADBAKE && _roadBakeDraw(ox, wTop, wEnd))) { if (ROADBAKE) _roadBakeHide(); _buildRoadMesh(ox, wTop, wEnd); }   // ADR 197: the baked surface when it holds
     } else {
-        if (ROADBAKE) _roadBakeHide();
+        if (ROADBAKE) { _roadBakeHide(); if (_roadBake) _roadBake.frameSoft = false; }
         if (roadSurfaceMesh) roadSurfaceMesh.visible = false;
         roadRibbonLayer.visible = true;
         _drawRibbon(ox, wTop, wEnd);
@@ -11951,6 +13126,7 @@ function renderRoadReflective() {
     roadReflectiveLayer.visible = true;
     roadReflectiveLayer.alpha = Math.min(1, _roadLightsOn * 2.2) * reflectTune.gain * (_reflShadeOn ? reflectTune.shadeGain : 1);
     if (_reflMaskCone) _trackBeamCone(_reflMaskCone, 1.9, 2.8);
+    if (GLOW_BAKE && _roadBakeGlowDraw()) return;   // ADR 294: the race's baked glow when it holds
     _reflStep(_oxDraw(), detailRowCount(visibleRowWindow().end, 1)); // ring-anchored treadmill — walk END only, like _detailStep (slot 1: its own hysteresis latch)
     _reflCullChunks();  // AFTER the step: it may have rebuilt or re-homed every chunk this frame
     if (MK_ON) _mkSync(roadReflectiveLayer, _mkReflBox, null);   // after the cull: a strip shows exactly when its chunk does
@@ -11998,6 +13174,7 @@ function _stepCamFrame(dt) {
     else _camT += (t - _camT) * frLerp(CAM_EASE, dt);
 }
 function camScreenY(raw = false) {
+    if (_titleCarRow > 0 && state.gameState === 'title') return Math.max(CAR_Y_SLOW, _titleCarRow);   // ADR 273 Amendment 3: the title's car, under the menu
     const t = raw || !CAM_EASE || _camT < 0 ? _camSpeedT() : _camT;
     // ADR 246 Amendment 6: sideways in 2D the car is pinned at the screen's bottom (no speed slide — the slide up the screen
     // only ever cost road ahead), never above the upright framing's rest row.
@@ -12023,6 +13200,7 @@ function carY() {
 // Render-side (the main tick, beside updateAudio), and only while the voice that reads them is on.
 function feedAudioIn() {
     if (rainVoiceTune.on) audioIn.rain = isSnowy() ? 0 : (state.precipLevel | 0);   // ADR 182: the rain bed (snow falls silent)
+    if (tireVoiceTune.on) audioIn.loose = Math.max(roadAt(Math.round(carY())).t.dirt || 0, (state.slick || 0) * 1.6);   // ADR 299: light rain is two thirds of the way to a road rubber can't squeal on
     if (engineVoiceTune.on) { audioIn.tier = playerEngineTier(); audioIn.top = playerTopSpeed(); }
     if (groundVoiceTune.on) {
         audioIn.edge = (!state.onPitStop && !state.onGasStop) ? grassOverlap(carY()) : 0;   // the same test stepCar prices the grass by
@@ -12294,7 +13472,7 @@ window.__grass = grassTune; // also pokeable from the console
 // The ACCELERATOR side lives with each engine (see grassEngineCap / grassTraction): "hard" from the previous
 // frame caps what the engine may ADD to max(speed, topMph) and scales its force by the pull-away bite — it
 // never subtracts, exactly as stepCar's _accelCap/tractionMul do for the player.
-function offRoadPenalty(off, speed, speedTX, dt, dragMul, tires, floor, armorMul) {
+function offRoadPenalty(off, speed, speedTX, dt, dragMul, tires, floor, armorMul, out) {   // out (#287): the record to write, or none for a fresh one
     const on = off > 0;
     const effOff = Math.max(0, off - grassTune.edgeFree);
     const hard = effOff > 0;
@@ -12317,8 +13495,10 @@ function offRoadPenalty(off, speed, speedTX, dt, dragMul, tires, floor, armorMul
         const decelT = Math.min(1, Math.max(0, (effOff - softDepth) / Math.max(1, grassTune.clamp - softDepth)));
         if (decelT > 0) speed = Math.max(floor, speed - GRASS_DECEL * decelT * decelT * speedTX * speedTX * dt);
     }
+    if (out) { out.on = on; out.hard = hard; out.speed = speed; out.wear = wear; return out; }
     return { on, hard, speed, wear };
 }
+const _grassPlayer = { on: false, hard: false, speed: 0.5, wear: 0.5 }, _grassOpts = { off: 0.5, speedTX: 0.5, tires: 0 };   // the player's record, and its stepOffRoad options
 const _GRASS_NONE = Object.freeze({ on: false, hard: false, speed: 0, wear: 0 });   // "last frame: on the asphalt" for an AI car that has none yet
 // VERGE TRACTION — how much of the engine's torque the tires can put into grass. RAMPS with speed: full
 // `pullAway` bite at rest, sliding to `crawl` by `pullAwayMph`, `crawl` above (see the grassTune note). Never
@@ -12371,7 +13551,10 @@ function stepOffRoad(o, seg, dt, opts) {
                    : (isRival && (rivalDmg.on || rivalPitTune.on) && !o.dnf) ? _rivalDmgMul(o) * spillTune.wearMul
                    : (o.isCop && copDmgTune.on) ? copDmgTune.armor * spillTune.wearMul // a cruiser wears on the verge now too (copDmgTune — every non-civilian car slows and wrecks); hardened chassis, same channel scaling as a rival's
                    : 0;
-    const g = offRoadPenalty(off, o.speed, speedTX, dt, isRival ? spillTune.dragMul : 1, tires, 0, armorMul);
+    // #287: each car keeps the one record it was first given and it is rewritten here (the player has its own). Nothing
+    // holds a car's record across this call, and the shared _GRASS_NONE is frozen and never written.
+    const own = !GCREUSE ? undefined : isPlayer ? _grassPlayer : (o._grass && o._grass !== _GRASS_NONE) ? o._grass : undefined;
+    const g = offRoadPenalty(off, o.speed, speedTX, dt, isRival ? spillTune.dragMul : 1, tires, 0, armorMul, own);
     o.speed = g.speed;
     if (g.wear > 0) {
         if (isPlayer) { state.damage = Math.min(1, state.damage + g.wear); if (state.damage >= 1) wreckPlayer(); }
@@ -12435,7 +13618,7 @@ function _gripTabNow() {
 // ?newroads=0): the row's own theme snapshot, its `dirt` channel read as packed dirt.
 function _tractionRow(seg) {
     if (!newgripTune.on) return traction(seg.t.grip, state.slick || 0);
-    const T = _gripTabNow(), sl = _slickAt(seg);
+    const T = _gripTabNow(), sl = TABCHK ? _slickOn(seg, T) : _slickAt(seg);   // #286: one grip read checks the table once
     if (T) { const i = _gtIdx(T, seg.wy); return tractionSurf(T.dry[i], 1, T.wet[i], sl); }
     const t = seg.t, d = t.dirt || 0;
     return tractionSurf(t.grip, 1 + (_NG_DIRT.grip - 1) * d, 1 + (_NG_DIRT.wet - 1) * d, sl);
@@ -12502,7 +13685,10 @@ function _carryTabNow() {
 // or between, across a place change. Without a plan: the row's own place, rain or snow outright. Flag off: state.slick.
 function _slickAt(seg) {
     if (!newgripTune.on) return state.slick || 0;
-    const T = _gripTabNow(), warm = state.slickWarm || 0;
+    return _slickOn(seg, _gripTabNow());
+}
+function _slickOn(seg, T) {
+    const warm = state.slickWarm || 0;
     const c = T ? T.cold[_gtIdx(T, seg.wy)] : (coldAt(ROAD_THEMES[seg.t.themeIdx | 0] || ROAD_THEMES[0], _winterNow()) ? 1 : 0);
     return warm + ((state.slickCold || 0) - warm) * c;
 }
@@ -13777,7 +14963,9 @@ function stepCar(dt, input) {
     // written in there; the player passes its own geometry and its pre-brake speedTX sample so this stays
     // bit-identical to the block that used to live here.
     const _spdBefore = state.speed;
-    const _g = stepOffRoad(state, null, dt, { off, speedTX, tires: playerTireLevel() });   // same tires off the asphalt as on it
+    let _go;   // #287: the options are one reused record (stepOffRoad keeps none of it)
+    if (GCREUSE) { _go = _grassOpts; _go.off = off; _go.speedTX = speedTX; _go.tires = playerTireLevel(); } else _go = { off, speedTX, tires: playerTireLevel() };
+    const _g = stepOffRoad(state, null, dt, _go);   // same tires off the asphalt as on it
     state.onGrass = _g.on;         // ANY edge contact → rumble (early audio warning); the SPEED penalty waits for the free band. See updateAudio()
     state.onGrassHard = _g.hard;   // past the free edge → traction loss + the accelerator cap engage NEXT frame (see tractionMul / _accelCap above)
     // Pad buzz on the SAME trigger as the grass audio bed (any edge contact), so the controller and
@@ -13812,6 +15000,16 @@ function stepCar(dt, input) {
 // Phase 3 — CarSprite (retained-mode Container)
 // ============================================================================
 
+// ADR 282 Amendment 1 (#287): A CAR'S SPRITE HAS ITS SHAPE WHEN IT IS MADE. The 3D models' lamps, hazards and near-miss
+// flash keep their per-frame values on the car's sprite, and each was added the first time that car needed it, in whatever
+// order that happened. A sprite's layout is one Pixi's own drawing code relies on, so each first add threw that code out
+// too. Every car sprite gets all of them here, in one order (undefined reads as missing, as before). ?shapewarm=0 = as before.
+const SPRSHAPE = _qsp.get('shapewarm') !== '0';
+const _SPR_LATE = ['_nmA', '_nmC', '_nmF', '_hzZ', '_hzF', '_lmH', '_lmT', '_lmB', '_lmZ', '_lmS', '_lmF'];
+function _carSprShape(spr) {
+    if (SPRSHAPE) for (let i = 0; i < _SPR_LATE.length; i++) { spr[_SPR_LATE[i]] = 1.5; spr[_SPR_LATE[i]] = undefined; }   // a number first, so a number later changes no storage
+    return spr;
+}
 const carSprite = new Container();
 // The player renders as a bitmap sprite (cars.png) once the atlas loads. Until then —
 // or if the atlas is missing — the vector car under `vectorCar` is the live fallback
@@ -13821,7 +15019,7 @@ const carSprite = new Container();
 const vectorCar = new Container();
 carSprite.addChild(vectorCar);
 const carParts = {}; // named refs for tint updates + brake-light toggling (on the vector fallback)
-const playerSprite = new Sprite(); // bitmap player — textured + shown when loadCarBitmaps() bakes cars.png
+const playerSprite = _carSprShape(new Sprite()); // bitmap player — textured + shown when loadCarBitmaps() bakes cars.png
 playerSprite.anchor.set(0.5);
 playerSprite.visible = false;
 carSprite.addChild(playerSprite);
@@ -13956,9 +15154,10 @@ function updateCarVisuals(dt = 0) {
     // THE LAW always tags you: a cruiser is one car among traffic from the first second, and the shift
     // opens with no rivals at all, so the "only worth showing when rivals are racing" rule left you
     // untagged until a perp happened to spawn.
-    playerTag.visible = (state.law || !!(state.rivals && state.rivals.length)) && !state.raceWatching; // drops when the finish watch takes over (the car drives off; a frozen tag would float)
+    playerTag.visible = (state.law || !!(state.rivals && state.rivals.length)) && !state.raceWatching && !(_mslNow() === 'over' && _mslA > 0.01); // ADR 290 Amendment 2: a message in its spot takes it. Drops when the finish watch takes over (the car drives off; a frozen tag would float)
     if (playerTag.visible) {
         syncTagSize(playerTag);
+        if (TEXT_KEEP) _tagKeep(playerTag);   // #298
         const tp = tiltProject(carSprite.x, carSprite.y - BASE_CAR.h / 2, tiltTune.carH, _tpA);   // ADR 237: over the roof under the camera; projectWorldX/Y otherwise
         playerTag.x = tp.x;
         playerTag.y = tp.y - 6; // −6 = fixed screen gap above the scaled body
@@ -14083,6 +15282,29 @@ const CAR_ARTS = {
     classic: { file: 'cars-classic.png', red: { dx: -5.5, dy: 4.5 }, blue: { dx: 3.8, dy: 4.8 } },
 };
 const CAR_ART_IDS = ['sport', 'classic'];
+// ADR 292 (#304; the default since 2026-12-16, `?purple=0` = the atlas as drawn): in the 2D car atlas the purple civilian's
+// cell is the made-in-code van of the 3D view, drawn from straight above (cars-van.png, written by tools/models/sprite.mjs)
+// and lit by its own normals (cars-van-normal.png, by scripts/bake-car-normals.py). Either CAR ART look.
+const PURPLE_VAN = _qsp.get('purple') !== '0';
+// The van's own lamp pairs: [head ahead, head out, tail behind, tail out], logical px from the sprite's centre — printed by
+// the tool from the model's lamp tags (re-run it to reprint). Every other cell keeps lampTune's shared numbers.
+const VAN_LAMPS = [25, 6.9, 25, 7];
+const _texLamps = new Map();   // car texture → its own lamp pairs (only the van has them); read by _nlLampPair
+// Starts loading the van's cell now, so it arrives with the atlas. The answer lays it over an atlas's purple civilian cell:
+// done(a canvas of both, true), or done(the atlas as drawn, false) when the van is off or its file is not there.
+function _vanOver(file) {
+    if (!PURPLE_VAN) return (img, done) => done(img, false);
+    const got = new Promise((res) => { const v = new Image(); v.onload = () => res(v); v.onerror = () => res(null); v.src = file; });
+    return (img, done) => got.then((v) => {
+        if (!v) { done(img, false); return; }
+        const cv = document.createElement('canvas'); cv.width = img.width; cv.height = img.height;
+        const ctx = cv.getContext('2d'), x = 5 * CARS_CELL_W, y = CARS_CELL_H;
+        ctx.drawImage(img, 0, 0);
+        ctx.clearRect(x, y, CARS_CELL_W, CARS_CELL_H);
+        ctx.drawImage(v, x, y);
+        done(cv, true);
+    });
+}
 let carArt = CAR_ARTS[_qsp.get('carart')] ? _qsp.get('carart')
            : CAR_ARTS[lsGet('pavement_pursuit_carart')] ? lsGet('pavement_pursuit_carart') : 'sport';
 // Shared by the atlas bake (loadCarBitmaps) and the night glow (updateNightLighting) so they can't drift. Mutated
@@ -14179,10 +15401,44 @@ function bakeCopTextures() {
     cont.destroy({ children: true });
 }
 
+// ADR 265 — THE SCHOOL BUS, from above: drawn in code and baked once on first sight (two textures: plain, and with the
+// brake lamps lit). Nose up, as every car; its tyres show as a sliver at each axle (busTune.axleF / axleR, dual at the rear).
+let _busTexA = null, _busTexB = null;
+function _busTex(brake) { if (!_busTexA) _bakeBus(); return brake ? _busTexB : _busTexA; }
+function _bakeBus() {
+    perfNote('bakeBus');
+    const T = busTune, pad = 4, w = T.w + pad * 2, h = T.h + pad * 2, hw = T.w / 2, hl = T.h / 2;
+    const YEL = rgbHex(T.paint[0], T.paint[1], T.paint[2]), YEL_D = 0xD99A00, YEL_L = 0xFFC93A, EDGE = 0x6E4A00, BLK = 0x111214, GLASS = 0x1B2330;
+    const cont = new Container(), g = new Graphics(), lamps = new Graphics();
+    const fa = -hl + T.axleF, ra = -hl + T.axleR, tr = T.tireR;
+    for (const sx of [-1, 1]) {
+        g.rect(sx > 0 ? hw - 2 : -hw - 1.5, fa - tr, 3.5, tr * 2).fill(BLK);         // front tyre
+        g.rect(sx > 0 ? hw - 2.5 : -hw - 1.5, ra - tr, 4, tr * 2).fill(BLK);         // rear pair
+    }
+    g.roundRect(-hw + 1.5, -hl, T.w - 3, 26, 6).fill(YEL_D).stroke({ width: 1, color: EDGE });      // the hood
+    g.roundRect(-hw, -hl + 22, T.w, T.h - 22, 5).fill(YEL).stroke({ width: 1, color: EDGE });       // the body
+    g.rect(-hw + 2, -hl - 1, T.w - 4, 3).fill(BLK);                                  // front bumper
+    g.rect(-hw + 1, hl - 2, T.w - 2, 3).fill(BLK);                                   // rear bumper
+    g.roundRect(-hw + 4, -hl + 23, T.w - 8, 9, 2).fill(GLASS);                       // windscreen
+    g.roundRect(-hw + 3.5, -hl + 35, T.w - 7, T.h - 44, 4).fill(YEL_L);              // the roof
+    g.rect(-hw, -hl + 34, 2, T.h - 42).fill(BLK); g.rect(hw - 2, -hl + 34, 2, T.h - 42).fill(BLK);   // rub rails
+    g.roundRect(-7, -hl + 52, 14, 10, 2).fill(YEL_D).stroke({ width: 1, color: EDGE });              // roof hatches
+    g.roundRect(-7, -hl + 92, 14, 10, 2).fill(YEL_D).stroke({ width: 1, color: EDGE });
+    g.rect(-hw + 6, hl - 7, T.w - 12, 3.5).fill(GLASS);                              // rear glass
+    g.circle(-hw + 7, -hl + 3, 2.6).fill(0xFFF6D0); g.circle(hw - 7, -hl + 3, 2.6).fill(0xFFF6D0);   // head lamps
+    g.rect(-hw - 3, -hl + 21, 4, 3).fill(BLK); g.rect(hw - 1, -hl + 21, 4, 3).fill(BLK);             // mirrors
+    g.circle(-hw - 1, -hl + 40, 3.2).fill(0xC81E1E).stroke({ width: 0.8, color: 0xFFFFFF });         // the stop arm, folded
+    lamps.rect(-hw + 2, hl - 3, 7, 3).fill(0xFFFFFF); lamps.rect(hw - 9, hl - 3, 7, 3).fill(0xFFFFFF);   // tail lamps (tinted below)
+    cont.addChild(g, lamps);
+    cont.position.set(w / 2, h / 2);
+    lamps.tint = 0x9A1414; _busTexA = _bakeRT(cont, w, h);
+    lamps.tint = 0xFF3A22; _busTexB = _bakeRT(cont, w, h);
+    cont.destroy({ children: true });
+}
 function acquireTrafficSprite() {
     let spr = _trafficPool.pop();
     if (!spr) {
-        spr = new Sprite(_trafTex[1]);
+        spr = _carSprShape(new Sprite(_trafTex[1]));
         spr.anchor.set(0.5);
         trafficLayer.addChild(spr);
     }
@@ -14200,11 +15456,19 @@ function releaseTrafficSprite(spr) {
 // one for every traffic car in it. Cull by `renderable` once the camera is final, so `visible` still means "this car is
 // there" to the lights, shadows and signals.
 const carCullTune = { on: _qsp.get('carcull') !== '0' };
+// #243 (default on, `?cullonce=0` = old): IN 3D A MODELLED CAR'S SPRITE IS LEFT HIDDEN. The cull showed every in-view
+// sprite and _tiltModels hid it again for its model later in the same frame: two `renderable` flips a car a frame, each
+// one a rebuild of trafficLayer's draw list. A sprite that wore its model last frame and is still hidden is skipped here;
+// _tiltModels runs every frame the camera is on and has the last word either way (_tmShow shows it again the frame it
+// loses its model), so the frame ends as it did.
+const CULL_ONCE = _qsp.get('cullonce') !== '0';
 function cullTrafficSprites() {
     if (!carCullTune.on) return;
     _viewUpdate();
+    const tm = CULL_ONCE && tiltTune.on && tiltTune.models && !!_gameRoot && !_directOn;   // _tiltFrame's own gate (the ticker)
     for (const tc of state.traffic) {
         const s = tc.sprite;
+        if (tm && s && !s.renderable && s._tmOn === _tmStamp) continue;
         if (s && s.visible) s.renderable = _inView(s.x, s.y, CAR_REACH * Math.abs(s.scale.x || 1)) && !(_cfN > 0 && _cfHideOk() && _cfCopyAt(s.x, s.y));   // ADR 241: …nor under its own sharp copy (one write a frame, so the layer's draw list is not rebuilt)
     }
 }
@@ -14341,7 +15605,7 @@ function _sunNow() {
     const p = _dbgSunP != null ? _dbgSunP : ((((state.dayPhase || 0) - rise) % 1) + 1) % 1 / span;
     _sun.p = p;
     if (p < 0 || p > 1) { _sun.up = 0; _sun.elev = 0; _sun.i = 0; return _sun; }
-    const th = Math.PI * p, sx = Math.cos(th), sy = Math.sin(th) * sunTune.south, l = Math.hypot(sx, sy) || 1;
+    const th = Math.PI * p, sx = Math.cos(th), sy = Math.sin(th) * sunTune.south, l = hyp2(sx, sy) || 1;
     _sun.x = sx / l; _sun.y = sy / l;
     _sun.elev = sunTune.maxElev * Math.sin(th);
     _sun.up = _smooth01(_sun.elev / 0.12);   // fades in/out over the last ~7° above the horizon
@@ -14350,6 +15614,19 @@ function _sunNow() {
     const w = 1 - _smooth01(_sun.elev / sunTune.warmElev), W = sunTune.warm;
     _sun.r = 1 + (W[0] - 1) * w; _sun.g = 1 + (W[1] - 1) * w; _sun.b = 1 + (W[2] - 1) * w;
     return _sun;
+}
+// WHERE A SHADOW FALLS NOW, for the cars and the pickups alike: the way it points (away from the sun; sunMix 0: screen-down),
+// its reach per px of height, and how strong the sun's shadow is (0 at night, weak under rain, snow and fog).
+// (no _overcastBlend term: it is set by RAIN alone, so it counted rain twice; snow reaches gloom through precipLevel)
+const _cast = { dx: 0, dy: 1, reach: 0, up: 0, gloom: 0 };
+function _castNow() {
+    const T = shTune, sun = _sunNow(), C = _cast;
+    C.gloom = Math.min(1, T.precip * (state.precipLevel || 0) / 3 + T.haze * (state.hazeLevel || 0) / 3);
+    const x = -sun.x * T.sunMix, y = (1 - T.sunMix) - sun.y * T.sunMix, l = hyp2(x, y) || 1;
+    C.dx = x / l; C.dy = y / l;
+    C.reach = T.lenK / Math.max(0.02, Math.tan(Math.max(0.01, sun.elev)));
+    C.up = sun.up * (1 - T.gloomFade * C.gloom);
+    return C;
 }
 //   crisp / soft    blur radius, atlas px (2 per world px)
 //   contact / contactScale     the contact layer: × shadowTune.alpha, and its size vs the car (>1 peeks out all round)
@@ -14463,18 +15740,14 @@ function _renderShapedShadows() {
         _viewUpdate();
         const T = shTune, dark = clamp01(_dbgDark != null ? _dbgDark : state.dark), A = shadowTune.alpha;   // the pin, as the night pass reads it
         const swell = 1 + shadowTune.duskSwell * 4 * dark * (1 - dark);
-        // (no _overcastBlend term: it is set by RAIN alone, so it counted rain twice; snow reaches gloom through precipLevel)
-        const gloom = Math.min(1, T.precip * (state.precipLevel || 0) / 3 + T.haze * (state.hazeLevel || 0) / 3);
-        const sun = _sunNow(), low = 1 - Math.min(1, sun.elev / sunTune.maxElev);   // 0 at noon → 1 at the horizon
+        const C = _castNow(), gloom = C.gloom, sun = _sun, low = 1 - Math.min(1, sun.elev / sunTune.maxElev);   // 0 at noon → 1 at the horizon
         const aContact = A * T.contact * (1 - shadowTune.nightFade * dark);
-        const aCast = A * T.cast * sun.up * (1 - T.gloomFade * gloom);
+        const aCast = A * T.cast * C.up;
         const soft = Math.min(1, T.softBase + T.lowSoft * low + gloom);
-        // the cast points AWAY from the sun (sunMix 0: screen-down)
-        let cdx = -sun.x * T.sunMix, cdy = (1 - T.sunMix) - sun.y * T.sunMix; const cl = Math.hypot(cdx, cdy) || 1; cdx /= cl; cdy /= cl;
-        const castLen = Math.min(T.maxLen, T.height * T.lenK / Math.max(0.02, Math.tan(Math.max(0.01, sun.elev))));
-        let far = 1;   // this car's far fade (_carFarFade), set by place: every stamp and sweep of its shadow takes it
+        const cdx = C.dx, cdy = C.dy, castLen = Math.min(T.maxLen, T.height * C.reach);
+        const far = _shFar;   // [0] = this car's far fade (_carFarFade), set by place: every stamp and sweep of its shadow takes it (#287: not a captured variable, which made a boxed number per car)
         const stamp = (tex, x, y, rot, sx, sy, skew, alpha) => {
-            alpha *= far;
+            alpha *= far[0];
             if (alpha <= 0.002) return;
             let s = _shadowPool[used];
             if (!s) { s = new Sprite(tex); s.anchor.set(0.5); _shadowPool.push(s); carShadowLayer.addChild(s); }
@@ -14490,7 +15763,7 @@ function _renderShapedShadows() {
         // through setFromMatrix, and the next stamp() resets every field it decomposes into.
         const _sm = _shMat;
         const sweep = (tex, x, y, rot, kx, ky, dx, dy, len, alpha) => {
-            alpha *= far;
+            alpha *= far[0];
             if (alpha <= 0.002 || len <= 0.5) return;
             const c = Math.cos(rot), sn = Math.sin(rot);
             const lx = dx * c + dy * sn, ly = -dx * sn + dy * c;                         // d in the sprite's own frame
@@ -14501,7 +15774,9 @@ function _renderShapedShadows() {
             _sm.set(m00 * a + m01 * b, m01 * a + m11 * b, m00 * cc + m01 * d, m01 * cc + m11 * d, x + dx * len / 2, y + dy * len / 2);
             let s = _shadowPool[used];
             if (!s) { s = new Sprite(tex); s.anchor.set(0.5); _shadowPool.push(s); carShadowLayer.addChild(s); }
-            s.texture = tex; s.setFromMatrix(_sm); s.alpha = alpha; s.visible = true;
+            s.texture = tex;
+            if (GCREUSE) _shSetMatrix(s, _sm); else s.setFromMatrix(_sm);
+            s.alpha = alpha; s.visible = true;
             used++;
         };
         const place = (tex, x, y, rot, warp, player) => {
@@ -14510,7 +15785,7 @@ function _renderShapedShadows() {
             // off screen — body, contact, cast AND any beam throw — is not drawn (8 = the silhouette's blur pad)
             const reach = (CAR_REACH * Math.max(Math.abs(wx), Math.abs(wy)) + 8) * swell + (aCast > 0.002 ? castLen : 0) + (!player && T.beamAlpha > 0 && _nl.lightsOn > 0 ? T.beamLen : 0);
             if (!_inView(x, y, reach)) { culled++; return; }
-            far = _carFarFade(y);
+            far[0] = _carFarFade(y);
             if (!sh) { const k = swell / SHADOW_TEX_RES; stamp(_shadowTex, x, y + shadowTune.offY, rot, k * wx, k * wy, sk, A * (1 - shadowTune.nightFade * dark)); return; }
             const k = 0.5 * swell;   // atlas px → world px (the atlas is 2 px per world px)
             const kc = k * T.contactScale;
@@ -14522,7 +15797,8 @@ function _renderShapedShadows() {
                 // car and thins toward its tip (tipFade = the share the tip loses) — the soft blur, stretched with
                 // it, feathers the step into a gradient
                 const ai = aCast * (1 + (T.longK - 1) * low);
-                for (const [lf, af] of [[1, 1 - T.tipFade], [0.5, T.tipFade]]) {
+                for (let pass = 0; pass < 2; pass++) {   // (#287: was a loop over two [length, alpha] pairs, three arrays made per car per frame)
+                    const lf = pass ? 0.5 : 1, af = pass ? T.tipFade : 1 - T.tipFade;
                     if (soft < 0.999) sweep(sh.crisp, x, y, rot, k * wx, k * wy, cdx, cdy, castLen * lf, ai * af * (1 - soft));
                     if (soft > 0.001) sweep(sh.soft, x, y, rot, k * wx, k * wy, cdx, cdy, castLen * lf, ai * af * soft);
                 }
@@ -14531,7 +15807,7 @@ function _renderShapedShadows() {
             if (player || T.beamAlpha <= 0) return;
             const b = _nlBeamLightAt(x, y) / beamTune.coverPeak;
             if (b <= 0.02) return;
-            let dx = x - carSprite.x, dy = y - carSprite.y; const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
+            let dx = x - carSprite.x, dy = y - carSprite.y; const dl = hyp2(dx, dy) || 1; dx /= dl; dy /= dl;
             const len = T.beamLen * b;
             sweep(sh.soft, x, y, rot, k * wx, k * wy, dx, dy, len, T.beamAlpha * b * 0.45);          // the full throw…
             sweep(sh.soft, x, y, rot, k * wx, k * wy, dx, dy, len * 0.5, T.beamAlpha * b * 0.55);    // …darker at its root
@@ -14549,7 +15825,17 @@ function _renderShapedShadows() {
     }
     for (let i = used; i < _shadowPool.length; i++) _shadowPool[i].visible = false;
 }
-const _shMat = new Matrix();
+const _shMat = new Matrix(), _shFar = new Float64Array([1]);
+// Pixi's own Matrix.decompose (8.x), written out so position, skew and scale are each set once: through setFromMatrix
+// every x and every y is its own setter call, and each re-derives the sprite's transform (#287). A pool sprite has no pivot.
+function _shSetMatrix(s, m) {
+    const a = m.a, b = m.b, c = m.c, d = m.d;
+    const skx = -Math.atan2(-c, d), sky = Math.atan2(b, a), delta = Math.abs(skx + sky);
+    if (delta < 1e-5 || Math.abs(Math.PI * 2 - delta) < 1e-5) { s.rotation = sky; s.skew.set(0, 0); }
+    else { s.rotation = 0; s.skew.set(skx, sky); }
+    s.scale.set(Math.sqrt(a * a + b * b), Math.sqrt(c * c + d * d));
+    s.position.set(m.tx, m.ty);
+}
 const _shStat = { soft: 0, gloom: 0, low: 0, sunUp: 0, sunP: 0, castLen: 0, beams: 0, culled: 0 };
 function renderCarShadows() {
     if (CAR_SHADOWS && _shArt === carArt) return _renderShapedShadows();
@@ -14631,7 +15917,10 @@ function loadCarBitmaps(art = carArt) {
     const token = ++_carArtLoad;
     const img = new Image();
     img.onerror = () => {}; // atlas missing → keep whatever cars are baked now (the vector fallback at boot)
-    img.onload = () => {
+    const over = _vanOver('cars-van.png');
+    // `img`: the atlas, or (ADR 292) a canvas of it with the van laid over the purple civilian's cell — one picture, so
+    // the shadow, the outline and the cabin heights follow the van with no second path (the normals are their own file)
+    const bake = (img, van = false) => {
         if (token !== _carArtLoad) return;   // superseded by a later switch
         // Everything the bake below replaces, so a SWITCH can re-point and free it (the boot bake keeps the
         // vector RTs — as it always has — since nothing here can prove no sprite still holds one).
@@ -14668,6 +15957,8 @@ function loadCarBitmaps(art = carArt) {
             _trafTex[ci] = bakeCell(ci, 1); _trafTexL[ci] = _trafTexR[ci] = _trafTex[ci]; // desaturated → traffic
             _carTexBrake[ci] = bakeBrakeCell(ci) || _carTex[ci];                          // vivid + lit brake lamps → a braking rival
         }
+        _texLamps.clear();
+        if (van) _texLamps.set(_trafTex[5], VAN_LAMPS);   // ADR 292: the van's lamps are where the van's are
         playerSprite.texture = _carTex[0]; // blue vivid — the player's permanent hue
         playerSprite.visible = true;
         vectorCar.visible = false;          // hand off from the vector fallback to the bitmap
@@ -14696,10 +15987,11 @@ function loadCarBitmaps(art = carArt) {
         Object.assign(COP_BAR_BLUE, CAR_ARTS[art].blue);
         _carArtBitmap = true;
         if (old) _retireCarArt(old, oldIdx, oldAtlas);
-        if (CAR_NRM_OK) _carNrmBake(art);   // ADR 115: the albedo + normal atlases, from the textures just baked — always, so CAR LIGHTING can switch on live
+        if (CAR_NRM_OK) _carNrmBake(art, van);   // ADR 115: the albedo + normal atlases, from the textures just baked — always, so CAR LIGHTING can switch on live
         if (CAR_SHADOWS_OK) _carShadowBake(img, art);   // ADR 116: the silhouette shadow atlas, from the same image — always, so CAR SHADOWS can switch on live
         if (tiltTune.on && tiltTune.cabin) _carHeightBake(img, art);   // ADR 237 slice 4: the cabin's height cells, from the same image
     };
+    img.onload = () => over(img, bake);
     img.src = CAR_ARTS[art].file;
 }
 // A look SWITCH's cleanup. Every sprite in both scene roots that still shows an old texture is re-pointed to
@@ -14754,7 +16046,7 @@ const wrenchSpawn = { min: WRENCH_SPAWN_MIN, max: WRENCH_SPAWN_MAX, next: 0 };
 const cashSpawn = { min: CASH_SPAWN_MIN, max: CASH_SPAWN_MAX, next: 0 };
 const pitSpawn = { min: PIT_SPAWN_MIN, max: PIT_SPAWN_MAX, next: 0 };
 const gasStopSpawn = { min: GAS_STOP_SPAWN_MIN, max: GAS_STOP_SPAWN_MAX, next: 0 };
-// ── STOPS ROLLED AT RACE START (ADR 198, `?stopplan=1`, implied by ?roadbake=1) ──────────────────────────────────────────
+// ── STOPS ROLLED AT RACE START (ADR 198; default with the baked road, ADR 197's fold 2026-12-03; `?roadbake=0` without `?stopplan=1` = the old countdown) ──────────────────────────────────────────
 // Each side's stops are a list of world rows rolled from the race's seed: the gap to the next stop is the same random
 // range the countdown used (in rows — one scroll px is one row), drawn by HASH from the seed, the side and the stop's
 // index, so the list is the same however the race is driven and the road bake (ADR 197) can paint the bays at load.
@@ -14840,6 +16132,7 @@ function resetItemsState() {
     // as unidentified: a recording carried the phase in, a replay launched from the title started fresh,
     // so the two spawned civilians on different frames and the player's line differed on contact.
     state.trafFeedCD = 0;
+    state.farGap = 0;   // ADR 253 Amendment 9: the far feed's next spacing (0 = roll one)
     rollDist(gasCanSpawn);
     rollDist(wrenchSpawn);
     rollDist(cashSpawn);
@@ -14907,7 +16200,12 @@ function stepItems(dt, scrollPx) {
     // cash's rng.items draws, so item layouts differ from a season race on the
     // same seed — fine: EVERY ghost run skips identically, and ghosts only
     // ever compete against other ghost runs.
-    if (!_ghostActive && !state.endless) trySpawnPickup(cashSpawn, state.cashPiles, CASH_SIZE, scrollPx, roadTop); // endless has no economy — no cash piles
+    if (!_ghostActive && !state.endless) {   // endless has no economy — no cash piles
+        const n = state.cashPiles.length;
+        trySpawnPickup(cashSpawn, state.cashPiles, CASH_SIZE, scrollPx, roadTop);
+        // what a pile is worth, by HASH of its row: a draw from rng.items would move every pickup after it
+        if (state.cashPiles.length > n) state.cashPiles[n].v = CASH_VALUES[Math.floor(hash01(roadTop.wy, state.worldSeed ^ Math.imul((state.raceNumber | 0) + 1, 0x9e3779b1), 0x3ca5) * CASH_VALUES.length)];
+    }
     // ⚑ A SERVICE IS NEVER BORN OVER A CROSSING. It was previously only hidden at DRAW time, which
     // left an invisible bay you could still drive into and refuel from — and worse, one placed exactly
     // where the ground is missing, so the car fell through the spot a garage was supposed to be. A
@@ -15008,7 +16306,7 @@ function _collectPickups(x, cy) {
         const cp = state.cashPiles[i];
         if (Math.abs(cp.x - x) < (c.w / 2 + CASH_SIZE / 2) &&
             Math.abs(cp.y - cy) < (c.h / 2 + CASH_SIZE / 2)) {
-            state.cash += CASH_VALUE; state.seasonWinnings += CASH_VALUE; // road pickups count toward the season's WINNINGS total (see the finale stat line)
+            state.cash += cp.v; state.seasonWinnings += cp.v; // road pickups count toward the season's WINNINGS total (see the finale stat line)
             _simFx.push({ t: 'cash' });
             state.cashPiles.splice(i, 1);
         }
@@ -15073,12 +16371,28 @@ function laneOccupancy(cx, ay, ex, yw, skipRacers, lanes, out) {
 }
 const _laneOccScratch = []; // reused per-call output buffer for laneOccupancy (see the meek lane-seek in stepTraffic §2b)
 
+// THE MERGE TEST: may civilian `a` move into the lane centred on wx? Nobody's body may overlap that lane within
+// TRAFFIC_LANE_SAFE of it (laneOccupied), and (ADR 268, default; ?mirror=0 off) nobody may be coming up it from behind fast enough to
+// reach `a` within civilTune.mirrorSec at their present closing speed, as far back as civilTune.mirrorSee px. One rule
+// for the player, rivals and other civilians. The civilian stays where it is: this never moves it away from anyone.
+function _mirrorHit(bx, by, bSpd, wx, a) {
+    const gap = by - a.y;                                        // px the other car is behind `a`
+    if (gap <= 0 || gap > civilTune.mirrorSee || Math.abs(bx - wx) >= LANE_MERGE_CLEAR) return false;
+    return gap < (bSpd - a.speed) * SCROLL_MULTIPLIER * civilTune.mirrorSec;
+}
+function _mergeBlocked(wx, a) {
+    if (laneOccupied(wx, a.y, a, TRAFFIC_LANE_SAFE, false, LANE_MERGE_CLEAR)) return true;
+    if (!civilTune.mirror) return false;
+    for (const b of state.traffic) if (b !== a && _mirrorHit(b.x, b.y, b.speed, wx, a)) return true;
+    if (state.rivals) for (const rv of state.rivals) if (rv.live && _mirrorHit(rv.carX, rv.y, rv.speed, wx, a)) return true;
+    return !_playerGhost() && _mirrorHit(state.carX, carY(), state.speed, wx, a);
+}
 // A side is passable if the adjacent lane exists on the road AND nobody's in it.
 // Returns the side (±1) or 0 — falsy, so callers can chain `passableSide(...) || passableSide(...)`.
 function passableSide(a, idx0, lanes, seg, side) {
     const ni = idx0 + side;
     if (ni < 0 || ni >= lanes) return 0;
-    return laneOccupied(seg.cx + (ni - (lanes - 1) / 2) * LANE_WIDTH, a.y, a, TRAFFIC_LANE_SAFE, false, LANE_MERGE_CLEAR) ? 0 : side;
+    return _mergeBlocked(seg.cx + (ni - (lanes - 1) / 2) * LANE_WIDTH, a) ? 0 : side;
 }
 
 // (The old shoveTraffic velocity-impulse + hitT "reacting" gate is gone: a collision now shoves a civilian
@@ -15183,6 +16497,7 @@ const civilTune = { yield: true, win: TRAFFIC_SIZE_H, grassMargin: 80, grassReco
     touchHold: 0.12,  // s the contact mark persists — longer than a frame, so a flickering overlap (the
                       // resolver separates then re-touches) reads as ONE continuous shove, not a stutter
 
+    mirror: _qsp.get('mirror') !== '0', mirrorSec: 3, mirrorSee: 700,   // ADR 268 (#274, FOLDED 2026-12-03, default; ?mirror=0 = no look behind): the merge test looks back down the target lane for a faster car (see _mergeBlocked)
     holdPastPlayer: true, // meek lane-seek IGNORES every RACER — the player AND the rivals (holds its lane as one passes, no "magnet toward me"); reacts only on a touch (the alarm lean). Rivals used to be included here while the player wasn't, so civilians fled rivals in advance and that flight ran across them. false = old behaviour (flee a racer's lane) for A/B
     // ── SQUEEZE YIELD ──────────────────────────────────────────────────────────────────────────────
     // THE REPORTED BUG: lean on a civilian that is already in the edge lane and it will not leave the road.
@@ -15303,6 +16618,13 @@ const _feedScale = (simRingTune.feedAhead + simRingTune.feedBehind) / 800;
 // state.traffic cars like any other; a bubble car that reaches the ring simply is a ring car. `cap` bounds the cars beyond
 // the ring (6 rivals x 5); `keepBehind` is how far behind its rival a bubble car rides on before it is dropped.
 const offTrafficTune = { on: _qsp.get('offtraffic') !== '0', cap: 36, keepBehind: 300 };
+// ADR 253 Amendment 9 (under ?farground=1; `?fartraffic=N` rows ahead of the car, 0 = off): FAR TRAFFIC. A civilian ahead
+// of the ring is kept and driven as a bubble car is, out to N rows (where the far view's haze is whole), and new ones are
+// born at that far end at the ring's own cars-per-row. A SIM change: traffic differs from the first frame.
+const _farTrafQ = parseInt(_qsp.get('fartraffic') || '', 10);
+const FAR_TRAFFIC = FAR_GROUND && offTrafficTune.on ? (Number.isFinite(_farTrafQ) ? Math.max(0, Math.min(8000, _farTrafQ)) : 4500) : 0;
+const FAR_TRAFFIC_CAP = 48;
+const _farSpawn = { min: 0, max: 0, next: 0 };
 // TRAFFIC PROBE (#128, ADR 179's trim — dev, `?trafprobe=1`): wall-clock per section of stepTraffic and stepRivals,
 // summed per sim step, so the phone bench can say WHERE the bubbles cost instead of a desktop profiler guessing.
 // performance.now() is coarse on a phone (~0.1 ms) but unbiased, so the averages over thousands of steps hold.
@@ -15503,6 +16825,12 @@ function stepTraffic(dt, scrollPx) {
             tc._bub = inBub;
         }
     }
+    // ADR 253 Amendment 9: the far zone ahead of the ring keeps its civilians too (a bubble with no rival).
+    const _farLo = SIM_CAR_ROW - FAR_TRAFFIC, _farOn = FAR_TRAFFIC > 0 && _bubOn;
+    if (_farOn) for (let tcI = 0, tcA = state.traffic; tcI < tcA.length; tcI++) { const tc = tcA[tcI];
+        tc._far = !tc._bub && tc.y < 0 && tc.y > _farLo - 100;
+        if (tc._far) tc._bub = true;
+    }
 
     _tpS = _tpAdd('trafBubPass', _tpS);
     // 1. Advance by relative speed, then DRIVE laterally: a real HEADING steered by pure pursuit at the target lane,
@@ -15667,9 +16995,9 @@ function stepTraffic(dt, scrollPx) {
             _civG = surfaceGripAt(seg);
             _civCap = tc.baseSpeed * (1 - newgripTune.civSlow * (1 - _civG));
             const _baked = cornerTune.on ? civCornerSpeed(wyCar, _civG * newgripTune.civCaution) : Infinity;   // the race's corners, baked before the start
-            tc._cornN = (tc._cornN | 0) + 1;
+            const _civDue = _lookDue(tc, '_cornN', tc._cornSpd == null, newgripTune.civEveryN, dt);
             if (_baked !== undefined) tc._cornSpd = _baked;
-            else if (tc._cornSpd == null || tc._cornN % newgripTune.civEveryN === 0) {   // no baked road here (Road Trip, the lab): the live model
+            else if (_civDue) {   // no baked road here (Road Trip, the lab): the live model
                 _planBody = civDynTune.on ? carBodyTune.rival : null;   // civilians keep the pricing they had (ADR 210)
                 tc._cornSpd = cornerTune.on ? cornerSpeedAhead(Math.round(tc.y), 0, _civG * newgripTune.civCaution, newgripTune.civCarry, _civCap) : Infinity;
                 _planBody = null;
@@ -15759,7 +17087,9 @@ function stepTraffic(dt, scrollPx) {
     if (_fs) {
         _folSort.length = _fsN;
         for (let i = 0; i < _fsN; i++) _folSort[i] = state.traffic[i];
-        _folSort.sort(_folByY);
+        // (#287) a stable insertion sort in place, the same order Array.sort gave: that one takes working storage on every call
+        if (GCREUSE) for (let i = 1; i < _fsN; i++) { const v = _folSort[i]; let j = i - 1; while (j >= 0 && _folByY(_folSort[j], v) > 0) { _folSort[j + 1] = _folSort[j]; j--; } _folSort[j + 1] = v; }
+        else _folSort.sort(_folByY);
         for (let i = 0; i < _fsN; i++) _folSort[i]._fi = i;
     }
     for (let aI = 0, aA = state.traffic; aI < aA.length; aI++) { const a = aA[aI];
@@ -15772,17 +17102,18 @@ function stepTraffic(dt, scrollPx) {
             a.blocked = false; a.blockedT = 0;
             continue;
         }
-        let leadY = -Infinity, leadSpd = 0;   // nearest car ahead of `a` in the same lane (+ its own current pace — what the follow law below tracks)
+        let leadY = -Infinity, leadSpd = 0, lead = null;   // nearest car ahead of `a` in the same lane (+ its own current pace — what the follow law below tracks)
         if (_fs) {   // the first car past `a` in the sort that is strictly ahead and in its lane IS the scan's answer (x and y do not move in this loop; b.speed is read now, as the scan read it)
             for (let k = a._fi + 1; k < _fsN; k++) {
                 const b = _folSort[k];
-                if (b.y < a.y && Math.abs(b.x - a.x) < _fsW) { leadY = b.y; leadSpd = b.speed; break; }
+                if (b.y < a.y && Math.abs(b.x - a.x) < _fsW) { leadY = b.y; leadSpd = b.speed; lead = b; break; }
             }
         } else
         for (let bI = 0, bA = state.traffic; bI < bA.length; bI++) { const b = bA[bI];
-            if (b !== a && Math.abs(b.x - a.x) < TRAFFIC_SIZE_W - 2 * CAR_HIT_INSET && b.y < a.y && b.y > leadY) { leadY = b.y; leadSpd = b.speed; } // inset width → a center-riding car no longer counts as "ahead" in both lanes
+            if (b !== a && Math.abs(b.x - a.x) < TRAFFIC_SIZE_W - 2 * CAR_HIT_INSET && b.y < a.y && b.y > leadY) { leadY = b.y; leadSpd = b.speed; lead = b; } // inset width → a center-riding car no longer counts as "ahead" in both lanes
         }
-        a.blocked = leadY > -Infinity && a.y - leadY < FOLLOW_GAP + 6;
+        const fGap = lead ? FOLLOW_GAP + _szL(a, TRAFFIC_SIZE_H / 2) + _szL(lead, TRAFFIC_SIZE_H / 2) : FOLLOW_GAP;   // ADR 296: the same clear road between the bumpers, whatever the two cars' lengths
+        a.blocked = leadY > -Infinity && a.y - leadY < fGap + 6;
         a.leadSpd = leadSpd;                  // read by the pass decision (only meaningful while blocked)
         a.blockedT = a.blocked ? (a.blockedT || 0) + dt : 0; // time stuck in this queue — feeds the impatience ramp (trafFlowTune)
         // THE FOLLOW LAW. Desired pace = the leader's, plus whatever eats the remaining slack over `tau`
@@ -15794,7 +17125,7 @@ function stepTraffic(dt, scrollPx) {
         const _fwdFacing = !(civDynTune.on && _bodyRoll()) || Math.cos((a.heading || 0) - (a._tanH || 0)) > 0;
         a._followCap = undefined;
         if (leadY > -Infinity && _fwdFacing) {
-            const want = leadSpd + ((a.y - leadY) - FOLLOW_GAP) / (SCROLL_MULTIPLIER * trafFollowTune.tau);
+            const want = leadSpd + ((a.y - leadY) - fGap) / (SCROLL_MULTIPLIER * trafFollowTune.tau);
             // ADR 175: on the body the follow law is a BRAKE PEDAL — it names the pace and §1's engine sheds toward it ALONG THE
             // NOSE next step (the same place the cop-yield / abreast lifts work). Writing the world up-road speed here instead was
             // a world-frame impulse the fold split into the car's sideways velocity too.
@@ -15824,7 +17155,7 @@ function stepTraffic(dt, scrollPx) {
             // A HIT ABORTS THE CROSSING. A car caught mid-lane-change should stop crossing and settle where
             // it is, not keep sliding into the lane it had chosen before anything touched it. Reactive only —
             // it triggers on the alert already set at the contact sites, never on proximity.
-            if ((!civDynTune.on && (a.alarm || 0) > 0) || laneOccupied(seg.cx + a.pendingLane, a.y, a, TRAFFIC_LANE_SAFE, false, LANE_MERGE_CLEAR)) {   // (ADR 160: a hit doesn't abort a lane change on the body)
+            if ((!civDynTune.on && (a.alarm || 0) > 0) || _mergeBlocked(seg.cx + a.pendingLane, a)) {   // (ADR 160: a hit doesn't abort a lane change on the body)
                 const idx = Math.max(0, Math.min(lanes - 1, Math.round(a.laneOffset / LANE_WIDTH + (lanes - 1) / 2)));
                 a.laneTarget = a.pendingLane = (idx - (lanes - 1) / 2) * LANE_WIDTH; // settle back into the nearest lane
                 a.signal = 0; a.laneCD = 1 + Math.random() * 2;
@@ -15837,7 +17168,7 @@ function stepTraffic(dt, scrollPx) {
                     // signal started, but someone may have pulled up BESIDE us during
                     // the blink lead-in. Don't turn into a car (traffic, rival, or the
                     // player) already in that lane — abort and stay put instead.
-                    if (laneOccupied(seg.cx + a.pendingLane, a.y, a, TRAFFIC_LANE_SAFE, false, LANE_MERGE_CLEAR)) { a.signal = 0; a.laneCD = 1 + Math.random() * 2; continue; } // cancel — retry after a fresh cooldown
+                    if (_mergeBlocked(seg.cx + a.pendingLane, a)) { a.signal = 0; a.laneCD = 1 + Math.random() * 2; continue; } // cancel — retry after a fresh cooldown
                 }
                 a.laneTarget = a.pendingLane;
                 if (Math.abs(a.laneOffset - a.laneTarget) < 1.5 || a.signalT < -4) a.signal = 0;
@@ -15960,7 +17291,7 @@ function stepTraffic(dt, scrollPx) {
         if (newIdx < 0 || newIdx >= lanes) { want = -want; newIdx = idx0 + want; }  // off-road → try other side (wander path; the blocked path pre-validated its side)
         if (newIdx < 0 || newIdx >= lanes) continue;                       // no room either way
         const newOffset = (newIdx - (lanes - 1) / 2) * LANE_WIDTH;
-        if (laneOccupied(seg.cx + newOffset, a.y, a, TRAFFIC_LANE_SAFE, false, LANE_MERGE_CLEAR)) continue; // don't cut anyone off — merge width, so a car straddling the divider blocks it (re-check is a no-op for the pre-validated blocked path)
+        if (_mergeBlocked(seg.cx + newOffset, a)) continue; // don't cut anyone off — merge width, so a car straddling the divider blocks it (re-check is a no-op for the pre-validated blocked path)
         a.signal = want;                             // blink first…
         a.signalT = TRAFFIC_SIGNAL_TIME;
         a.pendingLane = newOffset;                   // …then ease here once the lead-in elapses
@@ -15973,15 +17304,15 @@ function stepTraffic(dt, scrollPx) {
     // (you must drop a full body-length back, or change lane) keeps the pin boundary from
     // flickering the contact latch and re-triggering the hit — that was the bounce/multi-hit.
     const contactGap = pairGapH();                    // THE shared pair box (see PAIR_HALF_W) — every pair in the sim uses these two numbers
-    const releaseGap = contactGap + TRAFFIC_SIZE_H;   // must clearly separate before another hit can register
     const halfW = _pairHalfWEff();                    // ?phys=2: sprite-true fenders (34 combined), matching the island colliders; PAIR_HALF_W otherwise
     // Not through the FINISH WATCH (ADR 111): your car is the drive-off row by then (ADR 201), so
     // state.carX/carY() are a ghost parked on the line — the same trap the cops' _playerRacing guard closes.
     for (let tcI = 0, tcA = (_playerGhost() ? _noTraffic : state.traffic); tcI < tcA.length; tcI++) { const tc = tcA[tcI];
         const dx = state.carX - tc.x;                     // + when WE are to the right of the other car
         const dyAhead = cy - tc.y;                        // > 0 when the car is ahead of us
-        const penX = halfW - Math.abs(dx);                // overlap depth on X (> 0 ⇒ lanes overlap)
-        const gapY = tc.contact ? releaseGap : contactGap;// release hysteresis: must clearly separate to re-trigger
+        const hw = halfW + _szW(tc, halfW / 2), gh = contactGap + _szL(tc, contactGap / 2);   // ADR 296: this car's own size in the pair's box
+        const penX = hw - Math.abs(dx);                   // overlap depth on X (> 0 ⇒ lanes overlap)
+        const gapY = tc.contact ? gh + TRAFFIC_SIZE_H : gh;   // release hysteresis: a full standard body further before another hit can register
         const _ig = _isleGate(state, tc, dt, tc.contact);       // ADR 092: an island-owned pair touches where the island meets it (null: the box test)
         if (_ig ?? (penX > 0 && gapY - Math.abs(dyAhead) > 0)) {
             // One continuous contact law — the teleport, the shove, the damped rear-pin and the drag/knock all
@@ -15991,10 +17322,11 @@ function stepTraffic(dt, scrollPx) {
             // side/rear distinction below is FLAVOR only (sfx/damage), not a discontinuous force choice.
             const closing = _playerFwdUnits() - tc.speed;   // reversing: signed — backing into a car is a REAR hit at your reverse pace, not a front-end one at your forward pace
             const lateralHit = Math.abs(state.lateralVel - (tc.latVel || 0)) > Math.abs(closing) * SCROLL_MULTIPLIER;
-            _resolveContact(state, tc, dt, dx, cy - tc.y, halfW, contactGap);
+            const closeN = _resolveContact(state, tc, dt, dx, cy - tc.y, hw, gh);
             if (lateralHit || tc.y <= cy) {               // a lateral clip, or rear-ending a car ahead, lands as a hit; a car purely behind you does not
                 if (!tc.contact) {                        // one impact per fresh contact
-                    const cf = Math.min(1, (lateralHit ? Math.abs(closing) : Math.max(0, closing)) / (c.maxSpeed * TRAFFIC_HIT_REF_FRAC)); // SQUARED in hitDamage: gentle taps barely scratch
+                    // ADR 269 (default; ?hitangle=0 off): the closing speed along the contact normal, as every other pair is priced; off, the raw forward speed difference at any angle
+                    const cf = Math.min(1, (physTune.hitAngle ? closeN / SCROLL_MULTIPLIER : lateralHit ? Math.abs(closing) : Math.max(0, closing)) / (c.maxSpeed * TRAFFIC_HIT_REF_FRAC)); // SQUARED in hitDamage: gentle taps barely scratch
                     _simFx.push({ t: 'bump', a: lateralHit ? cf * 0.6 : cf, s: Math.sign(tc.x - state.carX), k: lateralHit });  // side clip quieter than a square thud — and now placed in the stereo field + voiced as a swipe
                     state.damage = Math.min(1, state.damage + hitDamage(cf, lateralHit) * armorDmgMult());
                     if (lateralHit) playerSideSwipe(tc.x, cf); // arcade juice: a lateral kick + yaw on top of the physics nudge (Step 5 reconciles with the resolver)
@@ -16031,18 +17363,19 @@ function stepTraffic(dt, scrollPx) {
         for (let j = i + 1; j < state.traffic.length; j++) {
             const b = state.traffic[j];
             const adx = Math.abs(a.x - b.x), ady = Math.abs(a.y - b.y);
+            const hw = tHalfW + _szW(a, tHalfW / 2) + _szW(b, tHalfW / 2), gh = tGapH + _szL(a, tGapH / 2) + _szL(b, tGapH / 2);   // ADR 296: each car's own size
             // A2 soft shoulder: fender-overlapping but not colliding (26-40px apart) and longitudinally
             // stacked → the trailing civilian can't shoulder through the art of the one ahead at full speed.
             // This is what replaces the old 46px box's job of keeping packed civilians' sprites from
             // overlapping: it makes the car BEHAVE like its fender is there without faking a wider hitbox.
-            if (adx >= tHalfW && adx < bumpTune.softW && ady < bumpTune.softY && !_isleBoth(a, b) && !(civDynTune.on && (_bodyRoll() || (a.touchT || 0) > 0 || (b.touchT || 0) > 0))) {   // ADR 174: no force field on the body — contact is the island's // ?phys=2: the fender is PHYSICAL for island pairs — no force-field band
+            if (adx >= hw && adx < bumpTune.softW && ady < bumpTune.softY && !_isleBoth(a, b) && !(civDynTune.on && (_bodyRoll() || (a.touchT || 0) > 0 || (b.touchT || 0) > 0))) {   // ADR 174: no force field on the body — contact is the island's // ?phys=2: the fender is PHYSICAL for island pairs — no force-field band
                 if (a.y > b.y && a.speed > b.speed) a.speed = _softShoulderCap(a.speed, b.speed, dt);
                 else if (b.y > a.y && b.speed > a.speed) b.speed = _softShoulderCap(b.speed, a.speed, dt);
             }
             // ROLLING-ROADBLOCK BREAKER (see trafFlowTune.abreastX): side by side in adjacent lanes, which on a
             // 2-lane road seals the asphalt. Time the pairing, and once it outlasts an overtake the naturally
             // SLOWER car lifts — the realistic one to drop back, and it keeps the faster car's line intact.
-            if (trafFlowTune.on && trafFlowTune.abreast && adx >= tHalfW && adx < trafFlowTune.abreastX && ady < trafFlowTune.abreastY) {
+            if (trafFlowTune.on && trafFlowTune.abreast && adx >= hw && adx < trafFlowTune.abreastX && ady < trafFlowTune.abreastY) {
                 a._abT = (a._abT || 0) + 2 * dt; b._abT = (b._abT || 0) + 2 * dt;   // +2dt against §1's -dt = net +dt while paired
                 // ⚠ ONLY BREAK UP A PAIR THAT IS ACTUALLY A WALL. The first cut lifted a car out of every
                 // long pairing, and measured −13 and −9 points of sealing on jammed seeds but +9 on a FREE
@@ -16062,9 +17395,9 @@ function stepTraffic(dt, scrollPx) {
                     }
                 }
             }
-            if (adx >= tHalfW || ady >= tGapH) continue; // different lane / not overlapping
+            if (adx >= hw || ady >= gh) continue; // different lane / not overlapping
             const closing = Math.abs(a.speed - b.speed);
-            _resolveContact(a, b, dt, a.x - b.x, a.y - b.y, tHalfW, tGapH); // inelastic shunt: trailing car settles + knocks the leader forward
+            _resolveContact(a, b, dt, a.x - b.x, a.y - b.y, hw, gh); // inelastic shunt: trailing car settles + knocks the leader forward
             const cf = Math.min(1, closing / (c.maxSpeed * TRAFFIC_HIT_REF_FRAC));
             // NO sparks for a civilian↔civilian shunt (by design): particle crashes are reserved for hits
             // involving the PLAYER, a RIVAL, or a COP — background traffic settling is physics, not drama.
@@ -16101,7 +17434,10 @@ function stepTraffic(dt, scrollPx) {
     });
     let _offN = 0;   // ADR 179: bubble cars beyond the ring, outside the ring's cap and inside the bubbles' own
     _tpS = _tpAdd('traf3Contacts', _tpS);
-    if (_bubOn) for (let tcI = 0, tcA = state.traffic; tcI < tcA.length; tcI++) { const tc = tcA[tcI]; if (tc._bub && _offRingY(tc.y)) _offN++; }
+    let _farN = 0, _farTopY = 1e9, _farNearY = -1e9;   // Amendment 9: far cars beyond the ring (outside both caps), the farthest's row and the nearest's
+    if (_bubOn) for (let tcI = 0, tcA = state.traffic; tcI < tcA.length; tcI++) { const tc = tcA[tcI];
+        if (tc._far) { if (tc.y < _farTopY) _farTopY = tc.y; if (tc.y > _farNearY) _farNearY = tc.y; if (_offRingY(tc.y)) _farN++; }
+        else if (tc._bub && _offRingY(tc.y)) _offN++; }
 
     if (state.endless && !state.cruise) {                // passes → upgrade meter (run-scoped roguelite build; cruise has no grind)
         const due = Math.floor(state.passed / ENDLESS_PASSES_PER_UPG);
@@ -16127,14 +17463,15 @@ function stepTraffic(dt, scrollPx) {
         const behind = state.raceWatching && state.speed < c.maxSpeed * TRAFFIC_SPEED_MIN_FRAC;
         const flowPx = behind ? (c.maxSpeed * (TRAFFIC_SPEED_MIN_FRAC + TRAFFIC_SPEED_MAX_FRAC) / 2 - state.speed) * dt * SCROLL_MULTIPLIER : Math.abs(scrollPx);
         state.trafFeedCD -= flowPx;   // reversing: ground covered — a negative scrollPx would GROW the cooldown and stall the feed permanently
-        if (target > 0 && state.trafFeedCD <= 0 && state.traffic.length - _offN < simRingTune.cap) {
+        if (target > 0 && state.trafFeedCD <= 0 && state.traffic.length - _offN - _farN < simRingTune.cap
+            && !(_farOn && !behind && _farNearY > topMargin - (_fHi - _fLo) / target * simRingTune.feedGap)) {   // Amendment 9: a far car is on its way in
             let visible = 0;
             for (let tcI = 0, tcA = state.traffic; tcI < tcA.length; tcI++) { const tc = tcA[tcI]; if (tc.y >= _fLo && tc.y <= _fHi && !tc._ss && !tc._exCop) visible++; } // maintain the count in the constant feed window around the car
             if (visible < target) {
                 trafficSpawn.next = 0; // fire the seeded spawn NOW (still seed-picks lane/speed + anti-stacks)
                 const before = state.traffic.length;
                 const bornY = behind ? Math.min(MAX_GAME_ROWS - 1, off - TRAFFIC_SIZE_H) : undefined;   // from behind, the lane is picked on the road where the car is born
-                trySpawnTraffic(trafficSpawn, state.traffic, scrollPx, behind ? roadAt(Math.round(bornY)) : roadAt(0), _trafDiff, c.maxSpeed, simRingTune.cap + _exited + _offN, _power, _buildSpawnBlockers(), bornY);
+                trySpawnTraffic(trafficSpawn, state.traffic, scrollPx, behind ? roadAt(Math.round(bornY)) : roadAt(0), _trafDiff, c.maxSpeed, simRingTune.cap + _exited + _offN + _farN, _power, _buildSpawnBlockers(), bornY);
                 if (state.traffic.length > before) state.trafFeedCD = (_fHi - _fLo) / target * simRingTune.feedGap; // spaced by the in-window gap → no clumping
             }
         }
@@ -16162,6 +17499,24 @@ function stepTraffic(dt, scrollPx) {
             const before = state.traffic.length;
             trySpawnTraffic(_bubSpawn, state.traffic, 0, _roadSegAt(Math.round(bornY)), _trafDiff, c.maxSpeed, before + 1, _power, _buildSpawnBlockers(), bornY, rng.offTraffic);
             if (state.traffic.length > before) { state.traffic[before]._bub = true; _offN++; rv._bubCD = gap; }
+        }
+    }
+    // ADR 253 Amendment 9: THE FAR FEED. The far zone holds the ring's cars-per-row; a car is born one (rolled) spacing
+    // beyond the farthest one once that leaves room before the far end, so the zone fills outward at a race's start and
+    // from its far end, inside the haze, afterwards.
+    if (_farOn && !_ghostActive) {
+        const target = _feedScale === 1 ? effTrafficMax() : Math.round(effTrafficMax() * _feedScale);
+        const span = topMargin - _farLo, want = Math.min(FAR_TRAFFIC_CAP, Math.round(target * span / (_fHi - _fLo)));
+        if (want > 0 && _farN < want) {
+            if (!(state.farGap > 0)) state.farGap = span / want * (0.5 + rng.offTraffic());
+            const bornY = (_farTopY > 1e8 ? topMargin - 80 : _farTopY) - state.farGap;
+            if (bornY >= _farLo) {
+                _farSpawn.next = 0;
+                const before = state.traffic.length;
+                trySpawnTraffic(_farSpawn, state.traffic, 0, _roadSegAt(Math.round(bornY)), _trafDiff, c.maxSpeed, before + 1, _power, _buildSpawnBlockers(), bornY, rng.offTraffic);
+                if (state.traffic.length > before) { const tc = state.traffic[before]; tc._bub = true; tc._far = true; }
+                state.farGap = 0;   // roll again either way: a refused birth (a narrow road, a car in the lane) tries a new spacing
+            }
         }
     }
     _tpAdd('trafFeed', _tpS);
@@ -16707,7 +18062,7 @@ function _wmMark(slot, x, y, w, op, ci, last, i, soloH) {
     const R = _wmS - _wmOrg, h = w / 2, prev = last ? last[i] : null;
     let x0, y0, x1, y1, x2, y2, x3, y3, linked = false, nx = 0, ny = 0;
     if (prev) {
-        const ddx = prev.x - x, ddy = prev.y + R - y, len = Math.hypot(ddx, ddy);
+        const ddx = prev.x - x, ddy = prev.y + R - y, len = hyp2(ddx, ddy);
         if (len >= 0.5 && len <= biteTune.linkMax) {
             nx = ddy / len; ny = -ddx / len;
             let pnx = prev.n ? prev.nx : nx, pny = prev.n ? prev.ny : ny;
@@ -16810,7 +18165,7 @@ function _wmRender(ox) {
 }
 function _linkMark(m, prev) {
     if (!prev) return;
-    const ddx = prev.x - m.x, ddy = prev.y - m.y, len = Math.hypot(ddx, ddy);
+    const ddx = prev.x - m.x, ddy = prev.y - m.y, len = hyp2(ddx, ddy);
     if (len < 0.5 || len > biteTune.linkMax) return;    // a degenerate quad (a NaN normal) or a real gap — start a new strip
     let nx = ddy / len, ny = -ddx / len;
     let pnx = prev.nx != null ? prev.nx : nx, pny = prev.nx != null ? prev.ny : ny;
@@ -16862,7 +18217,7 @@ function _layCarMarks(carX, carY, heading, intensity, last, opMul = 1) {
 // advance by the PLAYER's forward scroll: right while everyone runs at about your pace up the road, and nothing at all
 // once you are stopped — a car shoved broadside laid no rubber, and neither did a rival or a cruiser locking up beside
 // you. One rule for every car: px up the road and px across it, this step.
-const _groundPx = (upUnits, latPx, dt) => Math.hypot((upUnits || 0) * SCROLL_MULTIPLIER, latPx || 0) * dt;
+const _groundPx = (upUnits, latPx, dt) => hyp2((upUnits || 0) * SCROLL_MULTIPLIER, latPx || 0) * dt;
 // The player's marks. Called from the race tick, and from the race-end loop while a DNF's car is still on the road.
 function _layPlayerMarks(dt) {
     // Tire marks — every TIRE_MARK_INTERVAL px of forward scroll, when
@@ -17285,7 +18640,7 @@ function _smokeAtlasBake() {
             for (let i = 0; i < bl.length; i += 4) { const dx = u - bl[i], dy = w - bl[i + 1]; sum += bl[i + 3] * Math.exp(-(dx * dx + dy * dy) / (2 * bl[i + 2] * bl[i + 2])); }
             const n = vn(u * 5, w * 5) * 0.65 + vn(u * 11 + 3.7, w * 11 + 1.3) * 0.35;
             // a long, soft window and a gentle saturation: a steep one made a plateau with an edge — a disc again
-            const rr = Math.hypot(u - 0.5, w - 0.5), q = Math.min(1, Math.max(0, (0.345 - rr) / 0.24)), win = q * q * (3 - 2 * q);
+            const rr = hyp2(u - 0.5, w - 0.5), q = Math.min(1, Math.max(0, (0.345 - rr) / 0.24)), win = q * q * (3 - 2 * q);
             D[y * S + x] = Math.min(1, (1 - Math.exp(-1.1 * sum)) * win * (0.5 + 0.8 * n));
         }
         const ox = (cell & 1) * S, oy = (cell >> 1) * S;
@@ -17439,9 +18794,13 @@ const HAZARD_COL = rgbHex(255, 176, 38);                                        
 // `sc` = the car's SPRITE scale (Road Trip's `wonder` stage sizes cars; 1 everywhere else). It has to
 // multiply the corner OFFSETS as well as the bulb radius, or a cathedral-sized car wears its blinkers
 // somewhere inside its own bodywork and a toy car wears them out in the road.
-function _drawBlinkers(cx, cy, heading, side, sc = 1) {
+const _sprLong = (spr) => (spr && spr._szLong) || 1;   // ADR 296: a sized car's lamps sit at its own ends (1 for every other car)
+function _drawBlinkers(cx, cy, heading, side, sc = 1, spr = null) {
+    // ADR 257 Amendment: a car wearing its model blinks in the model's tail lamps (_mlCar reads the stamp); the flat
+    // bulbs are the 2D car's corners, on the road under a model
+    if (spr && tiltTune.modelHaz && _mlModelled(spr)) { spr._hzZ = side === 0 ? 2 : side; spr._hzF = _tmStamp; return; }
     const co = Math.cos(heading), sn = Math.sin(heading);
-    const lx = BASE_CAR.w * 0.34 * sc, ly = BASE_CAR.h * 0.40 * sc, r = 2.6 * sc; // rear-corner offsets in the car's frame (+y = the tail)
+    const lx = BASE_CAR.w * 0.34 * sc, ly = BASE_CAR.h * 0.40 * sc * _sprLong(spr), r = 2.6 * sc; // rear-corner offsets in the car's frame (+y = the tail)
     for (let s = -1; s <= 1; s += 2) {
         if (side !== 0 && s !== side) continue;                                 // turn signal → only the signaling side
         const px = cx + (s * lx) * co - ly * sn, py = cy + (s * lx) * sn + ly * co;
@@ -17465,11 +18824,11 @@ function renderHazards() {
     // practice — it only oscillates on the `wonder` stage, over ~29 s, and a cruising player never
     // shows hazards at all.)
     if (!state.cruise && (state.gas <= 0 || state.wrecked))                     // player: dead engine → hazards until refuelled/repaired
-        _drawBlinkers(state.carX + ox, carY(), state.heading + (state._physAng || 0), 0, carSprite.scale.x);
+        _drawBlinkers(state.carX + ox, carY(), state.heading + (state._physAng || 0), 0, carSprite.scale.x, playerSprite);
     if ((rivalPitTune.on || rivalDmg.on) && state.rivals) for (const rv of state.rivals) // rivals: broken-down hazards (wrecked / dry / timed-out — all default)
-        if (rv.live && _rivalDead(rv)) _drawBlinkers(rv.carX + ox, rv.y, rv.heading + (rv._physAng || 0), 0, rv.sprite ? rv.sprite.scale.x : 1);
+        if (rv.live && _rivalDead(rv)) _drawBlinkers(rv.carX + ox, rv.y, rv.heading + (rv._physAng || 0), 0, rv.sprite ? rv.sprite.scale.x : 1, rv.sprite);
     for (const tc of state.traffic) if (tc.signal && tc.sprite && tc.sprite.visible) // traffic: a turn signal, on the side it's moving to
-        _drawBlinkers(tc.x + ox, tc.y, (tc.heading || 0) + (tc._physAng || 0), tc.signal < 0 ? -1 : 1, tc.sprite.scale.x);
+        _drawBlinkers(tc.x + ox, tc.y, (tc.heading || 0) + (tc._physAng || 0), tc.signal < 0 ? -1 : 1, tc.sprite.scale.x, tc.sprite);
 }
 
 // ── THE FANS AT THE FINISH (ADR 132, #123; default on, `?fans=0` off) ───────────────────────────────────────────────
@@ -17574,8 +18933,9 @@ function _noseBlocker(a, len, parkedOnly) {
         const dx = b.x - a.x, dy = b.y - a.y;
         const d = dx * sn - dy * cs, side = dx * cs + dy * sn;   // forward = (sin h, −cos h): y grows DOWN the screen, back down the road
         if (d <= 0 || d > len || Math.abs(side) > TRAFFIC_SIZE_W + 4) continue;
-        if (!best || d < best.d) best = { d, side, along: ((b.latVel || 0) * sn + (b.speed || 0) * SM * cs) / SM };
+        if (!best || d < best.d) best = { d, side, b, along: ((b.latVel || 0) * sn + (b.speed || 0) * SM * cs) / SM };
     }
+    if (best) best.d -= _szL(a, TRAFFIC_SIZE_H / 2) + _szL(best.b, TRAFFIC_SIZE_H / 2);   // ADR 296: as if both were standard cars, so the callers' gaps hold
     return best;
 }
 function _fanList(key, texN) {
@@ -17596,8 +18956,9 @@ function _fanList(key, texN) {
             const side = sea ? -sea : (rnd() < 0.5 ? -1 : 1), parallel = rnd() < 0.25;
             const rot = parallel ? (rnd() < 0.5 ? 0 : Math.PI) : side * -(Math.PI / 2) + (rnd() - 0.5) * 1.1;   // nose-in toward the road, or pulled over along it
             const c = Math.abs(Math.cos(rot)), sn = Math.abs(Math.sin(rot));
-            const half = (c * BASE_CAR.h + sn * BASE_CAR.w) / 2, latH = (sn * BASE_CAR.h + c * BASE_CAR.w) / 2;
-            const lat = (rnd() < 0.3 ? BASE_CAR.h + fansTune.gap : 0) + latH;   // centre's distance past edgeGap
+            const cl = BASE_CAR.h * _szMaxL, cw = BASE_CAR.w * _szMaxW;   // ADR 296: the largest car's, for the one parked here is picked below
+            const half = (c * cl + sn * cw) / 2, latH = (sn * cl + c * cw) / 2;
+            const lat = (rnd() < 0.3 ? cl + fansTune.gap : 0) + latH;   // centre's distance past edgeGap
             // The approach to the line stays empty: no part of a car within `clear` rows on the race side (a run-wide
             // finish would put you on top of one). The centre is drawn from the range either side of that gap, so the
             // gap costs no tries.
@@ -17628,6 +18989,7 @@ function renderFans(dt) {
         const hox = _oxDraw();
         for (const tc of state.traffic) {
             if (!tc.hazards || !tc.sprite || !tc.sprite.visible) continue;
+            if (tiltTune.modelHaz && _mlModelled(tc.sprite)) { tc.sprite._hzZ = 3; tc.sprite._hzF = _tmStamp; continue; }   // ADR 257 Amendment: all four of the model's own lamps blink (3 = the head lamps too)
             _fanLamps(tc.x + hox, tc.y, tc.sprite.rotation, false, 2.4, HAZARD_COL, 0.9);
             _fanLamps(tc.x + hox, tc.y, tc.sprite.rotation, true, 1.9, HAZARD_COL, 0.9);
         }
@@ -17656,6 +19018,11 @@ function renderFans(dt) {
         tc._fanHead = head; tc._fanHaz = !!tc.parked && (cheering || f.idle);   // read by updateNightLighting's fans pass (the night glow)
         if (!tc.sprite || !tc.sprite.visible) continue;
         const x = tc.x + ox, rot = tc.sprite.rotation;
+        if (tiltTune.modelHaz && _mlModelled(tc.sprite)) {   // ADR 257 Amendment: a fan's model flashes its own head lamps and blinks its own tail lamps
+            if (head) { tc.sprite._fhA = head; tc.sprite._fhF = _tmStamp; }
+            if (tc._fanHaz && _blinkOn) { tc.sprite._hzZ = 2; tc.sprite._hzF = _tmStamp; }
+            continue;
+        }
         if (head) _fanLamps(x, tc.y, rot, true, 2.8, C_FAN_HEAD, head);
         if (tc._fanHaz && _blinkOn) _fanLamps(x, tc.y, rot, false, 2.4, HAZARD_COL, cheering ? env : 0.9);
     }
@@ -17680,6 +19047,83 @@ function renderFans(dt) {
 // Items layer is shared by state.gas cans, state.wrenches, state.cash bodies, and the rect parts
 // of pit/state.gas signs (post + face). Sign text + state.cash "$" live in signsLayer above.
 const itemsLayer = new Container(); // pooled, pre-baked item Sprites (see bakeItemTextures / renderItems)
+// ⭐ A PICKUP IS EASY TO SEE (ADR 237 Amendment 12, #315; default on, `?glimmer=0` = as before): cash, gas cans and wrenches
+// get a soft shadow on the road, a shine that sweeps across them, and standing up at night in 3D their own light.
+//   shadow / flat: the opacity of a standing (3D) and a flat (2D) one's shadow · w × h: the standing one's foot, road px
+//   tall, maxLen: the height that throws the standing one's (× the sun's reach, _castNow) and its longest · hover, maxDrop: the same for
+//   the flat one, which floats: its shadow moves off it instead of growing. No sun (night, a grey sky): both lie straight under it
+//   period / sweep: seconds between two shines, and how long one takes
+//   night: how far the picture is lifted to full light in full dark (the flat ones' own is nightGlowTune.itemSelf)
+// Everything is drawn once at boot. A frame costs one small sprite a pickup on the road and one on the picture, and the
+// shine is a change of frame inside one texture: nothing is redrawn.
+const glimTune = { on: _qsp.get('glimmer') !== '0', shadow: 0.8, flat: 0.6, w: 40, h: 18, tall: 9, maxLen: 46, hover: 5, maxDrop: 16, period: 2.4, sweep: 0.5, night: 0.6 };
+const itemShadeLayer = new Container(); itemShadeLayer.label = 'itemShadeLayer';   // the shadows: on the road, under every car
+const GLIM_FRAMES = 12;             // frame 0 is empty: what a pickup wears between two shines, and a sign always
+/** @type {Map<any, any[]>} */ const _glimTex = new Map();   // a picture → its shine's frames
+/** @type {Map<any, any>} */ const _shadeFor = new Map();     // a picture → its own shape, black and blurred: the flat one's shadow
+let _glimNone = Texture.EMPTY, _shadeTex = Texture.EMPTY;
+/** @type {any[]} */ const _shadeFree = [];
+let _shadeN = 0;
+function _bakeGlimmer(pics) {
+    const C = 72, cv = document.createElement('canvas'); cv.width = C * GLIM_FRAMES; cv.height = C * pics.length;
+    const g = cv.getContext('2d'), one = document.createElement('canvas'); one.width = one.height = C;
+    const o = one.getContext('2d');
+    pics.forEach((tex, r) => {
+        const src = /** @type {HTMLCanvasElement} */ (app.renderer.extract.canvas(tex)), W = src.width, H = src.height;
+        for (let f = 1; f < GLIM_FRAMES; f++) {   // the picture's own shape, filled with a slanted band of light that has moved on a step
+            const at = -0.25 + 1.5 * f / GLIM_FRAMES, gr = o.createLinearGradient(0, H * 0.15, W, H * 0.85);
+            const stop = (t, a) => gr.addColorStop(Math.max(0, Math.min(1, t)), `rgba(255,255,255,${a})`);
+            stop(at - 0.16, 0); stop(at, 0.95); stop(at + 0.16, 0);
+            o.globalCompositeOperation = 'copy'; o.drawImage(src, 0, 0);
+            o.globalCompositeOperation = 'source-in'; o.fillStyle = gr; o.fillRect(0, 0, C, C);
+            g.drawImage(one, f * C, r * C);
+        }
+        const P = 8, cs = document.createElement('canvas'); cs.width = W + 2 * P; cs.height = H + 2 * P;
+        o.globalCompositeOperation = 'copy'; o.drawImage(src, 0, 0); o.globalCompositeOperation = 'source-in'; o.fillStyle = '#000'; o.fillRect(0, 0, C, C);
+        const sc = cs.getContext('2d'); sc.filter = 'blur(3px)'; sc.drawImage(one, P, P);   // where blur is missing: a hard shape
+        const ss = Texture.from(cs).source; ss.resize(cs.width / 2, cs.height / 2, 2); _shadeFor.set(tex, new Texture({ source: ss }));
+    });
+    const base = Texture.from(cv).source; base.resize(cv.width / 2, cv.height / 2, 2);   // drawn at 2×, like the pictures
+    _glimNone = new Texture({ source: base, frame: new Rectangle(0, 0, 2, 2) });
+    pics.forEach((tex, r) => _glimTex.set(tex, Array.from({ length: GLIM_FRAMES }, (_, f) => f ? new Texture({ source: base, frame: new Rectangle(f * C / 2, r * C / 2, tex.width, tex.height) }) : _glimNone)));
+    const sh = document.createElement('canvas'); sh.width = sh.height = 64;
+    const s = sh.getContext('2d'), rg = s.createRadialGradient(32, 32, 4, 32, 32, 32);
+    rg.addColorStop(0, 'rgba(0,0,0,1)'); rg.addColorStop(0.55, 'rgba(0,0,0,0.7)'); rg.addColorStop(1, 'rgba(0,0,0,0)');
+    s.fillStyle = rg; s.fillRect(0, 0, 64, 64);
+    _shadeTex = Texture.from(sh);
+    for (const m of [_glimTex, _shadeFor]) m.set(_itemTex.cash, m.get(_itemTex.cashUp));   // the flat bill is the same shape
+}
+function _nextShade(tex, x, y) {
+    let s = _shadeFree[_shadeN];
+    if (!s) { s = _shadeFree[_shadeN] = new Sprite(_shadeTex); s.anchor.set(0.5); itemShadeLayer.addChild(s); }
+    _shadeN++;
+    if (s.texture !== tex) s.texture = tex;
+    s.position.set(x, y);
+    if (!s.visible) s.visible = true;
+    return s;
+}
+// Standing (3D): a soft round one at its foot, stretched away from the sun as a car's is (`sweep`). Flat (2D): the picture's own
+// shape, moved away from the sun. Both read _cast, which renderItems brings up to date once a frame.
+function _placeShade(x, y) {
+    const G = glimTune, C = _cast, s = _nextShade(_shadeTex, x, y), dx = C.dx, dy = C.dy;
+    const len = Math.min(G.maxLen, G.tall * C.reach) * C.up, f = len / (2 * hyp2(G.w / 2 * dx, G.h / 2 * dy));   // the stretch beyond 1
+    const kx = G.w / 64, ky = G.h / 64, m = f * dx * dy;
+    s.alpha = G.shadow * (1 - 0.35 * len / G.maxLen);
+    _shMat.set((1 + f * dx * dx) * kx, m * kx, m * ky, (1 + f * dy * dy) * ky, x + dx * len / 2, y + dy * len / 2);
+    _shSetMatrix(s, _shMat);
+}
+function _placeShadeFlat(it) {
+    const G = glimTune, C = _cast, d = Math.min(G.maxDrop, G.hover * C.reach) * C.up;
+    const s = _nextShade(_shadeFor.get(it.texture) || _shadeTex, it.x + C.dx * d, it.y + C.dy * d);
+    s.alpha = G.flat; s.rotation = 0; s.scale.copyFrom(it.scale); s.skew.copyFrom(it.skew);   // ROAD TRIP's sizes and shear, as the picture has
+}
+// The shine a picture wears now. Its place across the road sets its moment, so two side by side are out of step.
+function _glimFrame(tex, x) {
+    const F = _glimTex.get(tex);
+    if (!F || state.gameState !== 'playing') return _glimNone;
+    const t = ((state.raceElapsed || 0) + Math.abs(x) * 0.013) % glimTune.period;
+    return F[t < glimTune.sweep ? 1 + Math.floor(t / glimTune.sweep * (GLIM_FRAMES - 1)) : 0];
+}
 const signsLayer = new Container();
 // Additive "glow" copies of the sign writing (PIT/GAS/$), sitting just above
 // signsLayer inside gameplayLayer — so, like roadReflectiveLayer, the night
@@ -17695,21 +19139,24 @@ const _itemTex = {};
 const _itemSil = new Map();   // ADR 241 Amendment 5: item texture -> its white cut-out
 function bakeItemTextures() {
     perfNote('bakeItems');
-    const bake = (drawFn, ext) => {
+    const bake = (drawFn, ext, word = '') => {
         const S = Math.ceil(ext) * 2 + 4;            // square; ext = max half-extent of the art from (cx,cy)
-        const cont = new Graphics();
-        drawFn(cont, S / 2, S / 2);
+        const cont = new Container(), g = new Graphics();
+        drawFn(g, S / 2, S / 2); cont.addChild(g);
+        if (word) { const t = bmText(word, 14, C_CASH_BORDER, 0.5); t.position.set(S / 2, S / 2); cont.addChild(t); }
         const rt = RenderTexture.create({ width: S, height: S, resolution: 2 });
         app.renderer.render({ container: cont, target: rt });
-        cont.destroy();
+        cont.destroy({ children: true });
         return rt;
     };
     _itemTex.gasCan  = bake(drawGasCan, 14);
     _itemTex.wrench  = bake(drawWrench, 16);
     _itemTex.cash    = bake(drawCash, 15);
+    _itemTex.cashUp  = bake(drawCash, 15, '$');   // the standing bill (3D): its $ is printed on it. Flat, the $ is a word laid over the bill (renderItemTexts)
     _itemTex.pitSign = bake(drawPitSign, 48); // board + the post that drops ~46px below (cx,cy)
     _itemTex.gasSign = bake(drawGasSign, 48);
     _itemTex.warnSign = bake(drawWarnSign, 48);
+    if (glimTune.on) _bakeGlimmer([_itemTex.gasCan, _itemTex.wrench, _itemTex.cashUp]);
     // ADR 241 Amendment 5: a white cut-out of each picture, for the weather over its lifted copy (_ioFog). A readback
     // (extract.canvas), so here at boot and never mid-race (#84).
     if (ITEMS_OVER && CARS_FULL) for (const k in _itemTex) {
@@ -17737,6 +19184,7 @@ function _placeItem(tex, x, y) {
     // collectable is still exactly where it was, whatever size it looks.
     _suitePose(s);
     _itemActive.push(s);
+    return s;
 }
 // Apply the suite's size + pose channels to any non-car display object (items, signs, bay flashes).
 // Restores itself: the `!== 1` / `skew.x` guards put a pooled sprite back when the stage lets go.
@@ -17775,10 +19223,15 @@ function renderItems() {
     // stood up like the signs"): the same billboard pass, with no post — the picture's foot on the ground where it lies.
     // Flat, they are laid on the road as ever. (Cash keeps its height march — except under ADR 256's ?flatwork=1, where it
     // stands up too, so the march has nothing left to draw but a closure's barriers.)
-    const pick = (tex, x, y) => { if (bb) _tiltSigns.push({ tex, x, y, label: '', item: true }); else _placeItem(tex, x, y); };
+    _shadeN = 0; if (glimTune.on) _castNow();
+    const pick = (tex, x, y) => { if (bb) { _tiltSigns.push({ tex, x, y, label: '', item: true }); if (glimTune.on) _placeShade(x, y); return; }
+        const it = _placeItem(tex, x, y); if (!glimTune.on) return;
+        _placeShadeFlat(it);
+        if (itemsLayer.renderable) { const f = _glimFrame(tex, x); if (f !== _glimNone) _placeItem(f, x, y); }   // no copies up (_ioPass): the shine lies on the picture itself
+    };
     for (const can of state.gasCans) if (can.y > cullLo && can.y < cullHi) pick(_itemTex.gasCan, can.x + ox, can.y);
     for (const wr of state.wrenches) if (wr.y > cullLo && wr.y < cullHi) pick(_itemTex.wrench, wr.x + ox, wr.y);
-    for (const cp of state.cashPiles) if (cp.y > cullLo && cp.y < cullHi) { if (tiltTune.flatwork) pick(_itemTex.cash, cp.x + ox, cp.y); else _placeItem(_itemTex.cash, cp.x + ox, cp.y); }
+    for (const cp of state.cashPiles) if (cp.y > cullLo && cp.y < cullHi) { if (tiltTune.flatwork) pick(bb ? _itemTex.cashUp : _itemTex.cash, cp.x + ox, cp.y); else _placeItem(_itemTex.cash, cp.x + ox, cp.y); }
 
     // Pit stop overlays (right side of road)
     for (const stop of state.pitStops) {
@@ -17824,6 +19277,7 @@ function renderItems() {
         const sp = _stopSignPos(stop, -1, winTop, winBot, ox);
         if (sp) { if (up) _tiltSigns.push({ tex: _itemTex.gasSign, x: sp.x, y: sp.y, label: 'GAS' }); else _placeItem(_itemTex.gasSign, sp.x, sp.y); }
     }
+    for (let i = _shadeN; i < _shadeFree.length; i++) if (_shadeFree[i].visible) _shadeFree[i].visible = false;
     _svFlush();   // ADR 231 (?onebuild=1)
 }
 
@@ -17844,7 +19298,9 @@ function renderTraffic() {
         spr.y = tc.y;
         spr.rotation = (tc.heading || 0) + (tc._physAng || 0); // the driven heading, integrated in stepTraffic §1 (+ ?phys contact spin)
         const ws = wonderScale(tc);                           // ROAD TRIP `wonder` stage (1 everywhere else)
-        if (ws !== 1 || spr.scale.x !== 1) spr.scale.set(ws);  // the !== 1 guard is the RESTORE: pooled sprites outlive the stage, so a shrunk one must be put back
+        const sz = tc.sz; spr._szLong = sz ? sz.l / sz.w : 1;   // ADR 296: the sprite's scale is the car's size; _szLong = how much more it is stretched along than across (the lamps and blinkers read it)
+        if (sz) spr.scale.set(ws * sz.w, ws * sz.l);
+        else if (ws !== 1 || spr.scale.x !== 1 || spr.scale.y !== 1) spr.scale.set(ws);  // the !== 1 guard is the RESTORE: pooled sprites outlive the stage, so a shrunk one must be put back
         if (!chaosPose(spr, tc) && spr.skew.x) spr.skew.set(0, 0); // …and the same restore for the finale's shear
     }
 }
@@ -17938,6 +19394,12 @@ function randomRivalName(used) {
 //           shakes this driver, and the half-life in seconds it takes to settle. A slick road holds it nervous at
 //           moodTune.nerves.slick × this gain (the rookie most). nervesGain is ALSO the composure dial for the pace-side
 //           knock (the contact-rattle accrual) in the Rivals race: one composure (round 5); THE LAW and the tutorial keep `rattle`.
+//   t2      THE TEMPER's three numbers (ADR 283, mood2Tune): rest = where this driver sits when nothing is happening
+//           (-1 furious .. +1 confident); boil = × every push down except the sting's; cool = × the pull back to rest.
+//           They stand in for frus / cool, which the old moods (?mood2=0, THE LAW, the tutorial) still read. First cut
+//           2026-12-07: five rows carry their old frus / cool and the resting points of the first runs; ORANGE is
+//           redrawn (it was 0.00 / 1.6 / 0.5 and sat furious for whole races): it flares hardest of anyone and comes
+//           back in seconds. What it holds onto is the grudge, not the flare.
 //   split   lane-split eagerness: the stuck-patience divisor (0 = never threads a seam).
 //   carry   ± on the corner craft-lean input (cornerTune.carry lerp) — how much speed they trust into a
 //           bend when the surface binds (slick/snow; a dry road rarely asks).
@@ -17948,12 +19410,12 @@ function randomRivalName(used) {
 // the verge. It is deliberately the axis that most looks like SKILL rather than luck — you can watch the
 // rookie miss the same corner the champion took tidily, which is exactly the tell a persona should give.
 const RIVAL_CAST = [
-    { name: 'Ace Hornet',      persona: { pace: +0.002, defend: 1.35, rattle: 0.6, appetite: 0.70, frus: 0.5, cool: 1.5, desp: 1.2, sting: 1.4, stingT: 10, grudgeGain: 0.5, grudgeT: 75,  feudRaces: 2, nervesGain: 0.5, nervesT: 6,  temper: { rest: 0.70, trigger: 0.30, response: 0.45, ceiling: 1 }, split: 1.0,  carry: 0,     sight: 1.25, prof: { hold: 1.15 } } },                                              // rank 0 · RED — the champion: ice-cold, guards the lead hard, shrugs frustration off (slow to boil, quick to cool) but hates losing. Keeps the bumper manner until it's desperate — or until it's blown past: being shown up stings it hard
-    { name: 'Piston Panther',  persona: { pace: +0.001, defend: 1.1,  rattle: 1.7, appetite: 1.00, frus: 1.6, cool: 0.5, desp: 1.0, sting: 1.5, stingT: 15, grudgeGain: 1.6, grudgeT: 450, feudRaces: 5, nervesGain: 0.3, nervesT: 4,  temper: { rest: 0.60, trigger: 0.10, response: 1.20, ceiling: 1 }, split: 1.6,  carry: +0.05, sight: 0.75, prof: { gapW: 0.85, hardGap: 0.85, impatience: 1.5, hold: 0.85 } } }, // rank 1 · ORANGE — the hothead: threads gaps that barely exist, carries a temper (quick to boil, slow to cool). Full charge, always — its moods show as #7 lunges, and a blow-by keeps it lunging longest
-    { name: 'Dash Cobra',      persona: { pace: -0.002, defend: 0.7,  rattle: 1.0, appetite: 0.72, frus: 1.4, cool: 1.6, desp: 0.8, sting: 1.0, stingT: 4,  grudgeGain: 0.8, grudgeT: 110, feudRaces: 2, nervesGain: 1.0, nervesT: 10, temper: { rest: 0.72, trigger: 0.15, response: 0.50, ceiling: 1 }, split: 2.4,  carry: 0,     sight: 0.95, prof: { hold: 0.6, impatience: 1.4, gapW: 0.9 } } },                  // rank 2 · YELLOW — the opportunist: down on cruise, lives in the seams — darty, decisive, first into any gap. Boils fast and drops it fast — a blow-by included
-    { name: 'Octane Greyhound',persona: { pace: +0.002, defend: 1.2,  rattle: 0.45, appetite: 0.65, frus: 0.4, cool: 1.2, desp: 0.5, sting: 0.4, stingT: 4,  grudgeGain: 0.6, grudgeT: 170, feudRaces: 3, nervesGain: 0.3, nervesT: 5,  temper: { rest: 0.65, trigger: 0.40, response: 0.25, ceiling: 0.85 }, split: 0.5,  carry: +0.03, sight: 1.20, prof: { hold: 1.5, impatience: 0.6 } } },                             // rank 3 · GREEN — the metronome: committed lines, unshakeable after contact, never darts — grinds you down. Every mood moves it little: it keeps its bumper manner longest, and a blow-by barely registers
-    { name: 'Bandit Barracuda',persona: { pace: 0,      defend: 1.8,  rattle: 0.8, appetite: 0.70, frus: 0.6, cool: 1.0, desp: 1.0, sting: 0.9, stingT: 7.5, grudgeGain: 1.2, grudgeT: 340, feudRaces: 4, nervesGain: 0.8, nervesT: 8,  temper: { rest: 0.70, trigger: 0.30, response: 0.35, ceiling: 1 }, split: 0.6,  carry: 0,     sight: 1.00, prof: { gapW: 1.1, hold: 1.3 } } },                                   // rank 4 · PURPLE — the guard dog: not quick, but covers CLOSING cars far above its station — the hardest pass per mph. Resists frustration
-    { name: 'Vapor Tiger',     persona: { pace: -0.001, defend: 0.5,  rattle: 2.0, appetite: 0.50, frus: 1.0, cool: 0.8, desp: 1.5, sting: 1.1, stingT: 7.5, grudgeGain: 0.6, grudgeT: 110, feudRaces: 3, nervesGain: 1.6, nervesT: 20, temper: { rest: 0.50, trigger: 0.10, response: 0.45, ceiling: 1 }, split: 0.25, carry: -0.08, sight: 0.60, prof: { gapW: 1.15, hardGap: 1.2, hold: 1.4, impatience: 0.5, restraintY: 1.15 } } }, // rank 5 · PINK — the rookie: big cushions, ponderous commitment, rattles hard and long, backs out of slick corners. At rest it eases off behind civilians and lifts behind a bumper (its restraintY and hardGap cushions); desperation turns into rookie lunges, and so does being blown past
+    { name: 'Ace Hornet',      persona: { pace: +0.002, defend: 1.35, rattle: 0.6, appetite: 0.70, frus: 0.5, cool: 1.5, desp: 1.2, sting: 1.4, stingT: 10, grudgeGain: 0.5, grudgeT: 75,  feudRaces: 2, nervesGain: 0.5, nervesT: 6,  temper: { rest: 0.70, trigger: 0.30, response: 0.45, ceiling: 1 }, t2: { rest: 0.50, boil: 0.5, cool: 1.5 }, split: 1.0,  carry: 0,     sight: 1.25, prof: { hold: 1.15 } } },                                              // rank 0 · RED — the champion: ice-cold, guards the lead hard, shrugs frustration off (slow to boil, quick to cool) but hates losing. Keeps the bumper manner until it's desperate — or until it's blown past: being shown up stings it hard
+    { name: 'Piston Panther',  persona: { pace: +0.001, defend: 1.1,  rattle: 1.7, appetite: 1.00, frus: 1.6, cool: 0.5, desp: 1.0, sting: 1.5, stingT: 15, grudgeGain: 1.6, grudgeT: 450, feudRaces: 5, nervesGain: 0.3, nervesT: 4,  temper: { rest: 0.60, trigger: 0.10, response: 1.20, ceiling: 1 }, t2: { rest: 0.15, boil: 2.0, cool: 1.8 }, split: 1.6,  carry: +0.05, sight: 0.75, prof: { gapW: 0.85, hardGap: 0.85, impatience: 1.5, hold: 0.85 } } }, // rank 1 · ORANGE — the hothead: threads gaps that barely exist, carries a temper (quick to boil, slow to cool). Full charge, always — its moods show as #7 lunges, and a blow-by keeps it lunging longest
+    { name: 'Dash Cobra',      persona: { pace: -0.002, defend: 0.7,  rattle: 1.0, appetite: 0.72, frus: 1.4, cool: 1.6, desp: 0.8, sting: 1.0, stingT: 4,  grudgeGain: 0.8, grudgeT: 110, feudRaces: 2, nervesGain: 1.0, nervesT: 10, temper: { rest: 0.72, trigger: 0.15, response: 0.50, ceiling: 1 }, t2: { rest: 0.20, boil: 1.4, cool: 1.6 }, split: 2.4,  carry: 0,     sight: 0.95, prof: { hold: 0.6, impatience: 1.4, gapW: 0.9 } } },                  // rank 2 · YELLOW — the opportunist: down on cruise, lives in the seams — darty, decisive, first into any gap. Boils fast and drops it fast — a blow-by included
+    { name: 'Octane Greyhound',persona: { pace: +0.002, defend: 1.2,  rattle: 0.45, appetite: 0.65, frus: 0.4, cool: 1.2, desp: 0.5, sting: 0.4, stingT: 4,  grudgeGain: 0.6, grudgeT: 170, feudRaces: 3, nervesGain: 0.3, nervesT: 5,  temper: { rest: 0.65, trigger: 0.40, response: 0.25, ceiling: 0.85 }, t2: { rest: 0.60, boil: 0.4, cool: 1.2 }, split: 0.5,  carry: +0.03, sight: 1.20, prof: { hold: 1.5, impatience: 0.6 } } },                             // rank 3 · GREEN — the metronome: committed lines, unshakeable after contact, never darts — grinds you down. Every mood moves it little: it keeps its bumper manner longest, and a blow-by barely registers
+    { name: 'Bandit Barracuda',persona: { pace: 0,      defend: 1.8,  rattle: 0.8, appetite: 0.70, frus: 0.6, cool: 1.0, desp: 1.0, sting: 0.9, stingT: 7.5, grudgeGain: 1.2, grudgeT: 340, feudRaces: 4, nervesGain: 0.8, nervesT: 8,  temper: { rest: 0.70, trigger: 0.30, response: 0.35, ceiling: 1 }, t2: { rest: 0.40, boil: 0.6, cool: 1.0 }, split: 0.6,  carry: 0,     sight: 1.00, prof: { gapW: 1.1, hold: 1.3 } } },                                   // rank 4 · PURPLE — the guard dog: not quick, but covers CLOSING cars far above its station — the hardest pass per mph. Resists frustration
+    { name: 'Vapor Tiger',     persona: { pace: -0.001, defend: 0.5,  rattle: 2.0, appetite: 0.50, frus: 1.0, cool: 0.8, desp: 1.5, sting: 1.1, stingT: 7.5, grudgeGain: 0.6, grudgeT: 110, feudRaces: 3, nervesGain: 1.6, nervesT: 20, temper: { rest: 0.50, trigger: 0.10, response: 0.45, ceiling: 1 }, t2: { rest: 0.10, boil: 1.0, cool: 0.8 }, split: 0.25, carry: -0.08, sight: 0.60, prof: { gapW: 1.15, hardGap: 1.2, hold: 1.4, impatience: 0.5, restraintY: 1.15 } } }, // rank 5 · PINK — the rookie: big cushions, ponderous commitment, rattles hard and long, backs out of slick corners. At rest it eases off behind civilians and lifts behind a bumper (its restraintY and hardGap cushions); desperation turns into rookie lunges, and so does being blown past
 ];
 // THE COLOUR LANGUAGE, one definition. Rank → livery index → colour word: rank 0 is red (the ace), then
 // down the rainbow to the tail; the player alone wears blue (index 0). A field bigger than the palette
@@ -17971,7 +19433,7 @@ RIVAL_CAST.forEach((cm, rank) => { cm.rank = rank; cm.slot = slotOfRank(rank); }
 const CAST_CRAFT = { carry: +0.05, prof: { gapW: 0.85, hardGap: 0.85, impatience: 1.5, hold: 0.85 } };   // = orange's (rank 1) driving leans
 const CRAFT_SHARED = _qsp.get('craft') !== '0';
 if (CRAFT_SHARED) for (const cm of RIVAL_CAST) { cm.persona.carry = CAST_CRAFT.carry; cm.persona.prof = { ...CAST_CRAFT.prof }; }
-const PERSONA_NEUTRAL = { pace: 0, defend: 1, rattle: 1, appetite: 1, frus: 1, cool: 1, desp: 1, sting: 1, stingT: 7.5, grudgeGain: 1, grudgeT: 120, feudRaces: 3, nervesGain: 1, nervesT: 8, temper: null, split: 1, carry: 0, sight: 1, prof: null }; // appetite 1, no temper = full charge: cops always dominate (owner directive), and a runner's appetite is how hard it tries to get away
+const PERSONA_NEUTRAL = { pace: 0, defend: 1, rattle: 1, appetite: 1, frus: 1, cool: 1, desp: 1, sting: 1, stingT: 7.5, grudgeGain: 1, grudgeT: 120, feudRaces: 3, nervesGain: 1, nervesT: 8, temper: null, t2: null, split: 1, carry: 0, sight: 1, prof: null }; // appetite 1, no temper = full charge: cops always dominate (owner directive), and a runner's appetite is how hard it tries to get away
 const _personaOf = (rv) => (rv && rv.persona) || PERSONA_NEUTRAL; // perps, chasers, ranks past the cast, and the player-bot all drive neutral
 // Look a cast driver up the way you'd say it out loud: castOf('yellow') / castOf(2). Debug + any future
 // code that needs to name one — so nothing ever has to hard-code a display string to find a driver.
@@ -18100,6 +19562,7 @@ function windSteer(speed) {
 // the near field needs resolution, the far field only needs to know that something sharp is coming.
 const cornerTune = {
     on: true, step: 42, shed: 45, carry: [0.85, 1.0], everyN: 4,
+    late: _qsp.get('latebrake') !== '0', lateK: 0.8,   // ADR 285 step 2p (#295; DEFAULT since 2026-12-10, the owner's fold; ?latebrake=0 is the old planning): a RIVAL plans its slowing for a bend on lateK x the brakes it has (rivalTune.brake, 120) and not on `shed` (45), so it starts slowing 2.1x nearer the bend. The car and its brakes are unchanged; cops, civilians and the bot keep `shed`
     heading: true,       // price the STEADY-HEADING demand too, not just curvature (see the probe loop) — the fix for cars running wide on a steep diagonal
     headingMin: 0.06,    // ignore leans under ~3.4°: every road wanders a little and a driver should not brake for it
     vFloor: 60,          // the slowest corner worth planning for (units, ~33 mph) — sets how far ahead is "enough"
@@ -18110,16 +19573,36 @@ const cornerTune = {
 };
 // Rows of road this driver reads ahead: enough to shed from `top` to vFloor, scaled by the driver's own
 // SIGHT (see the cast). Pure — no state — so the player-bot, rivals and cops all size it the same way.
+const _CARRY_Q = +_qsp.get('carrymul') > 0 ? +_qsp.get('carrymul') : 1.15;   // ADR 285 step 2q (#295; 1.15 is the DEFAULT since 2026-12-10, the owner's fold; ?carrymul=1 is the old judgement): x on the bend a RIVAL's driver judges it can take (rivalTune.carryMul, on top of the difficulty's). The car's grip is unchanged: a driver that asks for more than the car holds runs wide. Measured with traffic: 1.3 is no faster than 1.15 and twice as many fail to finish
 function cornerLookRows(top, sight = 1) {
     const need = (top * top - cornerTune.vFloor * cornerTune.vFloor) / (2 * cornerTune.shed) * SCROLL_MULTIPLIER;
     return Math.max(cornerTune.lookMin, Math.min(cornerTune.lookMax, need * sight));
 }
 // `hold` (ADR 093): rad of lean the heading demand is priced at, exactly (slopeHoldAt); 0 = the 26° lock (slopeMaxAt).
-function cornerSpeedAhead(cyr, tires, surfaceGrip, carry, top, sight = 1, hold = 0) {
-    let vAllow = Infinity;
+const LOOKFIX = _qsp.get('lookfix') !== '0';     // ADR 276 (#283): every probe of the corner look-ahead reads the road. DEFAULT ON since 2026-12-04 (owner); `?lookfix=0` = the probes skipped, as before
+const LOOKSKIP = _qsp.get('lookskip') !== '0';   // …and with it off, a probe that cannot be read is skipped before its reads (`?lookskip=0` = the old order)
+const LOOKSEC = _qsp.get('looksec') !== '0';     // ADR 276 Amdt 2: a driver re-reads the road on a time in seconds, not a count of frames (`?looksec=0` = the frame count)
+const _lookStat = { probes: 0, skipped: 0, reads: 0 };
+// Is this driver due to re-read the road? `n` is the tuned interval in frames AT 60 A SECOND (cornerTune.everyN, civEveryN),
+// so the time is n / 60 s whatever the frame rate. The driver's own clock is summed from dt and a read is due each time it
+// crosses a multiple of the interval: at 60 that is the same frames the old counter picked (every n-th call), at 30 every
+// n/2-th. A first read (nothing cached) is always due and does not move the phase. ?looksec=0: the old frame counter on `kN`.
+function _lookDue(o, kN, first, n, dt) {
+    if (!LOOKSEC) { o[kN] = (o[kN] | 0) + 1; return first || o[kN] % n === 0; }
+    const clk = (o._lookClk || 0) + (dt > 0 ? dt : 1 / 60), k = Math.floor((clk + 1e-9) * 60 / n);   // a zero-length call (a race's setup step) counts as one 60th, as it counted one on the old counter
+    o._lookClk = clk;
+    if (k === (o._lookK | 0)) return first;
+    o._lookK = k;
+    return true;
+}
+let _csK = 0, _csD = 0, _csV = 0;   // of the last cornerSpeedAhead: what set its answer (0 nothing · 1 the lean of the road ahead · 2 a bend), how many rows ahead that point is, and the speed it can be taken at there (telemetry, ADR 285)
+function cornerSpeedAhead(cyr, tires, surfaceGrip, carry, top, sight = 1, hold = 0, shedOv = 0) {
+    _lookStat.reads++;
+    let vAllow = Infinity; _csK = 0;
     if (!(top > MIN_SPEED + 2)) return vAllow;
     cyr = Math.round(cyr);
-    const shed = newgripTune.on ? cornerTune.shed * _ngBrake(surfaceGrip) : cornerTune.shed;   // ADR 184: on a slick road the brakes shed less, so the driver lifts earlier
+    const _shed0 = shedOv > 0 ? shedOv : cornerTune.shed;   // ?latebrake=1 (ADR 285 step 2p): a racer plans on the brakes it has
+    const shed = newgripTune.on ? _shed0 * _ngBrake(surfaceGrip) : _shed0;   // ADR 184: on a slick road the brakes shed less, so the driver lifts earlier
     const kFlat = _planBody ? _kDrivableDyn(top, tires, surfaceGrip) : kDrivable(top, tires, surfaceGrip);   // ADR 154              // holdable flat out at this driver's top → no lift anywhere it's below this
     const look = cornerLookRows(top, sight);
     // ⚠ GEOMETRIC STEP. A fixed 42-row spacing over a 4× longer sight would be 4× the probes, and each probe
@@ -18127,9 +19610,14 @@ function cornerSpeedAhead(cyr, tires, surfaceGrip, carry, top, sight = 1, hold =
     // the total near what it always was (~11 probes vs 10) while quadrupling how far ahead the driver reads:
     // a corner 1500 rows out only has to be NOTICED, and it gets re-probed at full resolution as it nears.
     for (let d = cornerTune.step, st = cornerTune.step; d <= look; d += st, st = Math.min(cornerTune.stepMax, st * cornerTune.stepGrow)) {
-        const row = cyr - d;
+        // ADR 276 (#283): past the first probe d is fractional, and a fractional row inside the ring reads as nothing.
+        // The row is rounded so the probe reads the road. Under ?lookfix=0 the probe is skipped as before, but before the
+        // three reads are made (a failed fractional index is a slow read), not after.
+        const row = LOOKFIX ? Math.round(cyr - d) : cyr - d;
+        _lookStat.probes++;
+        if (LOOKSKIP && row !== Math.floor(row) && row + CHEV_D >= 0 && row - CHEV_D < MAX_GAME_ROWS) { _lookStat.skipped++; continue; }
         const A = _roadSegAt(row - CHEV_D), B = _roadSegAt(row), C = _roadSegAt(row + CHEV_D);
-        if (!A || !B || !C) continue;
+        if (!A || !B || !C) { _lookStat.skipped++; continue; }
         // ⚑ THE HEADING DEMAND — the question this model never asked, and the reason rivals ran wide.
         // kDrivable below prices how hard the car can TURN. It says nothing about how steeply the car can
         // TRAVEL, and those are different limits (exactly the split made in the generator for ADR 051's
@@ -18146,7 +19634,7 @@ function cornerSpeedAhead(cyr, tires, surfaceGrip, carry, top, sight = 1, hold =
                 let lo = MIN_SPEED + 1, hi = top;                   // fastest v whose sustainable heading covers this lean
                 for (let i = 0; i < 12; i++) { const m = (lo + hi) * 0.5; if ((_planBody ? Math.tan(Math.min(hold > 0 ? hold : 1.3, 1.3)) : hold > 0 ? slopeHoldAt(m, hold) : slopeMaxAt(m, 1, 90)) >= mAhead) lo = m; else hi = m; }   // ADR 154: a lean is just an angle
                 const vHead = Math.sqrt(lo * lo + 2 * shed * (d * (newengineTune.on ? (B.sec || 1) : 1) / SCROLL_MULTIPLIER));
-                if (vHead < vAllow) vAllow = vHead;
+                if (vHead < vAllow) { vAllow = vHead; _csK = 1; _csD = d; _csV = lo; }
             }
         }
         const sag = Math.abs((A.cx + C.cx) * 0.5 - B.cx);           // curveSagAt's convention (κ = 2·sag/CHEV_D²)
@@ -18161,7 +19649,7 @@ function cornerSpeedAhead(cyr, tires, surfaceGrip, carry, top, sight = 1, hold =
         for (let i = 0; i < 12; i++) { const m = (lo + hi) * 0.5; if ((_planBody ? _kDrivableDyn(m, tires, surfaceGrip) : kDrivable(m, tires, surfaceGrip)) >= kRoad) lo = m; else hi = m; }
         // …and the ROOM to shed is the road actually driven to get there, which on a lean is d·sec, not d.
         const vNow = Math.sqrt(lo * lo + 2 * shed * (d * (newengineTune.on ? _sec : 1) / SCROLL_MULTIPLIER));   // rows → distance units
-        if (vNow < vAllow) vAllow = vNow;
+        if (vNow < vAllow) { vAllow = vNow; _csK = 2; _csD = d; _csV = lo; }
     }
     return vAllow;
 }
@@ -18180,7 +19668,22 @@ function cornerSpeedAhead(cyr, tires, surfaceGrip, carry, top, sight = 1, hold =
 // Re-baked only if the field, the frame spacing, the car model or a baked dial changes (the key) — that is, the lab.
 const CCT_GRIPS = [0.25, 0.35, 0.45, 0.55, 0.65, 0.8];
 const CCT_VTOP = 200;   // speed ceiling for the inversions — far above any civilian cruise; the car mins with its own cap
-let _cct = null;   // { key, n, v2: Float32Array[] } — this race's table, or null
+let _cct = null;   // { key, k, n, v2: Float32Array[] } — this race's table, or null
+// #286 (default on, ?tabchk=0 = the old checks for one build): a table read asks "is this still this race's table?" without
+// building a string. The corner table keeps _cctKey's values and compares them one by one; a grip read checks its table once.
+const TABCHK = _qsp.get('tabchk') !== '0';
+const _cctNow = [];
+function _cctVals(a) {   // ⚠ the same values, in the same order, as _cctKey
+    const g = _raceGenome;
+    a[0] = g.seed; a[1] = g.startWy; a[2] = g.cxOffset; a[3] = g.wyPhase; a[4] = newengineTune.on; a[5] = newengineTune.frameD; a[6] = civDynTune.on;
+    a[7] = newgripTune.civCarry; a[8] = newgripTune.brakeNeed; a[9] = cornerTune.shed; a[10] = cornerTune.heading; a[11] = cornerTune.headingMin; a[12] = _roadPlan && _roadPlan.rows;
+    return a;
+}
+function _cctFresh(T) {
+    const a = _cctVals(_cctNow), k = T.k;
+    for (let i = 0; i < 13; i++) { const x = a[i], y = k[i]; if (x !== y && String(x ?? '') !== String(y ?? '')) return false; }   // unequal values fall back to the key's own text rule
+    return true;
+}
 function _cctKey() {
     const g = _raceGenome;
     return g ? [g.seed, g.startWy, g.cxOffset, g.wyPhase, newengineTune.on, newengineTune.frameD, civDynTune.on, newgripTune.civCarry, newgripTune.brakeNeed, cornerTune.shed, cornerTune.heading, cornerTune.headingMin, _roadPlan && _roadPlan.rows].join('|') : '';
@@ -18228,13 +19731,13 @@ function _bakeCivCornerTab() {
         }
         v2.push(out);
     }
-    return (_cct = { key: _cctKey(), n, v2 });
+    return (_cct = { key: _cctKey(), k: _cctVals([]), n, v2 });
 }
 // A civilian's corner speed at world-y `wy`, planning on grip `g` — the baked table, or undefined where there is none
 // (flag off, Road Trip / the lab's live genome, past the baked road) and the caller falls back to the live model.
 function civCornerSpeed(wy, g) {
     if (!newgripTune.on || !_raceGenome || _liveGenome) return undefined;
-    if (!_cct || _cct.key !== _cctKey()) _bakeCivCornerTab();
+    if (!_cct || !(TABCHK ? _cctFresh(_cct) : _cct.key === _cctKey())) _bakeCivCornerTab();
     const T = _cct;
     if (!T) return undefined;
     const i = Math.floor(wy / GT_STEP);
@@ -18710,10 +20213,11 @@ function specTierName(tier) {
     return state.law ? LAW_UNIT[i] : `CLASS ${SPEC_CLASS[i]}`;
 }
 function specEngineTier(race) {
+    if (state.law && armsOn()) return _armsTier(race);   // ADR 287: the cars THE LAW chases build on the racers' timetable
     if (motorOn()) return _motorSched(race);   // ADR 136: LOCKSTEP — the regulars build together on their schedule (races 4/6/8/10) and never follow you
     return Math.max(0, Math.min(specEngine.tiers - 1, Math.floor(((race || 1) - 1) / specEngine.racesPerTier)));
 }
-function specTierMax() { return _ownMotor() ? MOTOR_TIER_MAX : specEngine.tiers - 1; }   // the top tier: four steps under the motor, three otherwise
+function specTierMax() { return _ownMotor() || (state.law && armsOn()) ? MOTOR_TIER_MAX : specEngine.tiers - 1; }   // the top tier: four steps under the motor, three otherwise
 // Top speed (units) for a season race: tier 0 → c.maxSpeed, final tier → TOP_SPEED_MAX, linear across the tiers.
 function specEngineTop(c, race) { return c.maxSpeed + (specEngineTier(race) / Math.max(1, specTierMax())) * (TOP_SPEED_MAX - c.maxSpeed); }
 // ⭐ THE PLAYER'S LIVE TOP SPEED — the ONE number a clamp on the player's speed may ever be measured
@@ -18759,15 +20263,54 @@ function playerTopSpeed() { return playerEngineTop(car()) * _lawTopMul(); }
 const motorTune = { on: storyFlag('motor'), lock: _qsp.get('motorlock') === '1', cost: [30, 60, 90, 120], thirst: 0.12, heatAt: 3 };   // cost (ADR 168): the whole path — motors + the parts MOTOR_NEEDS asks for — is $900, sized so a driver averaging 2nd keeps pace with the pack's 4/6/8/10 (a 2nd nets ~$830 by race 9, ~40% going on bills); it was $1290 (motors 40/100/160/240), which nobody reached
 const MOTOR_NAMES = ['Stock four', 'Tuned four', 'Built six', 'Small-block V8', 'Big-block'];
 const MOTOR_TIER_MAX = MOTOR_NAMES.length - 1;
+const MOTOR_DESC = ['A small four-cylinder, as it left the factory', 'The same four with a hotter cam and a freer exhaust', 'A straight six, built up and balanced',
+    'A light V8 that pulls hard from low revs', 'The biggest V8 that fits under the hood'];   // the engine itself, for the garage's Motor box (ADR 284 Amdt 4)
+// Sal's word in the Motor box (ADR 284 Amdt 6): why the motor came, in the shop it arrives in (NEW; index 0 unused, the stock
+// motor is never new), and a standing line on every other visit. Never what comes next.
+const MOTOR_SAL_NEW = ['', 'Tuned them all up. Should give you racers an edge.', 'Sixes for everybody. That edge of yours wore off.',
+    "V8s all round. Let's see them keep up with this.", "Biggest thing I can fit. After this it's down to you."];
+const MOTOR_SAL = ["It's what she came with. Runs fine.", 'Same motor as the rest of them. The parts are your call.', 'That six will run all night if you let it.',
+    'Go easy on the gas with that V8.', 'Nothing bigger to fit. Drive it.'];
+// ADR 284 items 1 and 2 (#293; the default since 2026-12-06, ?fieldsync=0 is the old bought motor): ONE ENGINE FOR THE FIELD. Every car fits its motors on the same
+// races (due): every rival (no lead band, no back band; the parts and armour that follow the motor come with it), and
+// YOU. Your motor is the field's, issued by the race and not bought: the shop sells none, and carUpgrades.motor is not
+// read. Your tires, acceleration and the rest are still what you bought.
+// Item 3, THE NARROW PACE BAND: under the flag no rival's top sits below `floor` × its motor's top (the band's floor was
+// 0.90 on medium), and never above the band's own ceiling, so the parity cap stands. ?fieldfloor=N sets it; 0 leaves the
+// band alone (items 1 and 2 only). With ?fieldsync=0, everything is as before.
+const fieldSyncTune = { on: _qsp.get('fieldsync') !== '0', due: [3, 5, 7, 9], floor: _qsp.get('fieldfloor') != null && Number.isFinite(+_qsp.get('fieldfloor')) ? +_qsp.get('fieldfloor') : 0.97 };
 const MOTOR_DUE = [4, 6, 8, 10];                         // the race by which the field runs motor 1, 2, 3, 4
 const MOTOR_NEEDS = [null,                               // the minimum spec for motor 1..4: the upgrades the car needs to handle it
     { grip: 1, accel: 1 },
     { grip: 2, accel: 1 },
     { grip: 2, handling: 1, accel: 2 },
     { grip: 3, handling: 2, accel: 2 }];   // ADR 168: one STEER level lighter at every motor from the Built six (was 1/2/3) — part of the path's price
-function _motorSched(race) { let t = 0; for (const r of MOTOR_DUE) if ((race || 1) >= r) t++; return t; }   // the field's own schedule
-function _motorCap() { return motorTune.lock ? Math.max(state.carUpgrades.motor | 0, _motorSched((state.raceNumber | 0) + 1)) : MOTOR_TIER_MAX; }   // the most you may fit: the top motor (ADR 143), or under ?motorlock=1 the regulars' motor (ADR 136)
+// ⭐ THE ARMS RACE (ADR 287, #296; ?armsrace=1, off by default; needs the field sync). The racers fit a motor at fieldSyncTune.due
+// (3 / 5 / 7 / 9); the police bring the unit that answers it ONE RACE LATER. On the racers' night a cop keeps only a thin margin
+// over the fastest racer (thin; lawThin for your patrol car in THE LAW), never less; from the next race the full margin is back.
+const _armsNum = (k, d) => { const v = _qsp.get(k); return v != null && Number.isFinite(+v) ? +v : d; };
+const armsTune = { on: _qsp.get('armsrace') === '1', thin: _armsNum('armsthin', 0.03), lawThin: _armsNum('armslawthin', 0.08) };
+const COP_UNIT = ['PATROL SEDAN', 'PURSUIT SEDAN', 'INTERCEPTOR', 'V8 INTERCEPTOR', 'PURSUIT SPECIAL'];   // one per motor step; THE LAW's four (LAW_UNIT) plus the fourth
+const _copUnitName = (t) => COP_UNIT[Math.max(0, Math.min(COP_UNIT.length - 1, t | 0))].toLowerCase().replace(/(^|[\s-])[a-z]/g, (c) => c.toUpperCase());
+function armsOn() { return armsTune.on && fieldSyncTune.on; }
+function _armsTier(race) { let t = 0; for (const r of fieldSyncTune.due) if ((race || 1) >= r) t++; return t; }   // the racers' motor at this race
+function _armsCopTier(race) { return (race | 0) <= 1 ? 0 : _armsTier((race | 0) - 1); }                            // the police unit: the racers' motor of the race before
+function _armsThin(race) { return armsOn() && _armsTier(race) > _armsCopTier(race); }                             // a racers' night: built, and not yet answered
+function _armsCopNew(race) { return armsOn() && (race | 0) >= 2 && _armsCopTier(race) > _armsCopTier((race | 0) - 1); }   // the night the answer arrives
+function _motorSched(race) { let t = 0; for (const r of (fieldSyncTune.on ? fieldSyncTune.due : MOTOR_DUE)) if ((race || 1) >= r) t++; return t; }   // the field's own schedule
+function _motorCap() { return fieldSyncTune.on ? (state.carUpgrades.motor | 0) : motorTune.lock ? Math.max(state.carUpgrades.motor | 0, _motorSched((state.raceNumber | 0) + 1)) : MOTOR_TIER_MAX; }   // the most you may fit: the top motor (ADR 143), or under ?motorlock=1 the regulars' motor (ADR 136)
+function _motorIssued() { return fieldSyncTune.on && motorOn(); }   // ADR 284: the race issues your motor, the shop sells none
+function _motorNew() { const r = state.raceNumber | 0; return _motorIssued() && r >= 1 && _motorSched(r + 1) > _motorSched(r); }   // ADR 284 Amdt 1: the coming race fits a bigger motor than the last one ran
+// The motor whose parts the shop points at: the next one to buy; with an issued motor, the one the coming race fits. 0 = none.
+function _motorWant() {
+    if (_motorIssued()) return _motorSched((state.raceNumber | 0) + 1);
+    const l = state.carUpgrades.motor | 0; return l < upgDef('motor').max ? l + 1 : 0;
+}
 function _motorCardLine(nextRace) {                     // the ENGINE card's second line: the next deadline and what's still missing (short, to fit)
+    if (_motorIssued()) {                               // ADR 284: what the coming race fits and when the next one comes (Amdt 2: an issued motor asks for no parts)
+        const t = _motorSched(nextRace), due = fieldSyncTune.due[t];
+        return `${MOTOR_NAMES[t]} · every car's motor${due ? ` · ${MOTOR_NAMES[t + 1]} at race ${due}` : ''}`;
+    }
     const mine = state.carUpgrades.motor | 0, due = _motorSched(nextRace) > mine ? nextRace : MOTOR_DUE[mine] || 0;
     if (mine >= MOTOR_TIER_MAX) return 'Big-block · the top motor';
     const needs = _motorNeeds(mine + 1, true), cost = upgradeCost('motor', mine);
@@ -18795,6 +20338,7 @@ const rivalPathTune = { on: _qsp.get('rivalpath') !== '0', lead: [4, 5, 7, 9], p
 function rivalPathOn() { return rivalPathTune.on && motorOn(); }
 const _ownsCar = (o) => !!(o && o.upgrades && !o.isCop && rivalPathOn());   // a racing rival on its path (cops carry no upgrades)
 function rivalPathOf(rv) {
+    if (fieldSyncTune.on) return fieldSyncTune.due;
     const n = (state.rivals || []).length, f = n > 1 ? (rv.rank | 0) / (n - 1) : 0, T = rivalPathTune;
     return f <= T.leadFrac + 1e-9 ? T.lead : f <= T.packFrac + 1e-9 ? T.pack : T.back;
 }
@@ -18824,7 +20368,7 @@ function motorShort(k, lvl) { const L = lvl ?? (state.carUpgrades[k] | 0); retur
 // them and no MOTOR_NEEDS — free to try, so a Big-block on stock tires is yours to feel. Only the player's car reads it; the shop,
 // Sal, the cops' heat and the texts stay season-only (motorOn).
 function _ownMotor() { return motorOn() || (motorTune.on && _ghostActive); }
-function playerEngineTier() { return _ownMotor() ? Math.max(0, Math.min(MOTOR_TIER_MAX, state.carUpgrades.motor | 0)) : specEngineTier(state.raceNumber); }
+function playerEngineTier() { return fieldSyncTune.on && motorOn() ? _motorSched(state.raceNumber) : _ownMotor() ? Math.max(0, Math.min(MOTOR_TIER_MAX, state.carUpgrades.motor | 0)) : specEngineTier(state.raceNumber); }   // ADR 284: under ?fieldsync=1 your motor is the field's
 function playerAccelTier() { return _ownMotor() ? Math.min(playerEngineTier(), state.carUpgrades.accel | 0) : specEngineTier(state.raceNumber); }
 function specTopAtTier(c, tier) { return c.maxSpeed + (tier / Math.max(1, specTierMax())) * (TOP_SPEED_MAX - c.maxSpeed); }
 function playerEngineTop(c) { return _ownMotor() ? specTopAtTier(c, playerEngineTier()) : specEngineTop(c, state.raceNumber); }
@@ -18851,6 +20395,7 @@ function _motorEnsure() { if (state.carUpgrades && state.carUpgrades.motor == nu
 const ENG_RIVAL  = { lean: 1.0, engTires: 'up' };
 const ENG_COP    = { lean: 1.3, engTires: 0 };
 const ENG_RUNNER = { lean: 1.2, engTires: 0 };
+const ENG_BUS    = { lean: 1.3, engTires: 0 };   // ADR 265: the bus pulls like a cruiser (pursuit spec, as ENG_COP)
 // One engine step for every AI car. `policyTgt` is the driver's WANT (follow/brake/cruise, already
 // min'd with its corner target by the caller); this law applies only the physical ceilings and the
 // integrator. Returns the target actually used, because callers read it for their own tells.
@@ -18906,6 +20451,10 @@ const carBodyTune = {
     rival: { grip: 260, rear: 0.95, stiff: 4500, kinU: 90, kp: 2.6, kd: 0.18, xfer: 0.45, inertia: 1.5, yawCap: 1.15, esc: 6, betaMax: 0.35, escB: 3 },   // a racer's loose rear: steps out when hit or pushed (owner, 2026-10-28: "civilians fishtail, rivals don't")
     cop:   { grip: 280, rear: 0.95, stiff: 5000, kinU: 90, kp: 2.8, kd: 0.2, xfer: 0.4, inertia: 1.5, yawCap: 1.15, esc: 6, betaMax: 0.35, escB: 3 },
     civ:   { grip: 150, rear: 0.95, stiff: 3500, kinU: 60, kp: 2.0, kd: 0.35, xfer: 0.4, inertia: 1.5, yawCap: 1.2, esc: 4, betaMax: 0.4, escB: 2 },
+    // ADR 265 — THE SCHOOL BUS. Its own geometry (busTune's axles: 128 long, the front axle 18 back from the nose, the rear
+    // 92): L = the wheelbase, a / b = the centre to the front / rear axle, k2 = the yaw inertia of its own 44 × 128 box.
+    // Dual rear wheels carry more than the front (rear > 1: it pushes on, it does not step out), a slow, heavily damped driver.
+    bus:   { grip: 190, rear: 1.15, stiff: 3200, kinU: 60, kp: 1.5, kd: 0.45, xfer: 0.2, inertia: 1.3, yawCap: 0.6, esc: 6, betaMax: 0.2, escB: 3, L: 74, a: 46, b: 28, k2: 1527 },
     // YOU (ADR 159, amended twice): keys/pad turn the front WHEELS; touch names a heading and the driver (kp, kd — the field's
     // rule) turns the wheels toward it. A ROAD CAR'S SETUP: rear ≥ front (stable — it turns where you steer and steps out only
     // when you provoke it). FULL INPUT = THE GRIP LIMIT: the lock at speed u is over × the wheel angle the tires can just
@@ -19022,9 +20571,9 @@ function _bodyLocked(B, AfL, ArL, a, b, ty, k2, h, n) {
         const A = w < 2 ? AfL : ArL; if (A <= 0) continue;
         const x = w < 2 ? a : -b, y = w & 1 ? ty : -ty, cap = A * 0.5 * h;
         const vx = B.u - B.r * y, vy = B.v + B.r * x;
-        if (it === 0) slide = Math.max(slide, Math.hypot(vx, vy));
+        if (it === 0) slide = Math.max(slide, hyp2(vx, vy));
         let nx = J[2 * w] - vx / (0.5 + y * y / (2 * k2)), ny = J[2 * w + 1] - vy / (0.5 + x * x / (2 * k2));
-        const m = Math.hypot(nx, ny); if (m > cap) { nx *= cap / m; ny *= cap / m; }
+        const m = hyp2(nx, ny); if (m > cap) { nx *= cap / m; ny *= cap / m; }
         const dx = nx - J[2 * w], dy = ny - J[2 * w + 1]; J[2 * w] = nx; J[2 * w + 1] = ny;
         B.u += dx * 0.5; B.v += dy * 0.5; B.r += (x * dy - y * dx) / (2 * k2);
     }
@@ -19040,7 +20589,7 @@ function _bodyPanicBrake(B, P, surf) {
 // THE DYNAMIC BICYCLE. delta = front-wheel angle, ax = the longitudinal acceleration asked of the tires (engine/brake),
 // surf = the surface grip × anything that scales this car's tires. Two half-steps: the tire terms are stiff.
 function _bodyStep(B, delta, ax, surf, P, dt) {
-    const L = BODY_L, a = L * 0.5, b = L * 0.5, k2 = BODY_K2 * (P.inertia || 1), h = dt * 0.5;
+    const L = P.L || BODY_L, a = P.a || L * 0.5, b = P.b || L * 0.5, k2 = (P.k2 || BODY_K2) * (P.inertia || 1), h = dt * 0.5;   // ADR 265: a body may carry its own wheelbase, axle places and yaw inertia (the bus)
     B.axS = (B.axS || 0) + (ax - (B.axS || 0)) * frLerp(8, dt);   // the car's PITCH follows its acceleration (a suspension doesn't flick with every bump in pace)
     const xs = Math.max(-0.5, Math.min(0.5, (P.xfer || 0) * B.axS / Math.max(1, P.grip)));   // + on the power (rear loads up), − on the brakes (front does)
     let Af = P.grip * surf * (1 - xs);
@@ -19135,7 +20684,7 @@ function stepAiBody(o, dt, steer, spec, surfaceGrip, seg, pad) {
                   : spec.bodyTires === 'cop' ? 1 + 0.25 * copSwellTune.tires : 1;
     if (aiDynTune.on) {
         // ADR 156: THE ONE BODY. The driver names a heading; the front wheels turn toward it (damped); the tires do the rest.
-        const SM = SCROLL_MULTIPLIER, P = spec.bodyTires === 'cop' ? carBodyTune.cop : carBodyTune.rival;
+        const SM = SCROLL_MULTIPLIER, P = o.bus ? carBodyTune.bus : spec.bodyTires === 'cop' ? carBodyTune.cop : carBodyTune.rival;
         const _spd = _bodyRoll() ? o.speed : Math.max(0, o.speed);   // ADR 174: signed — a car shoved backward is rolling backward
         const B = o._B || (o._B = _bodyFrom(o.lateralVel || 0, Math.max(0, o.speed) * SM, o.heading || 0));
         B.h = o.heading;                                              // a real spin (ADR 153/154) writes the heading — the body carries it on
@@ -19152,9 +20701,10 @@ function stepAiBody(o, dt, steer, spec, surfaceGrip, seg, pad) {
         o.lateralVel = B.u * Math.sin(B.h) + B.v * Math.cos(B.h);
         B.xOut = o.lateralVel;
     } else {
-    o.heading += (steer * c.maxAngle - o.heading) * frLerp(rivalTune.turn * ctrl * dmgTurn, dt);
+    const lag = o.bus ? busTune.steer : 1;   // ADR 265: a bus turns its nose and takes up a new line slowly
+    o.heading += (steer * c.maxAngle - o.heading) * frLerp(rivalTune.turn * ctrl * dmgTurn / lag, dt);
     const desiredLat = Math.sin(o.heading) * (LATERAL_BASE + Math.max(o.speed, spec.latFloor) * LATERAL_SPEED_SCALE);
-    o.lateralVel += (desiredLat - o.lateralVel) * frLerp(rivalTune.grip * tireMul * surfaceGrip * ctrl / c.mass, dt);
+    o.lateralVel += (desiredLat - o.lateralVel) * frLerp(rivalTune.grip * tireMul * surfaceGrip * ctrl / c.mass / lag, dt);
     }
     o.carX += o.lateralVel * dt;
     if (!aiDynTune.on) o.carX += windDriftX(dt, o.speed);   // (ADR 175: on the body it's a force — _bodyWind above) THE CROSSWIND — the same force the player takes; the driver counter-steers against it on its own (windSteer)
@@ -19489,6 +21039,34 @@ const moodTune = {
     // cut; they are still in __pixi.rivalInfo(). Live: __pixi.moodTune.hud. Like the words it keys on the URL level, never a tell.
     hud: _moodQ === '2',
 };
+// ══ ADR 283 (#292; the default since 2026-12-06, ?mood2=0 off): TWO SPECTRUMS, the TEMPER first ═══════════════════════════════════════
+// One signed number per driver, mood.temper: -1 furious, 0 settled, +1 confident. Under the flag it stands in for
+// frustration, desperation, the sting, nerves, the rage driving state and blowing off steam, and it is the only mood
+// that changes how a driver drives. The grudge is not changed in this slice (it still says who is struck and how hard).
+//   down, at once   boxed, covered, a car on its bumper, in contact (rates, /s); a failed pass, a fresh hit, a heavy hit
+//                   by its severity, being blown past (steps). Each × the driver's own boil (persona.t2.boil; the sting's
+//                   × persona.sting). The race slipping away (desperation, 0..1) is a ceiling on it: 1 - 2 × that,
+//                   so none at 0, settled at a half, furious at 1.
+//   up              always pulled back to its resting point (`fade` /s × persona.t2.cool; no hold: a stream of
+//                   small provocations must not stop it from easing); a pass of its own
+//                   that sticks (`pass`); a payback that lands (`settle`).
+//   the damper      a hurt car is held back from the furious end: at full damage no lower than -1 + hurtCap, unless it
+//                   holds an ANGRY or RAGING grudge.
+//   rest            where each driver sits when nothing is happening (persona.t2.rest, in the cast).
+// What the old code reads is fed from it: mood.frus = how far below zero it is (the lunge, the tags), nerves 0, and
+// appetite rises from the driver's own rest to 1 as the temper goes to -1. No tunnel vision, no pinned appetite.
+// THE LAW and the tutorial are barred, as for the program. __pixi.mood2Tune.
+const mood2Tune = { on: _qsp.get('mood2') !== '0', neutral: { rest: 0.3, boil: 1, cool: 1 },   // neutral: a driver with no cast row (persona.t2)
+    box: 0.10, cover: 0.15, press: 0.10, touch: 0.15, fail: 0.15, hit: 0.10, heavy: 0.5, sting: 0.25,
+    pass: 0.15, settle: 0.6, fade: 0.12, hurtFrom: 0.5, hurtCap: 0.6 };
+function _m2() { return mood2Tune.on && moodTune.on && !_moodBarred(); }
+function _t2Of(rv) { return _personaOf(rv).t2 || mood2Tune.neutral; }   // this driver's rest / boil / cool
+function _temperRest(rv) { return _t2Of(rv).rest; }
+function _temperPush(rv, d, hold) {   // d < 0: a provocation, which restarts the hold before it fades
+    const m = rv && rv.mood; if (!m) return;
+    m.temper = Math.max(-1, Math.min(1, (m.temper ?? _temperRest(rv)) + d));
+    if (d < 0) _moodHold(rv, 'frus', hold);
+}
 // #7's ONE token: the rival row mid-pull-out. One driver on the road at a time, so the two-wide rolling wall that
 // ADR 035 banned (near-equal cars riding door to door while the field queued) can't form. Reset every race.
 let _pullTok = null;
@@ -19502,6 +21080,7 @@ let _pullTok = null;
 const appetiteOf = (rv) => {
     const p = _personaOf(rv), m = rv && rv.mood;
     if (!moodTune.on || !m) return restOf(rv);
+    if (_m2()) { const r = restOf(rv); return r + (1 - r) * clamp01(-(m.temper ?? 0)); }   // ADR 283: from its own rest to 1 as the temper goes to -1
     const shake = (_moodOn(moodTune.nerves) && m.nerves) ? moodTune.nerves.lean * m.nerves : 0;   // NERVES give manners BACK (#47)
     if (_planOf(rv) || _blowOf(rv)) return Math.max(0, 1 - (shake && moodTune.nerves.lean * Math.max(0, m.nerves - (m.nFloor || 0))));   // RAGING (round 18) and blowing off steam (round 20): it plows through every car, less what a SHOCK hands back (round 19: not the road or its damage)
     const desp = _moodOn(moodTune.despInFrus) ? 0 : m.desp;   // round 14: folded, desperation counts only as the floor it holds under frustration
@@ -19642,6 +21221,7 @@ function stepRivalMood(rv, dt) {
         mem.pullT -= dt;
         if (mem._pullDone) {                                  // the car it pulled out on is a car length BEHIND it now (drive() checks)
             _pullTok = null; mem.pullT = 0; mem._pullDone = false; mem._pullRef = null; if (rv._moodN) rv._moodN.pullClear++;
+            if (_m2()) _temperPush(rv, mood2Tune.pass);        // ADR 283: a pass of its own that sticks lifts it
         } else if (mem.pullT <= 0 || rv.finished || rv.dnf) { // out of time (or out of the race): drop back, cool off
             _pullTok = null; mem.pullT = 0; mem.pullCd = moodTune.pullCd; if (rv._moodN) rv._moodN.pullAbort++;
         }
@@ -19653,6 +21233,20 @@ function stepRivalMood(rv, dt) {
     if (!moodTune.on || rv.finished || rv.dnf) { m.frus = 0; m.desp = 0; m.nerves = 0; return; }   // (a GRUDGE survives this: it lasts in racing time, see below)
     const p = _personaOf(rv), cd = rv.moodCd;
     if (_moodOn(moodTune.cooldown) && cd) { cd.frus -= dt; cd.desp -= dt; cd.nerves -= dt; cd.grudge -= dt; }   // THE COOLDOWN's clocks (round 10)
+    if (_m2()) {                                              // ADR 283: THE TEMPER stands in for the two blocks below
+        const T2 = mood2Tune, own = _t2Of(rv), gain = own.boil, rest = own.rest;
+        let t = m.temper ?? rest, push = 0;
+        if (mem._boxed) push += T2.box;
+        if (mem._pressed) push += T2.press;
+        if (mem._touch) push += T2.touch;
+        if (rv._coveredT > 0) { push += T2.cover; rv._coveredT -= dt; }
+        mem._boxed = false; mem._pressed = false;             // CONSUMED, as below
+        if (push > 0) { t -= push * gain * dt; _moodHold(rv, 'frus'); }
+        t += (rest - t) * frLerp(T2.fade * own.cool, dt);   // always: the hold froze it under a steady stream of bumps (furious 44% of the time, measured 2026-12-06)
+        if (mem._passFail) { t -= T2.fail * gain; mem._passFail = false; _moodHold(rv, 'frus'); if (rv._moodN) rv._moodN.passFail++; }
+        if (mem._hit) { t -= T2.hit * gain; mem._hit = false; _moodHold(rv, 'frus'); if (rv._moodN) rv._moodN.touches++; }
+        m.temper = Math.max(-1, Math.min(1, t)); m.frus = clamp01(-m.temper); m.nerves = 0; m.nFloor = 0;
+    } else {
     // FRUSTRATION
     let push = 0;
     if (mem._boxed) push += moodTune.frusBox;
@@ -19676,6 +21270,7 @@ function stepRivalMood(rv, dt) {
         if (m.nerves > floor) { if (!_moodHeld(rv, 'nerves')) m.nerves += (floor - m.nerves) * frLerp(Math.LN2 / (p.nervesT ?? 8), dt); }
         else m.nerves = floor;
         if (m.nerves >= 0.35 && rv._moodN) rv._moodN.nervousT += dt;
+    }
     }
     // THE GRUDGE (ADR 079, the owner's round 3): it LASTS IN RACING TIME, and that is THIS DRIVER's racing time, from
     // the green light to its own finish line, whatever the player is doing. After you finish or drop out, the field
@@ -19730,6 +21325,11 @@ function stepRivalMood(rv, dt) {
     const dTgt = Math.min(1, target * (p.desp ?? 1));
     if (dTgt >= m.desp) { m.desp += (dTgt - m.desp) * frLerp(moodTune.despRate, dt); _moodHold(rv, 'desp'); }   // the race holds it or raises it: its cooldown restarts
     else if (!_moodHeld(rv, 'desp')) m.desp += (dTgt - m.desp) * frLerp(moodTune.despRate, dt);               // …and it only eases once that has run out (round 10)
+    if (_m2()) {                                              // ADR 283: the race slipping away holds the temper down; a hurt car is held back from the furious end
+        let t = Math.min(m.temper ?? 0, 1 - 2 * m.desp);     // a ceiling, none at desp 0 (-desp cut off the whole positive half: no driver was ever confident, measured 2026-12-06)
+        if (_grudgeLvlOf(rv) < 2) t = Math.max(t, -1 + mood2Tune.hurtCap * clamp01(((rv.dmg || 0) - mood2Tune.hurtFrom) / (1 - mood2Tune.hurtFrom)));
+        m.temper = t; m.frus = clamp01(-t);
+    } else
     if (_moodOn(moodTune.despInFrus) && m.frus < m.desp) m.frus = m.desp;   // round 14: the race slipping away is a FLOOR under frustration, which is what then lunges and reads DESPERATE
     if (rv._moodN && appetiteOf(rv) >= chargeTune.ladder.bumper && restOf(rv) < chargeTune.ladder.bumper) rv._moodN.shedT += dt; // dev: time spent past its own manners
 }
@@ -19785,6 +21385,7 @@ const _stingRacer = (r) => !!r.mood && !r.fleeing && !r.finished && !r.dnf;
 function _sting(victim, closing, spd, top) {
     const k = clamp01((closing / Math.max(spd, 0.5 * top) - moodTune.sting.thr) / moodTune.sting.range);
     if (k <= 0) return;                                          // a grind past, not a blow-by
+    if (_m2()) { const q = _personaOf(victim); _temperPush(victim, -mood2Tune.sting * k * (q.sting ?? 1), q.stingT ?? 7.5); if (victim._moodN) victim._moodN.stung++; return; }   // ADR 283
     const p = _personaOf(victim), B = moodTune.build;
     victim.mood.frus = _moodOn(B) ? Math.min(1, victim.mood.frus + B.sting * k * (p.sting ?? 1))
                                   : Math.max(victim.mood.frus, Math.min(1, k * (p.sting ?? 1)));
@@ -19829,11 +21430,11 @@ function _grudgeLvlOf(rv) {
 // or the memory fades under level 3; it no longer locks for the race.
 function _planOf(rv) {
     const g = rv && rv.grudge;
-    return !!(g && moodTune.grudge.on && moodTune.grudge.plan.on && !_moodBarred() && g.heat >= moodTune.grudge.lvl[2]);
+    return !!(g && moodTune.grudge.on && moodTune.grudge.plan.on && !_moodBarred() && !mood2Tune.on && g.heat >= moodTune.grudge.lvl[2]);   // ADR 283: no rage driving state under ?mood2=1
 }
 // BLOWING OFF STEAM (round 20): a driver that has just paid you back races forward heightened for rv._blowT seconds.
 function _blowOf(rv) {
-    return !!(rv && rv._blowT > 0 && moodTune.grudge.on && moodTune.grudge.blow.on && !_moodBarred());
+    return !!(rv && rv._blowT > 0 && moodTune.grudge.on && moodTune.grudge.blow.on && !_moodBarred() && !mood2Tune.on);   // ADR 283: nor blowing off steam
 }
 // SETTLED (round 20, the owner: "each one does settle things to where they calm down"): a strike landed on you, so it's even.
 // The grudge goes to zero and a feud ends, then it blows off steam for blow.T s plus up to blow.extra by how angry it was.
@@ -19843,7 +21444,8 @@ function _settle(rv) {
     const was = g.heat;
     g.heat = 0; g.until = 0;
     if (rv.botMem) rv.botMem.atkPh = null;
-    if (G.blow.on) rv._blowT = G.blow.T + G.blow.extra * clamp01(was);
+    if (_m2()) _temperPush(rv, mood2Tune.settle);                 // ADR 283: a payback that lands relieves the temper
+    else if (G.blow.on) rv._blowT = G.blow.T + G.blow.extra * clamp01(was);
     if (rv._moodN) rv._moodN.settles++;
 }
 // Is this driver's nerve gone past `thr` (NERVES' gates on lunging, covering, ramming, hunting, attacking)? A RAGING driver,
@@ -19851,6 +21453,7 @@ function _settle(rv) {
 // which had it sitting at .36 in the rain and pausing at the first car on its bumper. A hard enough hit still rattles it.
 function _shaken(rv, thr) {
     const m = rv && rv.mood;
+    if (mood2Tune.on && !_moodBarred()) return false;             // ADR 283: no nerves under ?mood2=1
     return !!m && (m.nerves - ((_planOf(rv) || _blowOf(rv)) ? (m.nFloor || 0) : 0)) >= thr;
 }
 // NERVES (ADR 078 phase 3, #47): a HEAVY hit shakes the driver who took it, whoever caused it and whatever hit it: a
@@ -19858,6 +21461,7 @@ function _shaken(rv, thr) {
 // and civilian hits. THE LAW is left out, as with grudges: there, the cop's rams are the arrest. So is the tutorial (round 23).
 function _nervesHit(rv, sev) {
     if (!moodTune.nerves.on || !rv || !rv.mood || rv.fleeing || _moodBarred() || !(sev >= moodTune.nerves.hitThr)) return;
+    if (_m2()) { _temperPush(rv, -mood2Tune.heavy * sev * _t2Of(rv).boil); if (rv._moodN) rv._moodN.nervesHits++; return; }   // ADR 283: a heavy hit heats, it does not shake
     rv.mood.nerves = Math.min(1, rv.mood.nerves + moodTune.nerves.perHit * sev * (_personaOf(rv).nervesGain ?? 1));
     _moodHold(rv, 'nerves');                                      // …and its cooldown restarts (round 10)
     if (rv._moodN) rv._moodN.nervesHits++;
@@ -19974,13 +21578,57 @@ const botAceTune = { on: _qsp.get('botace') !== '0' };
 // Rivals, the ace bot and THE LAW's runners. Not cops (their own machine), not the demo driver, not a car heading for a
 // stop, on the start lockout, or running a grudge strike.
 const planTune = { on: _qsp.get('plan') !== '0', horizon: [1.6, 4.0], err: [0.30, 0], replan: [0.5, 0], laneT: 0.6, pad: 10,
-    lanePen: 4, keep: 6, liftT: 1.0, escT: 0.35, minV: 0.85, div: 4, side: 4, latT: 0.8, ahead: 0.6, over: 0.95, bump: 0.3, own: 1, bot: 0,
+    lanePen: 4, keep: 6, liftT: 1.0, escT: 0.35, minV: 0.85, div: 4, side: 4, latT: 0.8, ahead: 0.6, over: 0.95, bump: 0.3, own: 1, bot: _qsp.get('planbot') === '1' ? 1 : 0,   // bot: ADR 285 step 2g (?planbot=1, off by default): the ace bot in your car runs the planner too, to measure the corrected planner against the bot's own traffic logic in one car
+   
+    frame: _qsp.get('planframe') !== '0',   // ADR 285 step 2b (#295; DEFAULT since 2026-12-09, the owner's fold; ?planframe=0 is the old reading): the planner reads itself and every car ahead in the ROAD's frame (offset from the centre at each car's own row), not world x across rows
+    press: _qsp.get('planpress') === '1',   // ADR 285 step 2o (#295, off by default): a car AHEAD that it is already on the bumper of (inside `pad` of touching) does not shut the slots it crosses to get out. Until now the time to touch it was 0, so every slot that car covers was shut and the plan was to stay, pressed on it, engine flat out (half of the time held behind after a hit, 2026-12-10)
+    lead: _qsp.get('planlead') === '1', leadK: 2, leadPx: 48,   // ADR 285 step 2n (#295, off by default): MOVING OUT, the aim the steering gets leads the slot it chose by leadK x the move still to make, leadPx at most. The steering closes about half its distance to the aim each second (measured 2026-12-08), so an aim ON the slot reaches the line that clears a car ahead only slowly: after a hit on a back a rival moved across at 17 px/s and the bot, aiming about a lane away, at 43 (2026-12-10)
+    move: _qsp.get('planmove') === '1', moveTau: 1.3,   // ADR 285 step 2d (#295, off by default): the planner counts on the move across the car really makes (its distance to a slot shrinks by 1/moveTau a second, measured 2026-12-08) and holds the speed at which a move it starts is out of each slot before the car in it is reached
+    stop: _qsp.get('planstop') === '1', stopK: 0.7, stopHold: 6, stopGrip: _qsp.get('stopgrip') === '1', thr: _qsp.get('threadhold') === '1',   // ADR 285 step 2a (#295, off by default): brake by distance for a car ahead in its own slot; stopK the share of its brakes it counts on, stopHold the speed band (above the curve) inside which it keeps to the curve; stopGrip (ADR 285 step 2e, ?stopgrip=1, off by default): it counts on the brakes the surface under it gives (stepAiEngine's own rule, ADR 184), as the corner speed already does; thr (ADR 285 step 2f, ?threadhold=1, off by default): a lane thread is held to _planHold's speed until it is in the seam's slot, where today it drops the contract the frame it commits
     byDiff: { easy: { h: 0.5, err: 0.25, replan: 0.3 }, medium: { h: 0.75, err: 0.10, replan: 0.1 }, hard: { h: 1, err: 0, replan: 0 } } };
+// ADR 277 slice A (#284, ?navrank=1, off by default): RANK LIVES IN THE PLANNER. Every rival gets the best planner (it sees a
+// closing speed as it is, and difficulty no longer leans it); rank is only how far it SEES (horizon, s) and how fast it
+// REACTS (react, s: the replan delay, and the wait before it threads a seam in place of splitTune.patience / persona.split).
+// Each is [backmarker, ace] by rank strength, the same on every difficulty. Rival rows only; flag off, nothing changes.
+// `from` (?navfrom=N, default 0): the rank strength that counts as the backmarker. Medium's grid only runs 1.00 to 0.44, so at
+// 0 its last car still sees 2.7 s and reacts in 0.28 s; ?navfrom=0.44 gives it the whole range.
+// SLICE B, THE SQUEEZE (item 4; ?navsq=0 leaves it out): how tight a gap a driver takes is MOOD, not rank. The room it wants
+// beside it (planTune.side) shrinks as its appetite rises above its own rest, down to `room` px at full appetite. Below zero
+// it plans through a gap its car does not quite fit and takes the touch, which the contact law prices for both cars as it
+// prices any touch. The seam between two abreast cars (short by 3.7 px) opens past about two thirds of the way. `room` is
+// the floor: a gap that needs more overlap stays shut (that would be a ram). Its own slot is read the same way, so a
+// driver squeezing through has a way out and does not lift. The lane-split layer starts no seam move under it.
+// ?navroom=N sets the floor. _moodN.tightT: s spent wanting less than no room (telemetry).
+const navTune = { on: _qsp.get('navrank') === '1', horizon: [1.6, 4.0], react: [0.5, 0], from: clamp01(+(_qsp.get('navfrom') || 0) || 0),
+    squeeze: _qsp.get('navsq') !== '0', split: _qsp.get('navsplit') === '1',   // split (?navsplit=1): the lane-split layer keeps its seam move beside the squeeze
+    room: _qsp.get('navroom') != null && Number.isFinite(+_qsp.get('navroom')) ? +_qsp.get('navroom') : -8 };
 const PLAN_MAXL = 24;   // slots across the road (div to a lane)
 const PLAN_MAXC = 6;   // cars remembered per lane (the nearest)
 const _plR = new Float32Array(PLAN_MAXL * PLAN_MAXC), _plC = new Float32Array(PLAN_MAXL * PLAN_MAXC), _plS = new Float32Array(PLAN_MAXL * PLAN_MAXC), _plGp = new Float32Array(PLAN_MAXL * PLAN_MAXC);   // per lane, by reach time: reach s, clear s, pace, gap px
 const _plCl = new Uint8Array(PLAN_MAXL * PLAN_MAXC);   // …and its class (OBS_*)
 const _plN = new Uint8Array(PLAN_MAXL), _plNear = new Uint8Array(PLAN_MAXL), _plX = new Float32Array(PLAN_MAXL);   // per slot: cars listed, one level with us, s until we would touch one at today's pace
+const _plXa = new Float32Array(PLAN_MAXL), _plXg = new Float32Array(PLAN_MAXL), _plXv = new Float32Array(PLAN_MAXL), _plXc = new Uint8Array(PLAN_MAXL);   // ?planmove=1, per slot: s until we would touch a car AHEAD in it at today's pace, and that car's gap, pace and class
+// ADR 285 step 2d (?planmove=1): THE MOVE THE CAR REALLY MAKES. Its distance to a slot shrinks by 1/moveTau a second, so a
+// move takes moveTau × ln(distance / half a slot), and it is out of a slot on the way that much sooner.
+// _planMoveT: s until it has arrived in the slot at x. _planHold: the highest speed at which a move from slot `cur` to slot
+// L, started now, is out of every slot on the way (its own first) before the car in that slot is reached: that car's pace
+// plus the clear road over the time. Infinity when today's pace already does it; -1 when a car level with us stands in
+// the way. xs: where the car is across the slots; H: the planner's horizon (a slot's _plXa at H holds no car ahead that we are catching).
+let _plHG = 0, _plHC = 0;   // of the last _planHold: the gap and class of the car that set the speed
+function _planMoveT(x, xs, step) { return planTune.moveTau * Math.log(Math.max(step / 2, Math.abs(x - xs)) / (step / 2)); }
+function _planHold(L, cur, x0, step, xs, H, back) {
+    const d = L > cur ? 1 : -1, hs = step / 2, dW = Math.max(hs, (x0 + L * step - xs) * d);
+    let vH = Infinity;
+    for (let m = cur; m !== L; m += d) {
+        if (m !== cur && _plNear[m]) return -1;
+        if (_plXa[m] >= H) continue;                          // no car ahead in it that we are catching
+        const out = (x0 + m * step - xs) * d + hs;            // px across until it is out of slot m
+        if (out <= 0) continue;
+        const tL = planTune.moveTau * Math.log(dW / Math.max(hs, dW - out));
+        if (_plXa[m] < tL) { const v = _plXv[m] + Math.max(0, _plXg[m] - back) / (tL * SCROLL_MULTIPLIER); if (v < vH) { vH = v; _plHG = _plXg[m]; _plHC = _plXc[m]; } }
+    }
+    return vH;
+}
 
 const BOT_DEMO = { layers: { split: true } };
 const BOT_ACE_PERSONA = { ...RIVAL_CAST[0].persona };   // the champion as it actually drives (CAST_CRAFT already folded in when shared)
@@ -20020,6 +21668,7 @@ function craftRecSample(dt) {
     const R = craftRec, cy = carY();
     R.t += dt;
     R.spdSum += state.speed; R.spdN++;
+    const _sg = _roadSegAt(Math.round(cy)), off = _sg ? state.carX - _sg.cx : state.carX;   // ADR 286: the car's place across the road, in the road's frame (a bend moves carX with no move across)
     let nearGap = Infinity, nearSpd = 0;
     for (const tc of state.traffic) {
         const gap = cy - tc.y, dx = tc.x - state.carX, adx = Math.abs(dx);
@@ -20028,15 +21677,17 @@ function craftRecSample(dt) {
         // per-car overtake tracking: arm while it's ahead and roughly in our path
         let e = R._track.get(tc);
         if (gap > 0 && gap < 520 && adx < LANE_WIDTH) {
-            if (!e) { e = { x0: state.carX, gap0: gap, commitGap: -1, minClear: Infinity, spd: tc.speed }; R._track.set(tc, e); }
+            if (!e) { e = { x0: state.carX, gap0: gap, commitGap: -1, minClear: Infinity, spd: tc.speed, o0: off, rg: -1, rc: 0 }; R._track.set(tc, e); }
             // COMMIT = the gap at which we'd moved a meaningful step off the line we held when first seeing it
             if (e.commitGap < 0 && Math.abs(state.carX - e.x0) > 20) e.commitGap = gap;
+            if (e.rg < 0 && Math.abs(off - e.o0) > 20) { e.rg = gap; e.rc = ((state.fwdSpeed ?? state.speed) - tc.speed) * SCROLL_MULTIPLIER; }   // ADR 286: the same commit measured in the road's frame, with the closing speed (px/s) at that moment
         }
         if (e) {
             if (Math.abs(gap) < 60 && adx < e.minClear) e.minClear = adx;   // closest we ran alongside it
             if (gap < -70) {                                               // cleared it → bank the overtake
                 if (e.minClear < Infinity && state.speed > e.spd)
-                    R.passes.push({ commitGap: e.commitGap, minClear: +e.minClear.toFixed(1), dSpd: +(state.speed - e.spd).toFixed(1) });
+                    R.passes.push({ commitGap: e.commitGap, minClear: +e.minClear.toFixed(1), dSpd: +(state.speed - e.spd).toFixed(1),
+                        t: +R.t.toFixed(1), g: Math.round(e.rg), tg: e.rg > 0 && e.rc > 1 ? +(e.rg / e.rc).toFixed(2) : -1, v: +(state.speed / R.topRef).toFixed(3) });   // ADR 286: when, the road-frame commit gap (px, -1 none), the gap in time accepted (s, -1 none), pace carried past as a share of top
                 R._track.delete(tc);
             }
         }
@@ -20061,6 +21712,174 @@ function craftRecDump() {
         minClearMedian: med(R.passes.map(x => x.minClear)), // px of lateral room actually used
         passDeltaSpdMean: mean(R.passes.map(x => x.dSpd)),  // pace advantage carried through the pass
     };
+}
+// ── THE DRIVE AS A TRACE (dev, ADR 286 / #297, `?trace=1`) ─────────────────────────────────────────────
+// Records the player's car through a race as EVENTS in the road's frame and posts them to the bench inbox
+// (`npm run dash`, ADR 233) when the race ends: every pass (the traffic-craft recorder above, which this turns
+// on), every corner, every lift behind a car, every hit. It reads sim state and writes none. Off: nothing runs.
+// Only on a page with a port (the dev server), so the flag does nothing in a shipped or hosted build.
+// A bot in the player's car is recorded the same way, and the file says so (`bot`).
+const traceTune = {
+    on: _qsp.get('trace') === '1' && location.port !== '',
+    url: _qsp.get('traceto') || `${location.protocol}//${location.hostname}:3399/bench-inbox`,
+    tick: 0.1, keep: 12,          // each car's history: a sample every tick seconds, keep of them (a little over a second)
+    see: 700,                     // px along the road, either way, inside which another car's history is kept
+    lead: 400,                    // px: a car this near ahead, in the player's path, is what a lift is filed against
+    turnIn: 0.05, turnOut: 0.02,  // rad of road turn over the next second: a corner opens at turnIn, closes after 0.5 s under turnOut
+    max: 240 * 1024,              // bytes: under the inbox's 256 KB
+};
+const traceRec = {
+    race: -1, t: 0, acc: 0, top: 1, rows: /** @type {any[]} */ ([]), hitQ: /** @type {any[]} */ ([]),
+    me: /** @type {any[]} */ ([]), hist: new Map(), stamp: 0,
+    corner: /** @type {any} */ (null), quiet: 0, lift: /** @type {any} */ (null), wasOn: true,
+    lastHitT: -99, lastHitWith: /** @type {any} */ (null), civ: 0, hits: 0, offT: 0, last: /** @type {any} */ (null),
+};
+const _trR = (v, p = 1) => Math.round(v * p) / p;
+function _traceStart() {
+    const T = traceRec;
+    T.race = state.raceNumber; T.t = 0; T.acc = 0; T.rows = []; T.hitQ.length = 0; T.me = []; T.hist.clear(); T.stamp = 0;
+    T.corner = null; T.quiet = 0; T.lift = null; T.wasOn = true; T.lastHitT = -99; T.lastHitWith = null; T.civ = 0; T.hits = 0; T.offT = 0;
+    T.top = Math.max(1, specEngineTop(car(), state.raceNumber));
+    craftRecStart();
+}
+// One history sample of another car: g, px it is ahead of the player along the road (behind = negative); off, its
+// place across the road in the road's frame; spd.
+function _traceSee(o, kind, cy, myOff) {
+    const T = traceRec, y = o.y, g = cy - y;
+    if (!(Math.abs(g) < traceTune.see)) return;
+    const seg = _roadSegAt(Math.round(y)); if (!seg) return;
+    const off = (o.carX ?? o.x) - seg.cx;
+    let h = T.hist.get(o); if (!h) { h = { a: [], kind, ahead: false, ht: -99, hw: null, seen: 0 }; T.hist.set(o, h); }
+    const a = h.a, last = a[a.length - 1];
+    if (last && Math.abs(g - last.g) > 150) { a.length = 0; h.ahead = false; }   // a recycled or moved car: not the same history
+    a.push({ g, off, spd: o.speed || 0 }); if (a.length > traceTune.keep) a.shift();
+    h.seen = T.stamp;
+    if (kind === IX_CIV) {                                                       // ADR 285's count: a civilian within three lanes goes from ahead to behind
+        if (g > 0 && Math.abs(off - myOff) < LANE_WIDTH * 3) h.ahead = true;
+        else if (h.ahead && g < -40) { h.ahead = false; T.civ++; }
+    }
+}
+function _traceHit(o, vn, cy, off, seg, spd) {
+    const T = traceRec, h = T.hist.get(o), kind = _ixKind(o);
+    const row = /** @type {any} */ ({ e: 'hit', t: _trR(T.t), k: kind, vn: Math.round(vn), since: T.t - T.lastHitT < 9 ? _trR(T.t - T.lastHitT, 100) : -1, same: T.lastHitWith === o ? 1 : 0,
+        v: _trR(spd / T.top, 1000), edge: Math.round(Math.abs(off) - seg.hw), inLift: T.lift ? 1 : 0, inCorner: T.corner ? 1 : 0 });
+    if (h && h.a.length && T.me.length) {
+        const am = T.me, ac = h.a, n = Math.min(am.length, ac.length, 11), m0 = am[am.length - n], c0 = ac[ac.length - n];
+        const oy = o.y, os = _roadSegAt(Math.round(oy)), cOff = os ? (o.carX ?? o.x) - os.cx : c0.off, g1 = cy - oy;
+        const sd = Math.sign(cOff - off) || Math.sign(c0.off - m0.off) || 1;
+        let lifted = 0, braked = 0; for (let i = am.length - n; i < am.length; i++) { if (am[i].thr < 0.5) lifted++; if (am[i].brk > 0) braked++; }
+        row.back = _trR(n * traceTune.tick);                                    // seconds of history the next columns look back over
+        row.other = h.ht > -9 && h.hw !== state && T.t - h.ht < 9 ? _trR(T.t - h.ht, 100) : -1;   // the other car's last hit by someone else, seconds ago
+        row.myMove = _trR((off - m0.off) * sd); row.itsMove = _trR(-(cOff - c0.off) * sd);          // px each moved toward the other
+        row.sep0 = _trR(Math.abs(c0.off - m0.off)); row.gap0 = _trR(c0.g); row.gap1 = _trR(g1);
+        row.close = Math.round((spd - (o.speed || 0)) * SCROLL_MULTIPLIER);
+        row.turn = _trR(seg.theta - m0.th, 1000); row.lift = _trR(lifted / n, 100); row.brake = _trR(braked / n, 100);
+    }
+    T.rows.push(row); T.hits++;
+    T.lastHitT = T.t; T.lastHitWith = o;
+}
+// The nearest car ahead in the player's path, from the histories: [history, px ahead] or null.
+function _traceLead(off) {
+    let best = null, bg = traceTune.lead;
+    for (const h of traceRec.hist.values()) { const c = h.a[h.a.length - 1]; if (c && c.g > 0 && c.g < bg && Math.abs(c.off - off) < LANE_WIDTH * 0.6) { best = h; bg = c.g; } }
+    return best;
+}
+// Is the lane one across (dir -1 or 1) on the road and empty from 80 px behind the player to 120 px past the car ahead?
+function _traceOpen(off, dir, hw, gap) {
+    const want = off + dir * LANE_WIDTH;
+    if (Math.abs(want) > hw - LANE_WIDTH * 0.3) return 0;
+    for (const h of traceRec.hist.values()) { const c = h.a[h.a.length - 1]; if (c && c.g > -80 && c.g < gap + 120 && Math.abs(c.off - want) < LANE_WIDTH * 0.6) return 0; }
+    return 1;
+}
+function traceSample(dt) {
+    if (!traceTune.on || state.gameState !== 'playing') return;
+    const T = traceRec;
+    if (T.race !== state.raceNumber) _traceStart();
+    T.t += dt;
+    const cy = carY(), seg = _roadSegAt(Math.round(cy));
+    if (!seg) { T.hitQ.length = 0; return; }
+    const off = state.carX - seg.cx, spd = state.fwdSpeed ?? state.speed, thr = state.throttle || 0, brk = +(state.braking || 0);
+    if (Math.abs(off) > seg.hw) T.offT += dt;
+    // hits first, against the history as it stood before this step
+    const Q = T.hitQ;
+    for (let i = 0; i < Q.length; i += 3) {
+        const a = Q[i], b = Q[i + 1];
+        if (a === state || b === state) _traceHit(a === state ? b : a, Q[i + 2], cy, off, seg, spd);
+        const ha = T.hist.get(a), hb = T.hist.get(b);
+        if (ha) { ha.ht = T.t; ha.hw = b; } if (hb) { hb.ht = T.t; hb.hw = a; }
+        if (T.lift && (a === state || b === state)) T.lift.hit = 1;
+        if (T.corner && (a === state || b === state)) T.corner.hit = 1;
+    }
+    Q.length = 0;
+    // the histories, every tick
+    T.acc += dt;
+    if (T.acc >= traceTune.tick) {
+        T.acc %= traceTune.tick; T.stamp++;
+        T.me.push({ off, th: seg.theta, spd, thr, brk }); if (T.me.length > traceTune.keep) T.me.shift();
+        for (const tc of state.traffic) _traceSee(tc, IX_CIV, cy, off);
+        for (const rv of state.rivals || []) if (!rv.finished && !rv.dnf) _traceSee(rv, IX_RIVAL, cy, off);
+        for (const c of state.chasers || []) if (c.live) _traceSee(c, IX_COP, cy, off);
+        for (const [o, h] of T.hist) if (h.seen !== T.stamp) T.hist.delete(o);
+        if (T.lift) { const c = T.lift.h.a[T.lift.h.a.length - 1]; if (c && T.hist.has(T.lift.o) && c.g < T.lift.gMin) T.lift.gMin = c.g; }
+    }
+    // a corner: the road's turn over the next second of travel
+    const ahead = _roadSegAt(Math.round(cy - Math.max(200, Math.min(900, spd * SCROLL_MULTIPLIER))));
+    const turn = ahead ? ahead.theta - seg.theta : 0, on = thr >= 0.5 && !brk, oh = off / seg.hw;
+    let C = T.corner;
+    if (!C && Math.abs(turn) >= traceTune.turnIn) {
+        let cars = 0; for (const h of T.hist.values()) { const c = h.a[h.a.length - 1]; if (c && c.g > 0 && c.g < traceTune.lead) cars++; }
+        C = T.corner = { t0: T.t, pk: turn, vIn: spd / T.top, vMin: spd, on0: on ? 1 : 0, tOff: on ? -1 : 0, tOn: -1, brk: 0, oIn: oh, oMin: oh, oMax: oh, cars, hit: 0 };
+        T.quiet = 0;
+    }
+    if (C) {
+        if (Math.abs(turn) > Math.abs(C.pk)) C.pk = turn;
+        if (spd < C.vMin) C.vMin = spd;
+        if (C.tOff < 0 && !on) C.tOff = T.t - C.t0; else if (C.tOff >= 0 && C.tOn < 0 && on) C.tOn = T.t - C.t0;
+        if (brk) C.brk += dt;
+        if (oh < C.oMin) C.oMin = oh; if (oh > C.oMax) C.oMax = oh;
+        T.quiet = Math.abs(turn) < traceTune.turnOut ? T.quiet + dt : 0;
+        if (T.quiet >= 0.5) { _traceCornerEnd(spd); }
+    }
+    // a lift: the pedal comes off (or the brake goes on) with a car ahead in the player's path
+    if (T.wasOn && !on && !T.lift) {
+        const h = _traceLead(off);
+        if (h) {
+            const c = h.a[h.a.length - 1], cl = (spd - c.spd) * SCROLL_MULTIPLIER;
+            let o = null; for (const [k, v] of T.hist) if (v === h) { o = k; break; }
+            T.lift = { o, h, t0: T.t, k: h.kind, gap: c.g, cl, v: spd / T.top, brk: brk ? 1 : 0, openL: _traceOpen(off, -1, seg.hw, c.g), openR: _traceOpen(off, 1, seg.hw, c.g), off0: off, gMin: c.g, hit: 0, corner: C ? 1 : 0 };
+        }
+    }
+    if (T.lift) { if (brk) T.lift.brk = 1; if (on) _traceLiftEnd(off); }
+    T.wasOn = on;
+}
+function _traceCornerEnd(spd) {
+    const T = traceRec, C = T.corner; T.corner = null; if (!C) return;
+    if (T.t - C.t0 < 0.8) return;                                               // 0.5 s of it is the quiet tail
+    T.rows.push({ e: 'corner', t: _trR(C.t0), dur: _trR(T.t - C.t0), turn: _trR(C.pk, 1000), vIn: _trR(C.vIn, 1000), vMin: _trR(C.vMin / T.top, 1000), vOut: _trR(spd / T.top, 1000),
+        on0: C.on0, tOff: _trR(C.tOff, 100), tOn: _trR(C.tOn, 100), brk: _trR(C.brk, 100), oIn: _trR(C.oIn, 100), oMin: _trR(C.oMin, 100), oMax: _trR(C.oMax, 100), cars: C.cars, hit: C.hit });
+}
+function _traceLiftEnd(off) {
+    const T = traceRec, L = T.lift; T.lift = null; if (!L) return;
+    T.rows.push({ e: 'lift', t: _trR(L.t0), dur: _trR(T.t - L.t0, 100), k: L.k, gap: Math.round(L.gap), close: Math.round(L.cl), tg: L.cl > 1 ? _trR(L.gap / L.cl, 100) : -1, v: _trR(L.v, 1000),
+        brk: L.brk, openL: L.openL, openR: L.openR, gMin: Math.round(L.gMin), moved: Math.round(off - L.off0), hit: L.hit, corner: L.corner });
+}
+// The race is over: close what is open, build the file, post it. `__pixi.traceLast()` keeps the last one.
+function _traceEnd(dnf) {
+    const T = traceRec; if (!traceTune.on || T.race < 0) return;
+    if (T.corner) { T.quiet = 9; _traceCornerEnd(state.fwdSpeed ?? state.speed); }
+    if (T.lift) _traceLiftEnd(state.carX - ((_roadSegAt(Math.round(carY())) || { cx: state.carX }).cx));
+    const out = { kind: 'pavement-trace', v: 1, build: BUILD, version: VERSION, when: new Date().toISOString(), race: T.race, seed: state.worldSeed >>> 0, q: location.search,
+        bot: !!(window.__bot && window.__bot.on), w: innerWidth, h: innerHeight, touch: navigator.maxTouchPoints || 0, pad: !!_padTrigAnalog,
+        secs: _trR(T.t), top: _trR(T.top), dnf: dnf || null, place: state.finishPlace || 0, damage: _trR(state.damage, 1000),
+        n: { civPassed: T.civ, hits: T.hits, offRoadSecs: _trR(T.offT), corners: 0, lifts: 0 },
+        craft: craftRecDump(), passes: craftRec.passes, rows: T.rows, cut: 0 };
+    for (const r of T.rows) { if (r.e === 'corner') out.n.corners++; else if (r.e === 'lift') out.n.lifts++; }
+    let body = JSON.stringify(out);
+    while (body.length > traceTune.max && out.rows.length) { out.rows = out.rows.slice(0, out.rows.length * 0.8 | 0); out.cut = 1; body = JSON.stringify(out); }   // too big for the inbox: the last rows go, and the file says so
+    T.last = out; T.race = -1; craftRec.on = false;
+    fetch(traceTune.url, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body })
+        .then(r => r.text()).then(name => console.log(`[trace] posted ${body.length} bytes → ${name}`))
+        .catch(e => console.warn(`[trace] not posted (is \`npm run dash\` running?). __pixi.traceLast() has it.`, e));
 }
 // ── DRIVE RECORDER — record a run's INPUT, replay it exactly ───────────────────────────────────────────
 // A replay is (initial condition) + (the resolved input for every SIM STEP). Capture sits at the
@@ -20468,6 +22287,32 @@ const PAIR_HALF_W = BASE_CAR.w / 2 + TRAFFIC_SIZE_W / 2 - 2 * CAR_HIT_INSET_X;  
 // is live-pokeable via __pixi (0 = bumpers touch; higher lets the pin sink in).
 function pairGapH() { return (BASE_CAR.h + TRAFFIC_SIZE_H) / 2 - 2 * collideTune.bumperInset; }   // 56
 
+// ── A CAR'S OWN SIZE (ADR 296, #305; the default since 2026-12-16, `?carsize=0` = every car the standard size) ──────────
+// `o.sz` on a car row = its length and width as a share of the standard car; no `sz` = the standard car, every number as
+// it was. The island's collider, the hit test, the box tests and the drawing in both views all read it, so a car is hit
+// where it is drawn. Only civilians carry one (your tight hitbox and the field's even boxes are standing decisions), by
+// colour slot, because the slot already fixes the body (TM_NEW). Not by view or CAR ART: the race must not change with a
+// look setting. Real proportions, a 4.60 m × 1.80 m sedan = 1. `?carsize=2` = twice the differences, for looking.
+const carSizeTune = {
+    k: Math.max(0, Math.min(3, parseFloat(_qsp.get('carsize') ?? '1') || 0)), min: 0.7, max: 1.45,
+    //       blue hatch    red sedan  SUV / pickup  crossover     wagon      purple van    wedge         GT
+    slot: [[0.90, 0.96], [1, 1], [1.10, 1.06], [0.96, 1.02], [1.04, 1], [1.12, 1.08], [0.95, 1.02], [1, 1]],   // [length, width]
+};
+let _szMaxL = 1, _szMaxW = 1;   // the largest, for ground kept clear before a car's slot is known (the parked crowd)
+function _carSizesFill() {
+    const T = carSizeTune, f = v => Math.max(T.min, Math.min(T.max, 1 + (v - 1) * T.k));
+    carSizes.length = 0; _szMaxL = _szMaxW = 1;
+    if (T.k > 0) T.slot.forEach(([l, w], i) => {
+        if (l === 1 && w === 1) return;                            // the standard car: no `sz`
+        carSizes[i] = { l: f(l), w: f(w), hx: 0, hy: 0, r: 0, bR: 0, shape: null, key: new Float64Array(5).fill(NaN) };
+        _szMaxL = Math.max(_szMaxL, f(l)); _szMaxW = Math.max(_szMaxW, f(w));
+    });
+}
+_carSizesFill();
+// What a car's size adds to a box test written for standard cars; `half` = the standard car's half extent in that test.
+const _szW = (o, half) => o.sz ? half * (o.sz.w - 1) : 0;
+const _szL = (o, half) => o.sz ? half * (o.sz.l - 1) : 0;
+
 // Soft shoulder band (plan A2, see bumpTune.softW): the new speed of a trailing car whose fender is still
 // overlapping the car it's passing — it sheds toward lead + softPass at softBrake px/s² instead of shouldering
 // through at full tilt. Returns the trailing speed unchanged once it's at/below the cap, so a pass with real
@@ -20499,7 +22344,7 @@ function _carSep(dx, dy, HW, HH, R) {
         return _carSepMtv;
     }
     const ex = adx - cw, ey = ady - ch;                       // corner region (past the core on both axes)
-    const d = Math.hypot(ex, ey);
+    const d = hyp2(ex, ey);
     if (d >= R) return null;                                  // rounded corners clear each other — the soft slip
     const pen = R - d, inv = d > 1e-6 ? 1 / d : 0;
     _carSepMtv[0] = ex * inv * pen * Math.sign(dx); _carSepMtv[1] = ey * inv * pen * Math.sign(dy);
@@ -20541,14 +22386,79 @@ const copSolidTune = { on: _qsp.get('copsolid') !== '0' };
 const copDmgTune = { on: true, armorLvl: 1, get armor() { return armorMultOf(this.armorLvl); } };   // ADR 166: a cruiser is plated one level up the shared table (0.30)
 // …and a wrecked cruiser is no longer "closing on a target": mass, the charge steering, the urgency
 // floor and the ram-past traffic manner all read this ONE predicate, so they agree it has stood down.
-const _copRamming = (o) => (o.mode === 'approach' || o.mode === 'battle') && !(copDmgTune.on && (o.dmg || 0) >= 1);
+const _copRamming = (o) => (o.mode === 'approach' || o.mode === 'battle') && !(copDmgTune.on && (o.dmg || 0) >= 1) && !o.polite;   // (ADR 266: a team's reserve, and a cruiser still responding, drive with their manners on)
 // Collision mass of a body: the player is `state`; a CHASER (isCop — rivals hardcode it false) is a cruiser;
 // a rival carries a trim `upgrades` object; anything else is civilian traffic. "The law plows, it doesn't
 // bounce" falls out of the mass split instead of being special-cased at each contact site. (invMass = 1/mass;
 // the player's LONGITUDINAL position invMass is forced to 0 below — state.distance is the world/camera clock
 // and a contact must never write it.)
+// ── THE SCHOOL BUS (ADR 265, #271; `?bus=1`) ─────────────────────────────────────────────────────────────────────────
+// One heavy vehicle: a rival-shaped row (`bus: true`) on the shared flee driver. What makes it a bus is these numbers,
+// read by the shared systems (massOf, the island's collider and gate, the AI engine and body, the damage chain); nothing
+// scripts what it does to a car it meets. In a Rivals race it comes through from behind on state.bus, outside the field
+// (the drive-off row's slot in stepRivals, ADR 201); in THE LAW the first call of a speeder shift is one (a perp row).
+const busTune = {
+    on: _qsp.get('bus') !== '0',   // FOLDED 2026-12-03 (default; ?bus=0 = no bus anywhere)
+    // Amdt 5 (owner, 2026-12-01): a Rivals season has AT MOST ONE bus race, by the season's difficulty (chance), on a race
+    // picked off the season's seed; THE LAW's bus chase is the final shift. `?bustest=1` (test): a bus in every race and
+    // every shift. stable: the bus holds its pace, no slowing for a bend or a drop ("a stable speed (for now)").
+    test: _qsp.get('bustest') === '1', chance: { easy: 0.1, medium: 0.25, hard: 1 }, stable: true,
+    w: 44, h: 128,             // the painted body, world px (a car is 36 × 56)
+    hx: 21, hy: 62, r: 6,      // its island collider: half extents and corner radius
+    mass: 30,                  // collision mass (a civilian 1.0, you 1.7, a cruiser ramming 4.0): a car it meets takes nearly all of the exchange, the bus keeps its pace
+    brake: 0.5,                // braking, × a runner's: it sheds pace slowly (its engine pull is ENG_BUS's lean, a cruiser's)
+    steer: 2.2,                // ÷ on the steering and side-grip rates of the standard lateral law: it changes lane slowly
+    corner: 1.3,               // × the shared corner-speed target: it carries more pace through a bend than the field, so bends never let the field get away
+    // THE AXLES, as a conventional school bus carries them (owner, 2026-12-01): the front axle under the hood just behind
+    // the nose, the rear axle well ahead of a long tail overhang, dual wheels on it. World px back from the nose. The
+    // sprite, the model and the PRO body (carBodyTune.bus: wheelbase 74, centre 46 behind the front axle) are drawn from
+    // these; change them together.
+    axleF: 18, axleR: 92, tireR: 8,
+    // THE VERGE COSTS IT NOTHING (owner, 2026-12-01: "riding on grass with no penalty"; first cut the same day was big
+    // tires through the shared off-road model). Its driver never bills the off-road model: no bleed, no accelerator
+    // ceiling, no wear. The road's edge allowance (aiGrassMargin) still holds it near the road, as it holds every AI car.
+    hpMul: 0.45,               // THE LAW: damage taken, × a rival's (rv.hpMul, the chain every hit rides). A Rivals race's bus takes none: nothing it hits slows it
+    // ITS PACE (owner, 2026-12-01: "more speed, like a cop", then "make the law bus cop-fast too"): copFrac × a cruiser's
+    // own live top (the field's engine top × _copTopMul, at least 1.2), in both modes. In a Rivals race the cruisers
+    // sent after it close on it slowly; in THE LAW your cruiser's top is 1.3 × spec or more, so the margin is thin.
+    copFrac: 0.97,
+    look: 140,                 // px up the road its driver aims at: its own lane there, and nothing on the road
+    // THE CHASE (see _spawnBusCops): this many cruisers, two abreast, the first row copLead behind the bus's centre and
+    // each next row copStep further (distance units; a car is about 10 long, the bus 24). copGain: pace a cruiser adds
+    // or sheds per unit it is off its slot; copOver: the most it may run, × the bus's top, to get back onto it.
+    cops: 10, copLead: 24, copStep: 17, copGain: 1.5, copOver: 1.35, copUrge: 0.96,   // copUrge: the least of its pace cap a cruiser holds whatever is ahead of it
+    first: [9, 14],            // Rivals: seconds into the race it enters. One a race (ADR 265 Amdt 3)
+    behind: 360,               // …and how far behind you it enters, distance units (about 8 s before it reaches a car at the field's pace)
+    // AMDT 3: it stays until stopped or fallen. rivalsHp: a Rivals bus's damage taken, x a rival's (wrecked, it pulls
+    // over and stays). At a drop beside the road within its look-ahead (lip nearer than edgeSee px) it takes bends at
+    // edgeCorner x the shared target, holds edgeSlow x its pace and drives the road's middle; its edge allowance
+    // ends edgeKeep px short of the lip. park: where the ten stop around a stopped bus, [units along the road from
+    // its centre, px toward the road's middle]; parkLane: the line a cruiser holds while it passes the bus to a place ahead.
+    yesAt: 70,                 // the HUD caption reads YES, BUS with the bus this near you, ahead or behind (race units)
+    rivalsHp: 0.05, edgeSee: 140, edgeCorner: 0.85, edgeSlow: 0.8, edgeKeep: 26,
+    park: [[-21, 0], [-21, 48], [-34, 0], [-34, 48], [-5, 54], [9, 54], [22, 4], [22, 50], [35, 26], [-47, 24]], parkLane: 54,
+    sayRange: 380,             // a rival this near it, on screen, says a line (world px)
+    paint: [246, 180, 14],
+    // THE LAW'S BUS CHASE (ADR 265 Amdt 2; under the flag it is shift 10, and a new career opens there). chaseCops
+    // cruisers enter on its tail and none is replaced; chaseFrac × your cruiser's live top is its pace (below copFrac,
+    // so a standing start can be made up; at 0.9 the bot's cruiser, which holds about two thirds of its top on a real
+    // road, fell 3300 units behind in 40 s); chaseHp is its damage taken, × a rival's (far below hpMul: nine cruisers and
+    // you are on it; at 0.12 it lost a quarter of its fight in its first seconds on the road). It enters chaseAfter s into the shift, or sooner once every racer has gone by you.
+    // chaseCopWear: × the damage a cruiser takes from its own hit on the bus (measured at 1: the first was at 0.65 and
+    // the rest at 0.2–0.35 within seconds of the bus arriving; a wrecked one is never replaced).
+    // Owner, 2026-12-01: chaseFrac 0.72 → 0.64 (easier for the cruisers to ram and squeeze) and chaseHp 0.08 → 0.2
+    // (phone, bot: 22 % of its fight gone in 75 s at 0.08).
+    chaseCops: 9, chaseFrac: 0.64, chaseHp: 0.2, chaseAfter: 9, chaseCopWear: 0.35,
+    // Owner, 2026-12-01 ("raise the aggressiveness of the cops that chase the bus"): the maneuver cadence at its top
+    // (shortest rests, longest lunges; it was 0.85) and four cruisers on it at once, the fourth ahead of it as a blocker (was 3).
+    chaseAggro: 1, chaseStrikers: 4,
+};
+// What a bus adds to the shared pair box (PAIR_HALF_W / pairGapH), for the box tests that run off the island.
+const _busGapX = (a, b) => (a.bus || b.bus) ? busTune.hy - pairGapH() / 2 : 0;
+const _busHalfWX = (a, b) => (a.bus || b.bus) ? busTune.hx - _pairHalfWEff() / 2 : 0;
 function massOf(o) {
     if (o === state) return contactTune.massPlayer;
+    if (o.bus) return busTune.mass;
     if (o.isCop) return _copRamming(o) ? contactTune.massCopRam : contactTune.massCop;
     if (o.upgrades) return contactTune.massRival;
     return contactTune.massCiv;
@@ -20743,7 +22653,30 @@ function _applyContact(o, dLatVel, dFwdVel, dLatPos, dFwdPos) {
 // |Δspeed| after the call reads ≈ 0 for a square rear-end and charges nobody for it (the plan's diagnosis §0.1
 // — the "plowing is free" bug). Callers convert to speed units with ÷ SCROLL_MULTIPLIER. Note a pure rear-end
 // gives back exactly the old |Δspeed|, so the number is a strict upgrade, not a rescale.
+// ── THE INTERACTION COUNT (ADR 278, #285): who hits whom ─────────────────────────────────────────────────────────────
+// Read-only telemetry at the one resolver every pair goes through: hits and summed closing speed (px/s) by pairing of
+// YOU, a rival, a civilian and a cop, and on each rival row by what it hit (_moodN.hitYou/…). A hit is a frame whose
+// closing speed along the normal is at least ixTune.min; the law cancels the closing speed on impact, so a rub is not
+// recounted until the cars come together that hard again. Reset with the race; nothing in the game reads it.
+// __pixi.interact().
+const IX_YOU = 0, IX_RIVAL = 1, IX_CIV = 2, IX_COP = 3, _IX_KEY = ['hitYou', 'hitRival', 'hitCiv', 'hitCop'];
+const ixTune = { min: 40 };
+const ixStat = { hits: new Uint32Array(16), close: new Float64Array(16), log: /** @type {any[]|null} */ (null) };   // [low kind × 4 + high kind]; log: off unless a rig asks (__pixi.ixLog), then each hit as a, b, closing speed
+const _ixKind = (o) => o === state ? IX_YOU : o.isCop ? IX_COP : o.upgrades ? IX_RIVAL : IX_CIV;
+function _ixReset() { ixStat.hits.fill(0); ixStat.close.fill(0); }
 function _resolveContact(a, b, dt, dx, dy, hw, gap) {
+    const vn = _resolveContactLaw(a, b, dt, dx, dy, hw, gap);
+    if (vn >= ixTune.min) {
+        const ka = _ixKind(a), kb = _ixKind(b), i = ka < kb ? ka * 4 + kb : kb * 4 + ka;
+        ixStat.hits[i]++; ixStat.close[i] += vn;
+        if (a._moodN) a._moodN[_IX_KEY[kb]]++;
+        if (b._moodN) b._moodN[_IX_KEY[ka]]++;
+        if (ixStat.log) ixStat.log.push(a, b, vn);
+        if (traceTune.on) traceRec.hitQ.push(a, b, vn);          // ADR 286: read and emptied by traceSample this step
+    }
+    return vn;
+}
+function _resolveContactLaw(a, b, dt, dx, dy, hw, gap) {
     if (_isleHit.a === a && _isleHit.b === b && _isleHit.seq === _isleSeq) {   // ADR 092: this pair's gate just asked the island's question (island-owned, physTune.trueProbe on)
         _isleHit.a = null;                                     // one use
         if (!_isleHit.touch) return 0;
@@ -20757,7 +22690,7 @@ function _resolveContact(a, b, dt, dx, dy, hw, gap) {
     }
     const mtv = _carSep(dx, dy, hw, gap, collideTune.cornerR);
     if (!mtv) return 0;                                        // rounded-corner clearance / not overlapping
-    const pen = Math.hypot(mtv[0], mtv[1]);                    // penetration depth (drives Baumgarte)
+    const pen = hyp2(mtv[0], mtv[1]);                    // penetration depth (drives Baumgarte)
     if (pen < 1e-6) return 0;
     // ⚠ CONTACT MARK — the moment an overlap is real, on BOTH bodies, and BEFORE the ?phys island's early
     // return below so it holds under either resolver. Every car↔car pair in the game funnels through here,
@@ -20779,7 +22712,7 @@ function _resolveContact(a, b, dt, dx, dy, hw, gap) {
     if (a === state) state.rubSide = -Math.sign(dx) || 0;
     else if (b === state) state.rubSide = Math.sign(dx) || 0;
     let nx = dx / hw, nf = -dy / gap;                          // aspect-scaled contact normal (B→A); fwd = −screenY
-    const nl = Math.hypot(nx, nf);
+    const nl = hyp2(nx, nf);
     if (nl < 1e-6) return 0;
     nx /= nl; nf /= nl;
     const tx = -nf, tf = nx;                                   // unit tangent (perp to n)
@@ -20876,6 +22809,10 @@ const physTune = {
     // holds through, so a press doesn't flicker into fresh hits. The DEFAULT since the fold (2026-10-04, with ADR 079 round
     // 28): ?trueprobe=0 turns it off, back to the unrotated box (live: __pixi.physTune.trueProbe). See _isleGate.
     trueProbe: _qsp.get('trueprobe') !== '0', trueProbeHold: 2,
+    // ADR 267 (#273, FOLDED 2026-12-03, default; ?hitnow=0 = the old readback): a hit pair ends the frame of the hit touching, not a step of closing travel apart (see _isleHitShare).
+    hitNow: _qsp.get('hitnow') !== '0',
+    // ADR 269 (#275, FOLDED 2026-12-03, default; ?hitangle=0 = the raw forward speed): the player and civilian hit is priced on the closing speed along the contact normal (stepTraffic §3).
+    hitAngle: _qsp.get('hitangle') !== '0',
     // ADR 215 (#128 F2, default since 2026-11-11; ?islecull=0 = every car to the solver, live): only a car within reach of another goes to the solver; the rest keep
     // their membership and the whole readback, with the free-body answer. slack: px added to every pair's reach.
     cull: { on: _qsp.get('islecull') !== '0', slack: 6 },
@@ -20980,19 +22917,20 @@ function _rrCorners(out, x, y, c, s, cx, cy) {                    // a core's co
 // the same size, as phys.js builds them with roundCuboid), A at (ax, ay) turned aA and B at (bx, by) turned aB, in screen px
 // with Rapier's rotation (car-local width axis (cos a, sin a), length axis (−sin a, cos a)). Negative = overlapping by that
 // much. Overlapping cores: the separating-axis test's least overlap; apart: the closest corner-to-edge pair. Fills _isleN.
-function _rrDist(ax, ay, aA, bx, by, aB, cx, cy, r) {
+// ADR 265: B may be another size (cxB, cyB, rB: a bus against a car); left out, B is A's size, as before.
+function _rrDist(ax, ay, aA, bx, by, aB, cx, cy, r, cxB = cx, cyB = cy, rB = r) {
     const ca = Math.cos(aA), sa = Math.sin(aA), cb = Math.cos(aB), sb = Math.sin(aB), dx = ax - bx, dy = ay - by;
     let minO = Infinity, mx = 0, my = 0, apart = false;
     for (let k = 0; k < 4 && !apart; k++) {
         const nx = k === 0 ? ca : k === 1 ? -sa : k === 2 ? cb : -sb, ny = k === 0 ? sa : k === 1 ? ca : k === 2 ? sb : cb;
         const dn = dx * nx + dy * ny;
         const o = cx * Math.abs(ca * nx + sa * ny) + cy * Math.abs(-sa * nx + ca * ny)
-                + cx * Math.abs(cb * nx + sb * ny) + cy * Math.abs(-sb * nx + cb * ny) - Math.abs(dn);
+                + cxB * Math.abs(cb * nx + sb * ny) + cyB * Math.abs(-sb * nx + cb * ny) - Math.abs(dn);
         if (o <= 0) apart = true;
         else if (o < minO) { minO = o; mx = dn >= 0 ? nx : -nx; my = dn >= 0 ? ny : -ny; }
     }
-    if (!apart) { _isleN[0] = mx; _isleN[1] = my; return -minO - 2 * r; }
-    _rrCorners(_rrA, ax, ay, ca, sa, cx, cy); _rrCorners(_rrB, bx, by, cb, sb, cx, cy);
+    if (!apart) { _isleN[0] = mx; _isleN[1] = my; return -minO - r - rB; }
+    _rrCorners(_rrA, ax, ay, ca, sa, cx, cy); _rrCorners(_rrB, bx, by, cb, sb, cxB, cyB);
     let best = Infinity, vx = 0, vy = 0;
     for (let pass = 0; pass < 2; pass++) {                       // A's corners on B's edges, then B's corners on A's edges
         const Pt = pass ? _rrB : _rrA, Ed = pass ? _rrA : _rrB, sg = pass ? -1 : 1;
@@ -21008,42 +22946,95 @@ function _rrDist(ax, ay, aA, bx, by, aB, cx, cy, r) {
     }
     const d = Math.sqrt(best);
     if (d > 1e-9) { _isleN[0] = vx / d; _isleN[1] = vy / d; }
-    else { const l = Math.hypot(dx, dy) || 1; _isleN[0] = dx / l; _isleN[1] = dy / l; }
-    return d - 2 * r;
+    else { const l = hyp2(dx, dy) || 1; _isleN[0] = dx / l; _isleN[1] = dy / l; }
+    return d - r - rB;
 }
 // ADR 243: the rounded-ends hull's CORE vertices (car-local: x across, y along; Rapier adds the border radius `r` all
 // round). Cached; a new array only when a dial changes, so phys.js can rebuild bodies on identity. null = the box.
 let _endsShape = null, _endsKey = '';
+// #287 (default on, ?endschk=0 = the old key for one build): the outline is checked for freshness by its five numbers.
+// Every contact test asks for it, and the key was a string built from those numbers on each ask.
+const ENDSCHK = _qsp.get('endschk') !== '0', _endsK = new Float64Array(5).fill(NaN);
 function _isleShape() {
     const E = physTune.ends;
     if (!E.on) return null;
     const box = _isleBox(), r = Math.max(0.5, Math.min(E.r, box.hx - 1)), n = Math.max(1, E.n | 0);
-    const key = box.hx + '|' + box.hy + '|' + E.bulge + '|' + r + '|' + n;
-    if (key === _endsKey) return _endsShape;
-    const cx = box.hx - r, cy = box.hy - r, b = Math.max(0, Math.min(E.bulge, cy - 1)), P = new Float64Array(4 * (n + 1));
+    const K = _endsK;
+    if (ENDSCHK) { if (K[0] === box.hx && K[1] === box.hy && K[2] === E.bulge && K[3] === r && K[4] === n) return _endsShape; }
+    else { const key = box.hx + '|' + box.hy + '|' + E.bulge + '|' + r + '|' + n; if (key === _endsKey) return _endsShape; _endsKey = key; }
+    _endsShape = _endsOutline(box.hx, box.hy, r, n, E.bulge);
+    K[0] = box.hx; K[1] = box.hy; K[2] = E.bulge; K[3] = r; K[4] = n;
+    return _endsShape;
+}
+function _endsOutline(hx, hy, r, n, bulge) {
+    const cx = hx - r, cy = hy - r, b = Math.max(0, Math.min(bulge, cy - 1)), P = /** @type {any} */ (new Float64Array(4 * (n + 1)));
     let k = 0;
     for (let i = 0; i <= n; i++) { const x = cx - 2 * cx * i / n; P[k++] = x; P[k++] = cy - b * (x / cx) * (x / cx); }      // one end, right → left
     for (let i = 0; i <= n; i++) { const x = -cx + 2 * cx * i / n; P[k++] = x; P[k++] = -(cy - b * (x / cx) * (x / cx)); } // the other, left → right
-    _endsShape = P; _endsKey = key; _endsShape.r = r;
+    P.r = r;
     return P;
 }
-// ADR 243: _rrDist for two rounded convex hulls of the same local core polygon P and border r — the separating-axis least
+// ADR 296: the collider of a car that is NOT the standard one — the bus, or a car with its own `sz` — as { hx, hy, r, bR,
+// shape }: half extents, the border radius of its shape, the plain box's corner radius, the rounded-ends outline (null =
+// a box). null = the standard car. phys.js builds bodies from it and the hit test asks with it.
+// ⚠ `state.bus` IS THE RIVALS RACE'S BUS, not a mark on you: asking `o.bus` of the player measured you as a bus (42 × 124)
+// in every touch test for as long as one was in the race (found 2026-12-16). Hence the first line.
+const _busBoxS = { hx: 0, hy: 0, r: 0, bR: 0, shape: null };
+function _ownBox(o) {
+    if (!o || o === state) return null;
+    if (o.bus) { _busBoxS.hx = busTune.hx; _busBoxS.hy = busTune.hy; _busBoxS.r = _busBoxS.bR = busTune.r; return _busBoxS; }
+    const z = o.sz;
+    if (!z) return null;
+    const box = _isleBox(), E = physTune.ends, n = E.on ? Math.max(1, E.n | 0) : 0, K = z.key;
+    if (K[0] === box.hx && K[1] === box.hy && K[2] === E.bulge && K[3] === E.r && K[4] === n) return z;
+    z.hx = box.hx * z.w; z.hy = box.hy * z.l;
+    z.bR = Math.max(0, Math.min(collideTune.cornerR / 2, z.hx - 1, z.hy - 1));
+    z.shape = n ? _endsOutline(z.hx, z.hy, Math.max(0.5, Math.min(E.r, z.hx - 1)), n, E.bulge) : null;
+    z.r = z.shape ? z.shape.r : z.bR;
+    K[0] = box.hx; K[1] = box.hy; K[2] = E.bulge; K[3] = E.r; K[4] = n;
+    return z;
+}
+// ADR 243: _rrDist for two rounded convex hulls, A's local core polygon P and border r, B's PB and rB (ADR 296; left out, A's) — the separating-axis least
 // overlap when the cores overlap, else the closest vertex-to-edge pair. Same frame, sign and _isleN normal as _rrDist.
 let _rpA = new Float64Array(0), _rpB = new Float64Array(0);
+// #287 (default on, ?rpkeep=0 = as before for one build): the closest pair's running best is kept in a number array.
+// Kept in locals, the A51's engine made a boxed number on every pass of the loop (2.3 KB a call, 29 KB a frame in a race).
+const RPKEEP = _qsp.get('rpkeep') !== '0', _rpS = new Float64Array(3);
 function _rpWorld(out, P, x, y, a) {
     const c = Math.cos(a), s = Math.sin(a);
     for (let i = 0; i < P.length; i += 2) { out[i] = x + c * P[i] - s * P[i + 1]; out[i + 1] = y + s * P[i] + c * P[i + 1]; }
 }
-function _rpDist(ax, ay, aA, bx, by, aB, P, r) {
+// The closest vertex-to-edge pair of the two world outlines in _rpA / _rpB (A's vertices on B's edges, then B's on A's).
+function _rpNear(L, dx, dy, rr) {   // rr: the two borders together
+    const S = _rpS; S[0] = Infinity; S[1] = 0; S[2] = 0;
+    for (let pass = 0; pass < 2; pass++) {
+        const Pt = pass ? _rpB : _rpA, Ed = pass ? _rpA : _rpB, sg = pass ? -1 : 1;
+        for (let i = 0; i < L; i += 2) {
+            const px = Pt[i], py = Pt[i + 1];
+            for (let j = 0; j < L; j += 2) {
+                const x1 = Ed[j], y1 = Ed[j + 1], ex = Ed[(j + 2) % L] - x1, ey = Ed[(j + 3) % L] - y1, l2 = ex * ex + ey * ey;
+                const t = l2 > 0 ? Math.max(0, Math.min(1, ((px - x1) * ex + (py - y1) * ey) / l2)) : 0;
+                const qx = px - (x1 + t * ex), qy = py - (y1 + t * ey), d2 = qx * qx + qy * qy;
+                if (d2 < S[0]) { S[0] = d2; S[1] = qx * sg; S[2] = qy * sg; }
+            }
+        }
+    }
+    const d = Math.sqrt(S[0]);
+    if (d > 1e-9) { _isleN[0] = S[1] / d; _isleN[1] = S[2] / d; }
+    else { const l = hyp2(dx, dy) || 1; _isleN[0] = dx / l; _isleN[1] = dy / l; }
+    return d - rr;
+}
+function _rpDist(ax, ay, aA, bx, by, aB, P, r, PB = P, rB = r) {   // both outlines have the same count of points (physTune.ends.n)
+    const rr = r + rB;
     if (_rpA.length !== P.length) { _rpA = new Float64Array(P.length); _rpB = new Float64Array(P.length); }
-    _rpWorld(_rpA, P, ax, ay, aA); _rpWorld(_rpB, P, bx, by, aB);
+    _rpWorld(_rpA, P, ax, ay, aA); _rpWorld(_rpB, PB, bx, by, aB);
     const L = P.length, dx = ax - bx, dy = ay - by;
     let minO = Infinity, mx = 0, my = 0, apart = false;
     for (let pass = 0; pass < 2 && !apart; pass++) {
         const E = pass ? _rpB : _rpA;
         for (let i = 0; i < L && !apart; i += 2) {
             let nx = -(E[(i + 3) % L] - E[i + 1]), ny = E[(i + 2) % L] - E[i];
-            const nl = Math.hypot(nx, ny); if (nl < 1e-9) continue; nx /= nl; ny /= nl;
+            const nl = hyp2(nx, ny); if (nl < 1e-9) continue; nx /= nl; ny /= nl;
             let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
             for (let j = 0; j < L; j += 2) {
                 const p = _rpA[j] * nx + _rpA[j + 1] * ny, q = _rpB[j] * nx + _rpB[j + 1] * ny;
@@ -21054,7 +23045,8 @@ function _rpDist(ax, ay, aA, bx, by, aB, P, r) {
             else if (o < minO) { minO = o; const sg = dx * nx + dy * ny >= 0 ? 1 : -1; mx = nx * sg; my = ny * sg; }
         }
     }
-    if (!apart) { _isleN[0] = mx; _isleN[1] = my; return -minO - 2 * r; }
+    if (!apart) { _isleN[0] = mx; _isleN[1] = my; return -minO - rr; }
+    if (RPKEEP) return _rpNear(L, dx, dy, rr);
     let best = Infinity, vx = 0, vy = 0;
     for (let pass = 0; pass < 2; pass++) {                       // A's vertices on B's edges, then B's on A's
         const Pt = pass ? _rpB : _rpA, Ed = pass ? _rpA : _rpB, sg = pass ? -1 : 1;
@@ -21070,12 +23062,18 @@ function _rpDist(ax, ay, aA, bx, by, aB, P, r) {
     }
     const d = Math.sqrt(best);
     if (d > 1e-9) { _isleN[0] = vx / d; _isleN[1] = vy / d; }
-    else { const l = Math.hypot(dx, dy) || 1; _isleN[0] = dx / l; _isleN[1] = dy / l; }
-    return d - 2 * r;
+    else { const l = hyp2(dx, dy) || 1; _isleN[0] = dx / l; _isleN[1] = dy / l; }
+    return d - rr;
 }
 // The island's signed distance between two car colliders at these poses, whichever shape is live (ADR 092's gate, the crash lab).
-function _isleDist(ax, ay, aA, bx, by, aB) {
-    const P = _isleShape();
+function _isleDist(ax, ay, aA, bx, by, aB, oa, ob) {
+    const A = _ownBox(oa), B = _ownBox(ob), P = _isleShape();
+    if (A || B) {   // ADR 265 / 296: a pair with a car of its own size in it
+        const PA = A ? A.shape : P, PB = B ? B.shape : P;
+        if (PA && PB) return _rpDist(ax, ay, aA, bx, by, aB, PA, PA.r, PB, PB.r);
+        const box = _isleBox(), rA = A ? A.bR : box.r, rB = B ? B.bR : box.r;   // a bus in it: two rounded boxes (phys.js builds the bus as a box)
+        return _rrDist(ax, ay, aA, bx, by, aB, (A ? A.hx : box.hx) - rA, (A ? A.hy : box.hy) - rA, rA, (B ? B.hx : box.hx) - rB, (B ? B.hy : box.hy) - rB, rB);
+    }
     if (P) return _rpDist(ax, ay, aA, bx, by, aB, P, P.r);
     const box = _isleBox();
     return _rrDist(ax, ay, aA, bx, by, aB, box.hx - box.r, box.hy - box.r, box.r);
@@ -21099,9 +23097,10 @@ function _isleGate(a, b, dt, held) {
     if (!(physTune.trueProbe && _physLive && a._isle >= _physFrameN - 1 && b._isle >= _physFrameN - 1)) return null;
     _islePose(a, _ipA); _islePose(b, _ipB);
     _isleHit.a = a; _isleHit.b = b; _isleHit.seq = ++_isleSeq; _isleHit.touch = false;
-    if (Math.abs(_ipA.x - _ipB.x) > 80 || Math.abs(_ipA.y - _ipB.y) > 90) return false;   // two of these can't reach farther, even turned and a step on
-    let d = _isleDist(_ipA.x, _ipA.y, _ipA.a, _ipB.x, _ipB.y, _ipB.a), nX = _isleN[0], nY = _isleN[1];   // ADR 243: whichever shape the island builds
-    const d1 = _isleDist(_ipA.x + _ipA.vx * dt, _ipA.y + _ipA.vy * dt, _ipA.a, _ipB.x + _ipB.vx * dt, _ipB.y + _ipB.vy * dt, _ipB.a);
+    const _oA = _ownBox(a), _oB = _ownBox(b), _far = (_oA ? _oA.hy : 0) + (_oB ? _oB.hy : 0);   // ADR 265 / 296: a car of its own size may reach further, along the road and (turned) across it
+    if (Math.abs(_ipA.x - _ipB.x) > 80 + _far || Math.abs(_ipA.y - _ipB.y) > 90 + _far) return false;   // two of these can't reach farther, even turned and a step on
+    let d = _isleDist(_ipA.x, _ipA.y, _ipA.a, _ipB.x, _ipB.y, _ipB.a, a, b), nX = _isleN[0], nY = _isleN[1];   // ADR 243: whichever shape the island builds
+    const d1 = _isleDist(_ipA.x + _ipA.vx * dt, _ipA.y + _ipA.vy * dt, _ipA.a, _ipB.x + _ipB.vx * dt, _ipB.y + _ipB.vy * dt, _ipB.a, a, b);
     if (d1 < d) { d = d1; nX = _isleN[0]; nY = _isleN[1]; }
     _isleHit.touch = d < (held ? physTune.trueProbeHold : 0);
     _isleHit.nx = nX; _isleHit.nf = -nY;                         // the contact law's frame: lateral = screen x, forward = up-screen
@@ -21153,6 +23152,35 @@ function _isleMarkSolo(n, dt) {
     for (let i = 0; i < n; i++) if (!_physPool[i].solo) m++;
     return m;
 }
+// ADR 267: on a step in which cars were hit, the share (0–1) of the readback's "change of velocity × dt" to take back out
+// of their positions, so the closest hit pair ends this frame TOUCHING: none of it leaves them a step of closing travel
+// apart, all of it leaves them as deep in each other as the step carried them. Found by halving, on the island's own
+// distance, over the cars the solver changed this step (barriers keep the old readback). 0 when nothing was hit.
+const _hsI = new Int16Array(48);
+function _isleHitGap(m, k, dt) {
+    let best = Infinity;
+    for (let i = 0; i < m; i++) {
+        const a = _physPool[_hsI[i]], ay = a.o === state ? a.y : a.y + a.dpy - k * a.dvy * dt;   // your place along the road is never moved
+        for (let j = i + 1; j < m; j++) {
+            const b = _physPool[_hsI[j]], by = b.o === state ? b.y : b.y + b.dpy - k * b.dvy * dt;
+            const d = _isleDist(a.x + a.dpx - k * a.dvx * dt, ay, a.ang + (a.o._physAng || 0), b.x + b.dpx - k * b.dvx * dt, by, b.ang + (b.o._physAng || 0), a.o, b.o);
+            if (d < best) best = d;
+        }
+    }
+    return best;
+}
+function _isleHitShare(n, dt) {
+    let m = 0;
+    for (let i = 0; i < n && m < _hsI.length; i++) {
+        const e = _physPool[i];
+        if (!e.solo && !e.o._bar && Math.abs(e.dvx) + Math.abs(e.dvy) > 1 && isFinite(e.dvx + e.dvy + e.dpx + e.dpy)) _hsI[m++] = i;
+    }
+    if (m < 2 || _isleHitGap(m, 0, dt) <= 0) return 0;
+    if (_isleHitGap(m, 1, dt) >= 0) return 1;
+    let lo = 0, hi = 1;
+    for (let it = 0; it < 6; it++) { const mid = (lo + hi) / 2; if (_isleHitGap(m, mid, dt) >= 0) lo = mid; else hi = mid; }
+    return lo;
+}
 function stepPhysIsland(dt) {
     let _tpI = _tpT();   // ?trafprobe=1: the island's three parts, splits inside fFallsPhys (xIsleBuild / xIsleStep / xIsleRead)
     const cy = carY();
@@ -21167,13 +23195,17 @@ function stepPhysIsland(dt) {
         e.r0 = o._physAngVel || 0;                            // …and the readback keeps only the hit's change of it
         e.o = o; e.x = x; e.y = y; e.ang = ang; e.vx = latVel;
         e.vy = -spd * SCROLL_MULTIPLIER;                                   // forward = up-screen = −y
-        e.mass = massOf(o); e.hx = hx; e.hy = hy; e.r = r; e.shape = shape; e.fric = physTune.friction; e.solo = false;
+        const own = _ownBox(o);   // ADR 265 / 296: the bus and any car with its own size (their mass comes from massOf)
+        e.mass = massOf(o); e.hx = own ? own.hx : hx; e.hy = own ? own.hy : hy; e.r = own ? own.r : r; e.shape = own ? own.shape : shape; e.fric = physTune.friction; e.solo = false;
         n++;
     };
     if (!_playerGhost()) add(state, state.carX, cy, state.heading, state.lateralVel, _bodyCarried(state) ? _bodyUpUnits(state) : state.speed);   // ADR 175: body cars hand the solver their real up-road velocity
     for (const tc of state.traffic) if (!(tc._bub && _offRingY(tc.y))) add(tc, tc.x, tc.y, tc.heading || 0, tc.latVel || 0, tc.speed);   // ADR 179: a bubble car beyond the ring takes no body (nor does its rival: the island is 600 px around you)
-    for (const rv of state.rivals) if (rv.live && Math.abs(rv.y - cy) < physTune.range)
+    const addRow = (rv) => {
         add(rv, rv.carX, rv.y, rv.heading || 0, rv.lateralVel || 0, _bodyCarried(rv) ? _bodyUpUnits(rv) : rv.speed);
+    };
+    for (const rv of state.rivals) if (rv.live && Math.abs(rv.y - cy) < physTune.range + (rv.bus ? busTune.hy : 0)) addRow(rv);
+    if (state.bus && state.bus.live && Math.abs(state.bus.y - cy) < physTune.range + busTune.hy) addRow(state.bus);   // ADR 265: the Rivals race's bus, outside the field
     for (const ch of (state.chasers || [])) if (ch.live && (copSolidTune.on || !ch.mode || ch.mode === 'battle') && Math.abs(ch.y - cy) < physTune.range)   // ADR 221: whatever its mode
         add(ch, ch.carX, ch.y, ch.heading || 0, ch.lateralVel || 0, _bodyCarried(ch) ? _bodyUpUnits(ch) : ch.speed);
     for (let i = 0; i < _exBars.length; i++) {   // ADR 227 Amendment 2: the closure's barriers, each its own box and a heavy mass, at rest
@@ -21194,14 +23226,20 @@ function stepPhysIsland(dt) {
         _tpAddMs('xIsleSet', pf.set); _tpAddMs('xIsleWorld', pf.world); _tpAddMs('xIsleGet', pf.read);
         pf.set = 0; pf.world = 0; pf.read = 0;
     }
+    const _hn = physTune.hitNow ? _isleHitShare(n, dt) * dt : 0;   // ADR 267
     for (let i = 0; i < n; i++) {
         const e = _physPool[i], o = e.o;
         if (!(isFinite(e.dvx) && isFinite(e.dvy) && isFinite(e.dpx) && isFinite(e.dpy) && isFinite(e.dAng))) {
             console.warn('[phys] non-finite readback — entry dropped'); continue; // one bad body must not poison a race
         }
-        const dLatVel = e.dvx, dFwdVel = -e.dvy, dLatPos = e.dpx, dFwdPos = -e.dpy;
+        const dLatVel = e.dvx, dFwdVel = -e.dvy;
+        if (o._bar) { o.x += e.dpx; o.y += e.dpy; continue; }   // a barrier takes this step's push and keeps no speed or spin: it shifts while leaned on, then sits
+        // ADR 267: e.dpx/dpy is the hit's change to where the body LANDS a step on, so it carries the change of velocity × dt
+        // as well as the solver's push out of an overlap. A car keeps its new velocity and its own stepper travels on it next
+        // frame, so taking that share here as well moved a hit pair apart by one step of their closing travel on the frame of
+        // the hit: they turned away with road still between them. _hn is the share of it taken back out (_isleHitShare).
+        const dLatPos = e.dpx - e.dvx * _hn, dFwdPos = -(e.dpy - e.dvy * _hn);
         const dSpeed = dFwdVel / SCROLL_MULTIPLIER;
-        if (o._bar) { o.x += dLatPos; o.y -= dFwdPos; continue; }   // a barrier takes this step's push and keeps no speed or spin: it shifts while leaned on, then sits
         if (_bodyCarried(o)) {                    // ADR 175: the hit into the body, in its own frame (fwd position still pinned for you)
             _noteRub(o, dLatVel, dt);
             _bodyTakeHit(o, dLatVel, dFwdVel, o === state ? playerTopSpeed() * (physTune.sim.on ? physTune.sim.clampHi : 1) : undefined);
@@ -21756,10 +23794,11 @@ function rivalCruise(rv) {
     // corner-carry lever), never from a faster car. Draft overspeed is unaffected (that is a tow the
     // player gets identically).
     const paceMax = Math.min(1.0, rivalTune.paceMaxEarly + (rivalTune.paceMaxLate - rivalTune.paceMaxEarly) * t);
+    const paceLo = fieldSyncTune.on && motorOn() ? Math.min(paceMax, Math.max(paceMin, fieldSyncTune.floor)) : paceMin;   // ADR 284 item 3: the narrow band
     // THE CAST's pace lean rides INSIDE the band — clamped, so no persona ever outruns the difficulty's
     // ceiling (Hard's draft-parity promise) or undershoots its floor. The band spans ~0.008 across the
     // field, so a ±0.002 lean genuinely re-orders neighbours some seasons — typical rank, not scripted.
-    const pace = Math.max(paceMin, Math.min(paceMax, paceMin + (paceMax - paceMin) * rv.skill + _personaOf(rv).pace));
+    const pace = Math.max(paceLo, Math.min(paceMax, paceLo + (paceMax - paceLo) * rv.skill + _personaOf(rv).pace));
     // (THE LAW's pace tell used to ride here as a per-hit rv.paceLoss. It is gone: the arrest is damage
     // now, so a rammed car slows through the SAME `1 - damageWearOf·0.6` every rival already pays in
     // _rivalGasHealth — one law, no law-only lane. Race-stop quarry are racing, so they get it there.)
@@ -21876,7 +23915,7 @@ const FFWD_ARROW_STEP = 0.16;              // s per arrow frame
 // This terminates: with no racers left, _swellAnyRacer() goes false and every cop arms its own finish run.
 function _fieldStillRacing() {
     if (state.rivals) for (const rv of state.rivals) if (!rv.finished && !rv.dnf) return true;
-    if (state.chasers) { const fin = rivalFinishDist(); for (const ch of state.chasers) if (ch.distance < fin && !(copDmgTune.on && (ch.dmg || 0) >= 1)) return true; } // ⚠ a WRECKED cruiser is stopped for good and will NEVER reach the line — waiting on it holds the results screen open forever (the same trap the fallen-cop retire closed)
+    if (state.chasers) { const fin = rivalFinishDist(); for (const ch of state.chasers) if (!ch.busCop && ch.distance < fin && !(copDmgTune.on && (ch.dmg || 0) >= 1)) return true; } // ⚠ a WRECKED cruiser is stopped for good and will NEVER reach the line — waiting on it holds the results screen open forever (the same trap the fallen-cop retire closed)
     return false;
 }
 
@@ -21922,7 +23961,7 @@ function tierOfRank(rank, n) {
 // grid order and the layer's child order is that order), while a row created MID-RACE — a perp from
 // spawnPerp, born inside a stepper — is left for renderRivals to attach on first sight.
 function _attachRivalDisplay(rv) {
-    rv.sprite = new Sprite(_carTex[rv.colorIdx]); rv.sprite.anchor.set(0.5); rv.sprite.visible = false; rivalsLayer.addChild(rv.sprite);
+    rv.sprite = _carSprShape(new Sprite(_carTex[rv.colorIdx])); rv.sprite.anchor.set(0.5); rv.sprite.visible = false; rivalsLayer.addChild(rv.sprite);
     rv.label = tagText(rv.name, 11, C_WHITE, [0.5, 1]);   // stroked + floored on screen (syncTagSize in renderRivals) — see tagText
     rv.label.alpha = 0.85; rv.label.visible = false; rivalTagsLayer.addChild(rv.label); // HUD layer — full-res so the name reads even when the world buffer is low-res
     return rv;
@@ -21943,11 +23982,11 @@ function _makeRivalRow(name, colorIdx, skill, upgrades, seasonPoints = 0, lastPo
                   _heldByYou: false, _youHitT: 0,   // ADR 079 round 4: YOU held it up last drive (it builds a grudge); round 10: s left since your last contact at your fault (a wreck inside it FEUDS)
                   ramT: 0, ramRe: 0, ramOff: 0,   // ADR 079 round 6: a strike's run window, re-aim clock and the road-frame offset it's aimed at (MUST be initialised)
                   _touch: false, _touchYou: false, _hit: false }, // round 9: in contact with any car / with YOU this frame, and a fresh contact (consumed by stepRivalMood)
-        mood: { frus: 0, desp: 0, nerves: 0 }, moodCd: { frus: 0, desp: 0, nerves: 0, grudge: 0 }, _coveredT: 0,   // moodCd: each mood's cooldown hold, s (ADR 079 round 10);   // ADR 078 moods (see moodTune): frustration + desperation, 0..1, and ADR 079's sting; s left of a cover move another car is running on this one
+        mood: { frus: 0, desp: 0, nerves: 0, temper: null }, moodCd: { frus: 0, desp: 0, nerves: 0, grudge: 0 }, _coveredT: 0,   // moodCd: each mood's cooldown hold, s (ADR 079 round 10);   // ADR 078 moods (see moodTune): frustration + desperation, 0..1, and ADR 079's sting; s left of a cover move another car is running on this one
         _pvSide: 0, _rvSide: null,   // ADR 079 pass detector (_stepPasses): which side of the player this car was on last frame, and of each later rival (by index)
         grudge: { heat: 0, until: 0 },   // ADR 079 grudge levels: how hot its grudge against YOU runs, 0..1 (you are the only enemy: round 4), and the last race of a FEUD (round 10)
         _yr: { anger: 0, stung: 0, feuds: 0 },   // ADR 138: the YEAR's tally against you — grudge hits + rages + feuds, and blow-bys suffered — rolled up race by race (_yrRoll)
-        _moodN: { pullTry: 0, pullClear: 0, pullAbort: 0, passFail: 0, shedT: 0, stung: 0, grudgeHits: 0, grudgeMax: 0, nervesHits: 0, nervousT: 0, heldT: 0, ramHit: 0, rages: 0, touches: 0, touchT: 0, feuds: 0, planT: 0, settles: 0, taps: 0, squeezes: 0, careens: 0, tapsLanded: 0, squeezesLanded: 0, careensLanded: 0, tapSev: 0, squeezeSev: 0, careenSev: 0, tapSwing: 0, squeezeSwing: 0, careenSwing: 0, pvBlockT: 0 }, // dev metric: what the moods did this race (__pixi.rivalInfo, scripts/ai-lab-chances.mjs)
+        _moodN: { pullTry: 0, pullClear: 0, pullAbort: 0, passFail: 0, shedT: 0, stung: 0, grudgeHits: 0, grudgeMax: 0, nervesHits: 0, nervousT: 0, heldT: 0, ramHit: 0, rages: 0, touches: 0, touchT: 0, feuds: 0, planT: 0, settles: 0, taps: 0, squeezes: 0, careens: 0, tapsLanded: 0, squeezesLanded: 0, careensLanded: 0, tapSev: 0, squeezeSev: 0, careenSev: 0, tapSwing: 0, squeezeSwing: 0, careenSwing: 0, pvBlockT: 0, tightT: 0, hitYou: 0, hitRival: 0, hitCiv: 0, hitCop: 0 }, // dev metric: what the moods did this race (__pixi.rivalInfo, scripts/ai-lab-chances.mjs)
         blocker: false, blockT: 0, blockCD: 0, blockOff: 0, // one-shot lead-defense move (fastest rival; see stepRivals). blockOff is the covered line as a ROAD-FRAME offset from the aim row's cx — never an absolute x (ADR 076)
         slot: null, persona: null,   // THE CAST identity: `slot` is the COLOUR WORD and the canonical internal handle for a rival (never `name` — see RIVAL_CAST); `persona` its style leans. Both set by createRivalField's rank pass; a perp keeps slot null and drives the neutral persona
         _stuckT: 0,                  // dev metric: seconds this race spent held under ~cruise by a car ahead (see stepRivals; __pixi.rivalInfo)
@@ -22044,6 +24083,7 @@ function createRivalField(preset) {
 
 function resetRivalPositions() {
     _pullTok = null;                                   // ADR 078 #7: no pull-out carries across races (before the early return — a solo race must not inherit one either)
+    _ixReset();                                        // ADR 278: the interaction count is per race
     if (!state.rivals || !state.rivals.length) return; // solo / ghost: player keeps the centered start, no grid
 
     const cy = carY();
@@ -22117,7 +24157,7 @@ function resetRivalPositions() {
         // exception: it lasts in racing time and carries from race to race (ADR 079), so rv.grudge is left alone here. A new
         // race calms it in startNextRace instead (round 15): this runs twice on a resumed season, and a cut here would too.
         if (rv.botMem) { const m = rv.botMem; m.pullT = 0; m.pullCd = 0; m._pullRef = null; m._pullDone = false; m._passRef = null; m._boxed = false; m._passFail = false; m._pressed = false; m._heldByYou = false; m._youHitT = 0; m.ramT = 0; m.ramRe = 0; m.ramBias = 0; m.atkPh = null; m.pvCd = 0; m.pvHit = false; m.pvPress = 0; m.pvBlock = null; m.pvRe = 0; m.pvLvl = 0; m._bumpYou = false; m._touch = false; m._touchYou = false; m._hit = false; }
-        if (rv.mood) { rv.mood.frus = 0; rv.mood.desp = 0; rv.mood.nerves = 0; }
+        if (rv.mood) { rv.mood.frus = 0; rv.mood.desp = 0; rv.mood.nerves = 0; rv.mood.temper = null; }
         if (rv.moodCd) { const d = rv.moodCd; d.frus = 0; d.desp = 0; d.nerves = 0; d.grudge = 0; }   // …and no cooldown carried (a GRUDGE's heat still carries)
         rv._coveredT = 0;
         rv._pvSide = 0; if (rv._rvSide) rv._rvSide.fill(0);   // ADR 079: no pass carries across the grid
@@ -22127,6 +24167,7 @@ function resetRivalPositions() {
         rv._stuckT = 0;                                          // per-race stuck-behind-traffic clock (dev metric)
         rv.gas = 1; rv.dmg = 0; rv.seeking = 0; rv.pitU = 0; rv.pitCd = 0; rv.dnf = false; rv._offStopAcc = 0; rv._incidentAcc = 0; // full tank + health each race (+ reset the off-screen refuel/incident accumulators)
         rv.dnfReason = null; rv._copBust = false; // reset per race (rivals have no race clock — the countdown is the player's alone; _copBust re-armed clean)
+        rv._fall = null;   // #299: a fall must not survive into the next race either. The row lives all season; stepBodyFall pinned a landed car at 0 px/s and the render hid it, in every race after
     });
     applyRivalDevelopment(); // levels + sharpened aggro for THIS race (raceNumber is already the upcoming race here)
 }
@@ -22168,6 +24209,11 @@ function awardRivalPoints(standings) {
 function _canFit(u, k) { return (u[k] | 0) < UPGRADES_LOCAL[k].max; }
 function _cheapest(u, ks) { let best = null, bp = Infinity; for (const k of ks) { const p = upgradeCost(k, u[k] | 0); if (p < bp) { best = k; bp = p; } } return best; }
 function motorPathNext(u) {
+    if (fieldSyncTune.on) {   // ADR 284: the motor is issued, so the bot buys what the coming motor (and the one after) needs, then the rest
+        const need = MOTOR_NEEDS[Math.min(MOTOR_TIER_MAX, _motorSched((state.raceNumber | 0) + 1) + 1)] || {};
+        const miss = Object.keys(need).filter(k => (u[k] | 0) < need[k]);
+        return _cheapest(u, miss.length ? miss : UPGRADE_KEYS_LOCAL.filter(k => k !== 'motor' && _canFit(u, k)));
+    }
     const m = u.motor | 0;
     if (m < MOTOR_TIER_MAX) { const need = MOTOR_NEEDS[m + 1]; const miss = Object.keys(need).filter(k => (u[k] | 0) < need[k]); return miss.length ? _cheapest(u, miss) : 'motor'; }
     return _cheapest(u, UPGRADE_KEYS_LOCAL.filter(k => _canFit(u, k)));
@@ -22246,6 +24292,7 @@ function lawArrestReport() {
     for (const c of state.lawCollars || []) if (c.shift === state.raceNumber) put(c.name, c.colorIdx, true, !!c.clean, c.take);
     for (const e of state.lawEscapes || []) put(e.name, e.colorIdx, false, false, 0);
     for (const rv of state.rivals || []) {
+        if (state.shiftType === 'busChase' && !rv.bus) continue;   // ADR 265 Amdt 2: that shift's racers were never cases
         const c = (state.lawCollars || []).find(x => x.name === rv.name && x.shift === state.raceNumber);
         const arrested = !!rv.dnf && rv.dnfReason === 'arrest';
         put(rv.name, rv.colorIdx, arrested, !!(c && c.clean), arrested && c ? c.take : 0);
@@ -22381,7 +24428,7 @@ function applyDifficulty(level) {
     spillTune.dragMul = d.spillDrag;                                 // the verge: how many × the PLAYER's softDrag a rival pays off the asphalt (1.0 = parity — see the tax in stepRivals)
     rivalPitTune.fuelBase = d.fuelBase;
     rivalDmg.mult = d.dmgMult;           rivalDmg.offIncident = d.offIncident; // on- and off-screen wreck attrition, leaned together so off-screen matches on-screen at each difficulty
-    rivalTune.carryMul = d.carryMul ?? 1;      // ⭐ REALIZED-pace lever (2026-08-30, owner: past stage 4 Hard wins came ~10 s clear): × on the AI rivals' corner CARRY. Their simpler lateral body holds ~1.7× what the shared planner (kDrivable — priced for the PLAYER's slip-limited physics) assumes, so up to ~1.5 is honest headroom, not a cheat: measured race 8 Hard, ace realized 76.2% → 85.3% of spec at 1.45 with off-road excursions UNCHANGED. This, not engine pace, is Hard's late-season closeness now that the parity cap bounds the ceiling at 1.0.
+    rivalTune.carryMul = (d.carryMul ?? 1) * _CARRY_Q;      // ⭐ REALIZED-pace lever (2026-08-30, owner: past stage 4 Hard wins came ~10 s clear): × on the AI rivals' corner CARRY. Their simpler lateral body holds ~1.7× what the shared planner (kDrivable — priced for the PLAYER's slip-limited physics) assumes, so up to ~1.5 is honest headroom, not a cheat: measured race 8 Hard, ace realized 76.2% → 85.3% of spec at 1.45 with off-road excursions UNCHANGED. This, not engine pace, is Hard's late-season closeness now that the parity cap bounds the ceiling at 1.0.
     roadLockTune.lean = d.lean ?? 1;           // ADR 093: how far a rival's corner planning leans, from SOFT steering's lock (0, Easy) to HARD's (1, Hard) — see roadLockHold
     copSwellTune.koCap = d.copKoCap;           // ?copswell: cop scalars leaned per the same policy (inert when the flag is off) — koCap = max damage per takedown ram (lower = more hits to bring you down)
     copSwellTune.hitMul = d.copHitMul;         copSwellTune.engageMax = d.copEngageMax;
@@ -22784,6 +24831,7 @@ function _rivalBump(rv, otherSpeed, maxSpeed, cy, closeN, side = false) {   // s
 // racing brain) run the identical contact law — a perp you can't ram would be no chase at all.
 function _rivalPlayerContact(rv, dt, c, cy, halfW, contactGap, releaseGap) {
     if (!rv.live) return;
+    if (rv.bus) { const x = _busGapX(rv, rv); contactGap += x; releaseGap += x; halfW += _busHalfWX(rv, rv); }   // ADR 265: the box test's size for a pair with a bus in it (off the island; on it the gate answers)
     rv.y = cy - (rv.distance - state.distance) * SCROLL_MULTIPLIER;
     const gap = Math.abs(rv.y - cy);
     const _ig = _playerGhost() ? null : _isleGate(state, rv, dt, rv.contact);   // ADR 092 (null: the box test)
@@ -22871,7 +24919,7 @@ function followTarget(b, cruise, floor) {
 
 function stepRivals(dt) {
     const _dOff = _driveOff();   // ADR 201: your drive-off row steps here too — through practice's empty field as well
-    if ((!state.rivals || !state.rivals.length) && !_dOff) return;
+    if ((!state.rivals || !state.rivals.length) && !_dOff && !state.bus) return;
     const field = state.rivals || _noRivals;
     const c = car();
     const cy = carY();
@@ -22928,14 +24976,18 @@ function stepRivals(dt) {
             continue;
         }
         let cruise = rivalCruise(rv);
+        const _ixC = !!ixStat.log; if (_ixC) rv._c0 = cruise;   // ADR 285 step 2k telemetry, only while a rig's hit log is on: the cruise at each stage (_c0 its own clear-road pace, _cH after health and gas, _cR after the rattle, _cD after the draft, _cF as the engine got it), so the rig can file the time a rival loses by cause
         if (rivalPitTune.on || rivalDmg.on) cruise = _rivalGasHealth(rv, dt, cruise); // health/breakdown + gas/pit/clock (all default): may slow, crawl, or zero out (DNF)
         // RATTLE (A3.3): contact costs PACE, not just health — a rattled driver is gathering the car up rather
         // than pressing on, so it bleeds cruise until composure returns. This is the "clean drivers are fast"
         // channel: because accrual is rank-lerped in _rivalBump, an ace barely registers a knock while a
         // backmarker's race unravels from one — skill expressed as behavior, with every stat still stock.
+        if (_ixC) rv._cH = cruise;
         if (rv.rattle > 0) cruise *= 1 - rv.rattle * bumpTune.rattleSlow;
+        if (_ixC) rv._cR = cruise;
         rv.draftF = (draftTune.on && simFull) ? _draftFactor(rv.carX, rv.y, rv) : 0; // draft SLIPSTREAM tow for on-screen rivals (default ON) — the pack drafts each other + the leader to reel a clean-air leader back in
         cruise *= 1 + rv.draftF * draftTune.maxBoost;                                 // draft off ⇒ ×1 (byte-identical)
+        if (_ixC) rv._cD = cruise;
         // Traffic-friction proxy for cars BEYOND the ring. They're fully simulated now, but no traffic spawns
         // out there — so without this they'd run a clean, empty road at full pace and the far tail (and the far
         // LEADER) would quietly speed up. offDrag was calibrated for exactly this, so keep applying it where
@@ -23040,6 +25092,11 @@ function stepRivals(dt) {
             const tgt = Math.min(grassEngineCap(_gr.hard, rv.speed), b.cornerSpd ?? Infinity, (fillTune.on && rv.seeking) ? _rivalStopSpd(rv) : Infinity, _pitMakeSpd(rv, cruise), b.followSpd >= 0 ? followTarget(b, cruise, spdFloor)   // (stepAiEngine re-applies the grass cap; Math.min is idempotent, and rv._braking below wants the fully-capped target)
                       : b.brake ? spdFloor
                       : (b.accel ? cruise : cruise * 0.9));
+            if (ixStat.log) rv._tgtV = tgt;                     // ADR 285 telemetry, only while a rig's hit log is on: the speed the engine was given this step
+            // …and WHY it is under the cruise (_tw): 0 it is not · 1 coasting (0.9 × cruise, the driver is off the gas) · 2 the brake floor · 3 following a civilian · 4 following another car · 5 the corner speed · 6 the verge cap · 7 a stop or the pit lane. _wr: the engine's wear.
+            if (_ixC) { rv._cF = cruise; rv._wr = damageWearOf(rv.dmg);
+                rv._tw = tgt >= cruise ? 0 : tgt === b.cornerSpd ? 5 : (_gr.hard && tgt === grassEngineCap(_gr.hard, rv.speed)) ? 6
+                    : b.followSpd >= 0 ? (tgt === followTarget(b, cruise, spdFloor) ? (b.leadCiv ? 3 : 4) : 7) : tgt === (b.brake ? spdFloor : cruise * 0.9) ? (b.brake ? 2 : 1) : 7; }
             rv._braking = tgt < rv.speed - 15;                  // render-only: actively shedding speed → brake lights (see renderRivals). The restraint above is worthless if the player can't SEE the car defer.
             if (rv.speed < cruise * 0.88) rv._stuckT += dt; // dev metric: time actually spent meaningfully under cruise (braking, follow, OR the traffic speed-pin below) — mechanism-agnostic so it A/Bs cleanly; includes the launch ramp, which is identical across A/B
             // Accelerate on the PLAYER's curve: base c.accel, +30%/accel-lvl, tapered toward
@@ -23191,6 +25248,7 @@ function stepRivals(dt) {
     }
 
     if (_dOff) _stepDriveOff(_dOff, dt, c, cy);   // ADR 201: after the field moved, before the contacts — the same slot a rival's step has
+    _stepBus(dt, c, cy, halfW, contactGap, releaseGap);   // ADR 265: the Rivals race's bus, in the same slot
     _tpS = _tpAdd('rivLoop', _tpS);   // includes the drives above
     // --- Solid cars: one continuous contact law (mass + inelastic impulse) ---
     // The AI side guard keeps cars apart first, so this is a quiet backstop: every overlapping pair
@@ -23202,6 +25260,7 @@ function stepRivals(dt) {
     _liveRivals.length = 0;
     for (let rI = 0, rA = field; rI < rA.length; rI++) { const r = rA[rI]; if (r.live || (offTrafficTune.on && !r.dnf)) _liveRivals.push(r); }   // ADR 179: beyond the ring a rival touches what it meets too
     if (_dOff && (_dOff.live || offTrafficTune.on)) _liveRivals.push(_dOff);   // ADR 201: …and your drive-off is a car in the same passes
+    if (state.bus && state.bus.live) _liveRivals.push(state.bus);   // ADR 265: …and so is the bus
     const live = _liveRivals;
     if (live.length) {
         const followGap = contactGap + 24;                            // slow just before contact, beyond the separation target → no re-bump jitter
@@ -23214,18 +25273,18 @@ function stepRivals(dt) {
                 // alongside rung, and each is the TRAILING (faster) car's manner to keep or shed — so with every rung
                 // shed a rival never queues behind another, as under ADR 044, while a cautious one still settles in.
                 if (adx < halfW) {                                    // same lane → the faster trailing one rides the leader's pace
-                    if (!aiDynTune.on && a.y > b.y && a.y - b.y < followGap && a.speed > b.speed && !chargeSheds(a, 'bumper')) a.speed = _paceTo(a.speed, b.speed, dt);
-                    else if (!aiDynTune.on && b.y > a.y && b.y - a.y < followGap && b.speed > a.speed && !chargeSheds(b, 'bumper')) b.speed = _paceTo(b.speed, a.speed, dt);
+                    if (!aiDynTune.on && !a.bus && a.y > b.y && a.y - b.y < followGap && a.speed > b.speed && !chargeSheds(a, 'bumper')) a.speed = _paceTo(a.speed, b.speed, dt);   // ADR 265: never a bus — it does not queue
+                    else if (!aiDynTune.on && !b.bus && b.y > a.y && b.y - a.y < followGap && b.speed > a.speed && !chargeSheds(b, 'bumper')) b.speed = _paceTo(b.speed, a.speed, dt);
                 } else if (!aiDynTune.on && adx < bumpTune.softW && Math.abs(a.y - b.y) < bumpTune.softY && !_isleBoth(a, b)) {   // (ADR 175: no force-field band on the body) // ?phys=2: physical fenders replace the band
                     // A2 soft shoulder, rival↔rival: only above softClose, so genuine door-to-door racing (two
                     // cars at the same pace trading paint-close lines) stays completely exempt — this is aimed
                     // at the car that arrives 25+ faster and shoulders straight through a fender.
-                    if (a.y > b.y && a.speed - b.speed > bumpTune.softClose && !chargeSheds(a, 'alongside')) a.speed = _softShoulderCap(a.speed, b.speed, dt);
-                    else if (b.y > a.y && b.speed - a.speed > bumpTune.softClose && !chargeSheds(b, 'alongside')) b.speed = _softShoulderCap(b.speed, a.speed, dt);
+                    if (!a.bus && a.y > b.y && a.speed - b.speed > bumpTune.softClose && !chargeSheds(a, 'alongside')) a.speed = _softShoulderCap(a.speed, b.speed, dt);
+                    else if (!b.bus && b.y > a.y && b.speed - a.speed > bumpTune.softClose && !chargeSheds(b, 'alongside')) b.speed = _softShoulderCap(b.speed, a.speed, dt);
                 }
                 const dx = a.carX - b.carX, dy = a.y - b.y;
                 const _ig = _isleGate(a, b, dt, false);                         // ADR 092 (null: the box test)
-                if (_ig ?? (Math.abs(dx) < halfW && Math.abs(dy) < contactGap)) {   // overlap → one continuous contact law
+                if (_ig ?? (Math.abs(dx) < halfW + _busHalfWX(a, b) && Math.abs(dy) < contactGap + _busGapX(a, b))) {   // overlap → one continuous contact law
                     const _side = Math.abs(a.lateralVel - b.lateralVel) > Math.abs(a.speed - b.speed) * SCROLL_MULTIPLIER; // FLAVOUR, captured before the resolver equalizes the closing (the same relative-velocity test the player's contact uses)
                     const closeN = _resolveContact(a, b, dt, dx, dy, halfW, contactGap); // inelastic mass-split impulse + tangential slide; equal-mass rivals split ~50/50, no fling. Returns the PRE-impulse closing (honest severity)
                     _rivalClampX(a); _rivalClampX(b);                              // the resolver moved carX — re-clamp to the road (honours grassPad)
@@ -23237,7 +25296,8 @@ function stepRivals(dt) {
             for (let tcI = 0, tcA = state.traffic; tcI < tcA.length; tcI++) { const tc = tcA[tcI];                         // rival ↔ traffic — the rival separates, AND the civilian is shoved with momentum (not a rock), so the pack streams past instead of stacking
                 const atdx = Math.abs(a.carX - tc.x);
                 // The same two manners, the RIVAL's to keep or shed (ADR 078): the pin is its bumper rung, the band its alongside rung.
-                if (!aiDynTune.on && !chargeSheds(a, 'bumper') && atdx < halfW && a.y > tc.y && a.y - tc.y < followGap && a.speed > tc.speed) a.speed = _paceTo(a.speed, tc.speed, dt); // ride a slower car's pace
+                if (a.bus) { /* ADR 265: a bus keeps its pace through traffic; the contact below is all that passes between them */ }
+                else if (!aiDynTune.on && !chargeSheds(a, 'bumper') && atdx < halfW && a.y > tc.y && a.y - tc.y < followGap && a.speed > tc.speed) a.speed = _paceTo(a.speed, tc.speed, dt); // ride a slower car's pace
                 else if (!aiDynTune.on && !chargeSheds(a, 'alongside') && atdx >= halfW && atdx < bumpTune.softW && Math.abs(a.y - tc.y) < bumpTune.softY && !_isleBoth(a, tc)) {   // (ADR 175: no force-field band on the body) // ?phys=2: physical fenders replace the band
                     // A2 soft shoulder, rival↔civilian: ALWAYS (no closing gate — a rival has no business
                     // scything through a civilian's fender at any differential). This is the headline restraint
@@ -23247,9 +25307,10 @@ function stepRivals(dt) {
                 }
                 const dx = a.carX - tc.x, dy = a.y - tc.y;
                 const _ig = _isleGate(a, tc, dt, false);                        // ADR 092 (null: the box test)
-                if (_ig ?? (Math.abs(dx) < halfW && Math.abs(dy) < contactGap)) {   // overlap → the rival and the (lightest) civilian resolve as one pair
+                const civW = _szW(tc, halfW / 2), civL = _szL(tc, contactGap / 2);   // ADR 296: the civilian's own size
+                if (_ig ?? (Math.abs(dx) < halfW + civW + _busHalfWX(a, a) && Math.abs(dy) < contactGap + civL + _busGapX(a, a))) {   // overlap → the rival and the (lightest) civilian resolve as one pair
                     const _side = Math.abs(a.lateralVel - (tc.latVel || 0)) > Math.abs(a.speed - tc.speed) * SCROLL_MULTIPLIER; // FLAVOUR, before the resolver (see the rival↔rival pair)
-                    const closeN = _resolveContact(a, tc, dt, dx, dy, halfW, contactGap); // civilian is lightest → flung most, emergently (replaces shoveTraffic)
+                    const closeN = _resolveContact(a, tc, dt, dx, dy, halfW + civW, contactGap + civL); // civilian is lightest → flung most, emergently (replaces shoveTraffic)
                     _rivalClampX(a);                                              // rival re-clamped; the civilian re-homes its lane next frame (stepTraffic §1)
                     const sev = _rivalBump(a, tc.speed, c.maxSpeed, cy, closeN, _side);  // only the rival takes damage/sound (civilians are damage-free)
                     _nervesHit(a, sev);                                           // a heavy knock off a civilian shakes it too (nerves, #47)
@@ -23451,11 +25512,24 @@ function _ptPin(rv, sy, ox, tagX) {
     return true;
 }
 
+// ADR 265: the Rivals race's bus, a row outside state.rivals: one sprite in the rivals' layer, attached on first sight
+// (the row is born inside a stepper), no tag. Its 3D model is _tiltModels'.
+function renderBus() {
+    const b = state.bus;
+    if (!b) return;
+    if (!b.sprite) { b.sprite = _carSprShape(new Sprite(_busTex(false))); b.sprite.anchor.set(0.5); b.sprite._bus = true; rivalsLayer.addChild(b.sprite); }
+    b.sprite.visible = b.live;
+    if (!b.live) return;
+    b.sprite.texture = _busTex(b._braking);
+    b.sprite.x = b.carX + _oxDraw(); b.sprite.y = b.y;
+    b.sprite.rotation = b.heading + (b._physAng || 0);
+}
 function renderRivals() {
     _clearDrawn(lawEscBar);                 // THE CATCH's pressure bar is redrawn from scratch each frame
     _clearDrawn(moodBarG);                  // …and ?mood=2's debug bars (skipped outright when the readout is off)
     _pinScratch.length = 0;
     _placeTagsRank();                       // PLACE TAGS (ADR 102): every rival's place, and YOU's tag text
+    renderBus();                            // ADR 265: the Rivals race's bus (outside the field)
     if (!state.rivals) return;
     const ox = _oxDraw();
     const z = currentZoom(); // labels live in the full-res HUD — map world→screen through the applyZoom() transform
@@ -23466,6 +25540,7 @@ function renderRivals() {
         if (!rv.sprite) _attachRivalDisplay(rv);   // born mid-race inside a stepper (spawnPerp) — attach on first sight
         rv.sprite.visible = rv.live;
         syncTagSize(rv.label);                        // the on-screen floor (a no-op unless the fit changed)
+        if (TEXT_KEEP) _tagKeep(rv.label);            // #298: a string this tag has shown before is not drawn again
         if (rv._tPool) { _sv(rv._tPool, false); if (rv._tPulse) _sv(rv._tPulse, false); rv._tGA = 0; }   // ADR 223: the ground effect, likewise
         if (rv._tRing) { _sv(rv._tRing, false); if (rv._tHalo) _sv(rv._tHalo, false); }   // RIVAL TEMPERAMENT's outline and its glow: hidden unless _moodOutline shows them below, this frame
         if (rv._barLbl) _sv(rv._barLbl, false);   // …and ?mood=2's bar labels, unless _moodDrawBars draws the stack
@@ -23494,7 +25569,7 @@ function renderRivals() {
         // the off-screen test, the gauges, and the resting label position at the loop tail.
         // ADR 237 slice 3: one projection for the pair (tiltProject) — under the camera a screen x depends on the row too,
         // and the anchor is the front of the ROOF (carH up), not the road under the nose. Flat it is projectWorldX/Y.
-        const _tg = tiltProject(rv.carX + ox, rv.y - BASE_CAR.h / 2, tiltTune.carH, _tpA);
+        const _tg = tiltProject(rv.carX + ox, rv.y - (rv.bus ? busTune.h : BASE_CAR.h) / 2, rv.bus ? 38 : tiltTune.carH, _tpA);   // ADR 265: over a bus's own nose and roof
         const tagX = _tg.x, sy = _tg.y - 6, tagZ = _tiltLiveNow ? _tg.k : z;   // tagZ: the scale a length beside the tag is drawn at
         if (rv.lawTarget) {
             // Off-screen is a SCREEN test, not a ring test: rivals stay `live` well past the bottom of
@@ -23530,7 +25605,7 @@ function renderRivals() {
             _sv(rv.label, !_spent && (rv.live || off));
             if (_svGet(rv.label)) {
                 const losing = rv.catchMode && (rv.escP || 0) > 0.45;
-                const base = caught ? 'STOPPED' : losing ? 'LOSING THEM' : _multi ? rv.name : 'TARGET';
+                const base = caught ? 'STOPPED' : losing ? 'LOSING THEM' : rv.bus ? 'BUS' : _multi ? rv.name : 'TARGET';
                 rv.label.text = off ? `${base} ${above ? '▲' : '▼'}` : base;
                 rv.label.tint = caught ? C_CAUGHT : _multi ? C_WHITE : C_TARGET;   // a field of names reads white; the lone speeder's TARGET keeps the orange
 
@@ -23551,7 +25626,8 @@ function renderRivals() {
         // the whole point of teaching rivals to defer to traffic is that you can SEE them do it, and at 36px a
         // lit pair of rear lamps is the only channel that reads. Falls back to the plain body if the brake
         // variant never baked. (Rivals never wear the cop livery now — ?cop is gone; chasers render separately.)
-        rv.sprite.texture = (rv._braking && _carTexBrake[rv.colorIdx]) || _carTex[rv.colorIdx];
+        rv.sprite.texture = rv.bus ? _busTex(rv._braking) : (rv._braking && _carTexBrake[rv.colorIdx]) || _carTex[rv.colorIdx];
+        if (rv.bus) rv.sprite._bus = true;   // ADR 265: the models read this off the sprite (_tiltModels)
         rv.sprite.x = rv.carX + ox;
         rv.sprite.y = rv.y;
         rv.sprite.rotation = rv.heading + (rv._physAng || 0); // ?phys: contact spin rides on top of the AI heading
@@ -23565,6 +25641,7 @@ function renderRivals() {
         if (!rv.lawTarget) {
             _moodTag(rv);                                // RIVAL TEMPERAMENT (the Rivals race), or ?mood=2's debug words: a no-op unless one is on (a LAW tag rewrites its own text every frame)
             _moodOutline(rv, performance.now());         // …and the outline on the car, placed every frame (round 21)
+            if (state.bus) _busSay(rv, performance.now());   // ADR 265: …a line about the bus, if it is near
             _speechDraw(rv, performance.now());          // …and WORDS' speech bubble over the tag (ADR 114)
             if (moodTune.hud && _svGet(rv.label)) _moodDrawBars(rv, tagX, sy + 6, tagZ);   // ?mood=2: the labelled bar stack beside the car (sy + 6 is the car's top on screen)
         }
@@ -23608,11 +25685,16 @@ const TEMPER_STEPS = ['off', 'outline', 'words'];   // a saved 'color' or 'dot' 
 // Round 14: in the Rivals race (moodTune.despInFrus) DESPERATE is frustration's top rung, from where it can lunge (pullFrus), and
 // desperation is no mood of its own. Without it (THE LAW, or the switch off live) frustration stops at FRUSTRATED and
 // desperation keeps its own word, as before.
+/** @type {[string, [string, number, number, string][]][]} */
 const MOOD_LADDERS = [   // [mood key, rungs]
     ['frus',   [['frustrated', 0.50, 0.35, 'FRUSTRATED'], ['desperate', 0.60, 0.45, 'DESPERATE']]],   // a blow-by included (round 13), and the race slipping away (round 14)
     ['desp',   [['desperate',  0.40, 0.25, 'DESPERATE']]],     // only when it isn't folded into frustration
     ['nerves', [['nervous',    0.35, 0.20, 'NERVOUS']]],       // NERVES (#47): the calming mood, shown like any other
 ];
+// A rival's "which rungs are showing" record, with every rung's key from the start and in one order (#287: it began empty and
+// gained them as moods came, in a different order per driver)
+const _MOOD_ON_KEYS = MOOD_LADDERS.flatMap(([k, rungs]) => rungs.map((_, i) => i ? k + i : k));
+function _moodOnNew() { const o = {}; for (let i = 0; i < _MOOD_ON_KEYS.length; i++) o[_MOOD_ON_KEYS[i]] = false; return o; }
 const GRUDGE_WORDS = ['', 'annoyed at', 'grudge vs', 'raging at'];   // the debug words: levels 1 (lunges, taps) · 2 (tailgates, squeezes) · 3 (RAGE: all-in, careens, blocks)
 const TEMPER_GRUDGE = ['', 'ANNOYED', 'ANGRY', 'RAGING'];           // RIVAL TEMPERAMENT's words for the same three levels (states g1 · g2 · g3)
 const MOOD_ANNOUNCE_MS = 1500;
@@ -23899,6 +25981,13 @@ const SPEECH = {
         "Don't panic.", 'Eek!', 'Okay, okay, okay…', 'Not today, wall.', 'Keep it together.', "Please don't hit me.",
         'Slow and steady…', 'Who drives like that?!', "I'm fine. I'm fine.", 'Deep breaths.', 'Stay in your lane, me.',
         'Bit hairy, that.', 'Mind the gap…', 'Whew!', 'Sweaty palms…', 'Hold the line…', 'Nobody touch me.'],
+    // ADR 265: what a driver says when the school bus comes through
+    BUS: ['Is that a SCHOOL BUS?!', 'Bus! BUS!', 'Who is driving that thing?', 'Move, move, the bus!', 'Not the bus again!',
+        "It's not stopping!", 'Get out of its way!', 'That bus is late for something.', 'Somebody missed first bell.',
+        'Yellow! Big! Fast!', 'I am not arguing with a bus.', 'Let it through, let it through!', "It's got no brakes!",
+        'Since when do buses race?', 'Mind the bus!', 'That thing weighs ten of me.', 'Nope. Bus wins.', 'Look out behind!',
+        'Is there a field trip?!', "Whoever's driving, slow down!", 'Bus lane. Everywhere is bus lane.', 'Here it comes!',
+        'Hold on, kids!', 'Clear the road!', "I'd like to keep my doors, thanks.", 'How is it that fast?!'],
 };
 // when (s): a driver speaks as its state starts or changes, then every gap[0]–gap[1] while it lasts; a bubble holds for
 // hold + perChar a character; at most maxUp are up at once, a new one waits `spacing` after the last began, and a
@@ -23938,7 +26027,25 @@ function _speechWant(rv, key, now) {
     rv._spUntil = now + (speechTune.hold + speechTune.perChar * line.length) * 1000;
     rv._spNext = rv._spUntil + (g0 + (g1 - g0) * _spRng()) * 1000;
     _spLastAt = now;
+    rv._spForce = false;
     _speechBuild(rv, line, key === 'ANNOYED' || key === 'ANGRY' || key === 'RAGING');
+}
+// ADR 265: THE BUS IS WORTH A LINE. A rival on screen within busTune.sayRange of the Rivals race's bus says one line
+// about it, once a bus, in the same bubble and under the same limits as WORDS (maxUp, spacing, its own line finishes
+// first). Shown on every RIVAL TEMPERAMENT step but OFF (rv._spForce carries it past WORDS' gate in _speechDraw).
+function _busSay(rv, now) {
+    const b = state.bus;
+    if (!b || !b.live || rv._busSaid === b.id || temperLevel < 1 || moodTune.tags || rv.dnf || rv.finished) return;
+    if (Math.abs(rv.y - b.y) > busTune.sayRange || !_spOnScreen(rv) || (rv._spUntil || 0) > now || now - _spLastAt < speechTune.spacing * 1000) return;
+    let up = 0;
+    for (const o of state.rivals) if (o !== rv && (o._spUntil || 0) > now) up++;
+    if (up >= speechTune.maxUp) return;
+    const line = _speechLine('BUS');
+    rv._busSaid = b.id; rv._spForce = true;
+    rv._spUntil = now + (speechTune.hold + speechTune.perChar * line.length) * 1000;
+    rv._spNext = rv._spUntil + speechTune.after * 1000;
+    _spLastAt = now;
+    _speechBuild(rv, line, false);
 }
 // The bubble: white, rounded, a tail down to the tag; its rim red for a grudge (red = about you), dark otherwise. Built
 // once per driver and redrawn only when a line starts; the type sits on the tags' on-screen floor (nuTune.labelMinCss).
@@ -23971,7 +26078,7 @@ function _speechBuild(rv, line, red) {
 function _speechDraw(rv, now) {
     const b = rv._sp;
     if (!b || !((rv._spUntil || 0) > now)) return;
-    if (temperLevel < 2 || moodTune.tags || !_spOnScreen(rv)) { rv._spUntil = 0; return; }
+    if ((temperLevel < 2 && !rv._spForce) || moodTune.tags || !_spOnScreen(rv)) { rv._spUntil = 0; rv._spForce = false; return; }
     const hw = b._w / 2 + 4;
     b.x = Math.max(hw, Math.min(WIDTH - hw, rv.label.x));
     b.y = rv.label.y - rv.label.height + 2;
@@ -23984,20 +26091,20 @@ function _moodTag(rv) {
         const nm = rv._ptNm || rv.name;                                  // the name, with its place under PLACE TAGS (ADR 102)
         if (rv._tagStr != null || rv._ptShown !== nm) { rv._tagStr = null; rv._ptShown = nm; rv.label.text = nm; rv.label.tint = C_WHITE; }   // switched off live: back to the plain name (and kept current as the place changes)
         rv._tState = null; rv._tOutT = 0;                                // …and no outline, at once
-        rv._spKey = null; rv._spUntil = 0;                               // …and no speech
+        rv._spKey = null; if (!rv._spForce) rv._spUntil = 0;             // …and no speech (ADR 265: but a line about the bus finishes)
         return;
     }
     // A NEW RACE starts clean: last race's words off the tag, and every mood (a carried grudge included) is announced
     // again once the race is under way, so a grudge brought from the last race shouts when the lights go.
     if (rv._tagRace !== state.raceNumber) {
-        rv._tagRace = state.raceNumber; rv._gLvl = 0; rv._moodOn = {}; rv._moodNew = null; rv._tState = null; rv._tSwellT = 0; rv._tFlashT = 0; rv._tOutT = 0; rv._tAtkPh = null; rv._spKey = null; rv._spUntil = 0;
+        rv._tagRace = state.raceNumber; rv._gLvl = 0; rv._moodOn = _moodOnNew(); rv._moodNew = null; rv._tState = null; rv._tSwellT = 0; rv._tFlashT = 0; rv._tOutT = 0; rv._tAtkPh = null; rv._spKey = null; rv._spUntil = 0;
         rv._tagStr = ''; rv.label.text = rv._ptNm || rv.name; rv.label.tint = C_WHITE;
     }
     if (state.countdown > 0) return;                              // the grid: nothing to announce until the race is under way
     const now = performance.now();
     if (rv._tagStr != null && now - (rv._tagT || 0) < 160) return;
     rv._tagT = now;
-    const m = rv.mood, on = rv._moodOn || (rv._moodOn = {}), fold = _moodOn(moodTune.despInFrus);
+    const m = rv.mood, on = rv._moodOn || (rv._moodOn = _moodOnNew()), fold = _moodOn(moodTune.despInFrus);
     const active = [];
     for (const [k, rungs] of MOOD_LADDERS) {
         if (fold && k === 'desp') continue;                                     // folded: the race slipping away reads as frustration
@@ -24172,7 +26279,9 @@ function _swellActive() { return copSwellTune.on && effRivalCount() > 0 && !stat
 const _chSelfArg = { carX: 0, cyr: 0, cy: 0, speed: 0, maxSpeed: 0, mem: null, blockOff: null, laneHold: null, ref: null, aggro: 1, rankStr: 1 };   // dedicated bot-drive scratch for swell cops (never contends the rivals' _selfArg singleton); full literal shape = monomorphic with its siblings
 // Spawn this race's swell cops behind the LAST racer — the entrance IS the spectacle: they thread up
 // through the whole field to reach the front. Flyby cops arrive AT SPEED (spawned off-screen, no runway).
-const SWELL_STATIONS = ['rear', 'front', 'left', 'right']; // battle-pack formation roles — see the maneuver machine
+const SWELL_STATIONS_ALL = ['rear', 'front', 'left', 'right']; // battle-pack formation roles — see the maneuver machine
+const SWELL_STATIONS_OPEN = ['rear', 'left', 'right'];        // ADR 291: before copSwellTune.frontFrom nobody holds the road ahead of the car
+const SWELL_STATIONS = SWELL_STATIONS_ALL;                    // a lone cruiser's station (rear)
 
 // Advance a SOLO battle cop's attack sequence one beat and return { move, dur } (see copSwellTune.soloSeq).
 // Called only when the previous beat has expired, so this is the whole state machine:
@@ -24199,14 +26308,101 @@ function _copSoloBeat(ch, gapDist) {
 // finale trickles cops in one at a time (see the build-up in stepCopSwell), so packN must track the live
 // count: at 1 the cop keeps the solo positional ram/block (+ the drop-back), and the box tightens as
 // reinforcements arrive. Pursuit cops (no ch.mode) are never touched.
+// ── ADR 266: COPS WORK AS A TEAM (#272; `?copteam=1`, and always in THE LAW's bus chase) ─────────────────────────────
+// A pack on one car is a few STRIKERS, one per station, and a RESERVE that follows in rows behind the car at its pace
+// with the shared driver's manners on. They take turns, and a cruiser never drives into another one.
+const copTeamTune = {
+    on: _qsp.get('copteam') === '1',
+    strikers: 3,                 // most cruisers attacking one car at once: rear, left, right (then front, unless the car is a bus)
+    resLead: 64, resStep: 16,    // the reserve's rows: the first this far behind the car (clear of the rear striker's standoff: at 34 the rear striker sat 72-81 back, held off the reserve's tails), each next this much further (distance units)
+    resGain: 1.5, urge: 0.94,    // pace a reserve cruiser adds or sheds per unit off its row; the least of its pace it holds whatever is ahead
+    rotate: 7, pullAt: 0.5,      // s between hand-offs; a striker this damaged trades with a healthier reserve cruiser at once
+    sepX: 40, minGap: 13, follow: 40, gain: 4,   // seeing each other: lateral band (px); the gap held off a cruiser ahead, the range it is seen at (distance units), pace per unit
+    along: 12,                   // …and two this close along the road ease apart (distance units)
+    respond: 1.6,                // × pursuitTune.engageGap: further than this from its car, a cruiser threads traffic instead of charging it
+};
+const _teamOn = () => copTeamTune.on || (state.law && state.shiftType === 'busChase');
+const _teamPack = [], _teamOut = { x: 0, s: 0 };
+const _teamIn = (ch) => (ch.mode === 'approach' || ch.mode === 'battle') && !ch.finishRun && !ch.gaveUp && !ch.homeRun && !(copDmgTune.on && (ch.dmg || 0) >= 1);
+// Once a frame, before the cruisers drive: hand out stations and reserve rows, pack by pack.
+function _teamStep(dt) {
+    const cs = state.chasers, T = copTeamTune;
+    for (const ch of cs) { ch._teamSeen = false; if (!_teamIn(ch)) { ch.reserve = false; ch.polite = false; ch._teamSt = false; } }
+    for (const lead of cs) {
+        if (lead._teamSeen || !_teamIn(lead)) continue;
+        const ref = _copTgtRef(lead), tgt = ref || _chPlayerTgt, P = _teamPack;
+        P.length = 0;
+        for (const ch of cs) if (!ch._teamSeen && _teamIn(ch) && _copTgtRef(ch) === ref) { ch._teamSeen = true; P.push(ch); }
+        if (ref === _noCar) { for (const ch of P) { ch.reserve = false; ch.polite = false; } continue; }
+        // A cruiser still far from its car is RESPONDING: it threads traffic, and holds no station yet.
+        const far = pursuitTune.engageGap * T.respond;
+        for (const ch of P) { ch._teamNear = Math.abs(tgt.distance - ch.distance) < far; if (!ch._teamNear) ch._teamSt = false; }
+        if (P.length < 2) { const ch = P[0]; ch.reserve = false; ch._teamSt = false; ch.polite = !ch._teamNear; ch.packN = 1; ch.station = SWELL_STATIONS[0]; continue; }
+        const nSt = tgt.bus ? busTune.chaseStrikers : Math.min(T.strikers, 4);   // the bus chase sets its own count (4 = a blocker ahead of it too)
+        // Keep each station's holder; a vacancy goes to the nearest cruiser without one.
+        for (let s = 0; s < 4; s++) {
+            const name = _TEAM_ST[s];
+            let holder = null;
+            for (const ch of P) if (!ch.reserve && ch._teamNear && ch.station === name && ch._teamSt) { if (holder || s >= nSt) ch._teamSt = false; else holder = ch; }
+            if (holder || s >= nSt) continue;
+            let best = null, bd = Infinity;
+            for (const ch of P) { if (ch._teamSt || !ch._teamNear) continue; const d = Math.abs(tgt.distance - ch.distance); if (d < bd) { bd = d; best = ch; } }
+            if (best) { best._teamSt = true; best.station = name; best.reserve = false; }
+        }
+        // Taking turns: the most damaged striker (or, on the clock, the rear one) trades with the healthiest reserve cruiser.
+        tgt._teamT = (tgt._teamT || 0) + dt;
+        let out = null, inn = null;
+        for (const ch of P) {
+            if (ch._teamSt) { if ((ch.dmg || 0) >= T.pullAt && (!out || (ch.dmg || 0) > (out.dmg || 0))) out = ch; }
+            else if (ch._teamNear && (!inn || (ch.dmg || 0) < (inn.dmg || 0))) inn = ch;
+        }
+        if (!out && tgt._teamT >= T.rotate) for (const ch of P) if (ch._teamSt && ch.station === 'rear') out = ch;
+        if (out && inn && (inn.dmg || 0) < (out.dmg || 0) + (tgt._teamT >= T.rotate ? 0.15 : -0.1)) {
+            inn._teamSt = true; inn.station = out.station; out._teamSt = false; tgt._teamT = 0;
+            inn.move = 'stalk'; inn.moveT = 0;
+        } else if (tgt._teamT >= T.rotate) tgt._teamT = 0;
+        // Everyone without a station is the reserve, in rows by how near the car they already are.
+        let n = 0, strikers = 0;
+        for (const ch of P) if (ch._teamSt) strikers++;
+        P.sort(_teamByNear);
+        for (const ch of P) {
+            ch.packN = Math.max(2, strikers);
+            if (ch._teamSt) { ch.reserve = false; ch.polite = false; continue; }
+            ch.reserve = true; ch.polite = true; ch.resSlot = n++;
+            if (ch.mode === 'battle') { ch.mode = 'approach'; ch.move = 'stalk'; ch.moveT = 0; }
+        }
+    }
+}
+const _TEAM_ST = ['rear', 'left', 'right', 'front'];
+const _teamByNear = (a, b) => b.distance - a.distance;
+// A striker sees the other cruisers: it holds off the tail of one ahead in its lane, eases apart from one alongside,
+// and steers round one that is stopped or nearly so. Returns the aim and pace in _teamOut.
+function _teamAvoid(ch, tx, spd) {
+    const T = copTeamTune;
+    let x = tx, s = spd;
+    for (const o of state.chasers) {
+        if (o === ch || !o.live) continue;
+        const dd = o.distance - ch.distance, dx = o.carX - ch.carX, ax = Math.abs(dx);   // dd > 0: it is ahead
+        if (ax >= T.sepX) continue;
+        if (dd > 0 && dd < Math.max(T.follow, ch.speed * 0.5)) {
+            if (o.speed < ch.speed * 0.5) x = o.carX + (dx > 0 ? -1 : 1) * (T.sepX + 8);   // stopped or wrecked: go round it
+            else if (dd < T.follow) s = Math.min(s, Math.max(0, o.speed + (dd - T.minGap) * T.gain));
+        }
+        if (Math.abs(dd) < T.along) x += (dx >= 0 ? -1 : 1) * (T.sepX - ax);
+    }
+    _teamOut.x = x; _teamOut.s = s;
+}
 function _restampSwellPack() {
+    if (_teamOn()) return;   // ADR 266: _teamStep hands the stations out, every frame
     const cops = (state.chasers || []).filter(ch => ch.mode);
-    if (!_fieldOn()) { for (let i = 0; i < cops.length; i++) { cops[i].station = SWELL_STATIONS[i % 4]; cops[i].packN = cops.length; } return; }
+    // ADR 291 (#302): the FRONT station waits for the later races. With it, a pack of two is one behind and one ahead (a sandwich).
+    const order = (state.law || state.raceNumber >= copSwellTune.frontFrom) ? SWELL_STATIONS_ALL : SWELL_STATIONS_OPEN, nSt = order.length;
+    if (!_fieldOn()) { for (let i = 0; i < cops.length; i++) { cops[i].station = order[i % nSt]; cops[i].packN = cops.length; } return; }
     // ADR 148: each car's cops are their own pack (a lone cop on a car runs the solo sequence)
     for (const ch of cops) {
         let n = 0, i = 0;
         for (const o of cops) { if (o.tgt !== ch.tgt) continue; if (o === ch) i = n; n++; }
-        ch.station = SWELL_STATIONS[i % 4]; ch.packN = n;
+        ch.station = order[i % nSt]; ch.packN = n;
     }
 }
 // Add ONE swell cop, entering behind the backmarker — the rearmost racer, PLAYER OR RIVAL (the entrance IS
@@ -24226,7 +26422,8 @@ function _fastestNonCopMul() {
     return Math.max(rivalCeil, playerTow, speeder);
 }
 // …and the cop's live top: its own floor, or whatever it takes to stay copMargin ahead of that.
-function _copTopMul() { return Math.max(copSwellTune.copTopFrac, _fastestNonCopMul() * (1 + copSwellTune.copMargin)); }
+function _copTopMul() { if (_armsThin(state.raceNumber)) return _fastestNonCopMul() * (1 + armsTune.thin);   // ADR 287: last race's unit against tonight's motor
+    return Math.max(copSwellTune.copTopFrac, _fastestNonCopMul() * (1 + copSwellTune.copMargin)); }
 // ADR 254 (#234): COPS ENTER FROM JUNCTIONS. The cop's car is chosen first (you, or a rival); the cop then comes out of the
 // NEXT side street, town arm or driveway that car will pass, 1-10 s ahead of it and out of view, parked until the car goes
 // by. No junction that timely: it enters behind you, just out of view (behind its car instead, if that car is further
@@ -24447,6 +26644,19 @@ function _swellDrive(ch, dt, c, cy, tgt) {
         ch.speed = 0; ch.lateralVel = 0; ch.heading = J.heading;
         return;
     }
+    if (ch.park) {                                   // ADR 265 Amdt 3: to its place around the stopped bus, then stopped there, lights on
+        const K = ch.park, cyrP = Math.max(0, Math.min(MAX_GAME_ROWS - 1, Math.round(ch.y))), seg = roadAt(cyrP);
+        // Beside the bus's body and not on its place (going by to one ahead, or come to rest past its own): the passing line, never the bus's
+        const gap = K.d - ch.distance, beside = ch.distance < K.nose && ch.distance > K.nose - 2 * busTune.hy / SCROLL_MULTIPLIER - 8 && Math.abs(gap) > 3;
+        const wantX = (seg.left + seg.right) / 2 + (beside ? K.lane : K.off);
+        stepAiEngine(ch, dt, Math.max(0, Math.min(ch.cap0 || ch.cap, gap * 2.5)), ch.cap0 || ch.cap, ENG_COP, damageWearOf(ch.dmg || 0), 1, 0, rivalTune.brake * 1.6, null);
+        if (gap <= 0.5) ch.speed = _toward0(ch.speed, rivalTune.brake * 1.6 * dt);
+        if (ch.live) stepAiBody(ch, dt, Math.max(-1, Math.min(1, (wantX - ch.carX) / 70)), BODY_LURK, surfaceGripAt(seg), seg, 90);
+        else ch.carX = wantX;
+        advanceDist(ch, dt, ch.live);
+        ch.y = cy - (ch.distance - state.distance) * SCROLL_MULTIPLIER;
+        return;
+    }
     if (ch.mode === 'lurk') {                        // AMBUSH — pull onto the shoulder + brake to a dead stop, wait
         const cyrL = Math.max(0, Math.min(MAX_GAME_ROWS - 1, Math.round(ch.y)));
         const seg = roadAt(cyrL);
@@ -24462,12 +26672,14 @@ function _swellDrive(ch, dt, c, cy, tgt) {
         ch.y = cy - (ch.distance - state.distance) * SCROLL_MULTIPLIER;
         return;
     }
-    if (ch.mode === 'approach' && Math.abs(ch.distance - tgt.distance) < pursuitTune.engageGap
+    if (ch.mode === 'approach' && Math.abs(ch.distance - tgt.distance) < pursuitTune.engageGap && !ch.reserve   // (ADR 266: a team's reserve holds off)
         && !(ch.jx && ch.speed < copJxTune.engageK * (tgt.speed || 0))) { ch.mode = 'battle'; return; }   // ADR 254: a cop just out of a junction gets up to speed first (else battle's rest cadence leaves it crawling behind) // engaged → the maneuver machine owns it next frame
     const bot = window.__bot;
-    const cruise = (ch.mode === 'approach' ? Math.max(ch.cap, fieldEngineTop(car()) * copSwellTune.approachTopFrac) // response speed — actually REACH the leader (the battle cap alone barely out-paces the ace)
+    let cruise = (ch.mode === 'approach' ? Math.max(ch.cap, fieldEngineTop(car()) * copSwellTune.approachTopFrac) // response speed — actually REACH the leader (the battle cap alone barely out-paces the ace)
                  : ch.cap)
                  * (1 - damageWearOf(ch.dmg || 0) * 0.6);   // a beat-up cruiser is a wounded one — the SHARED wear factor every racer pays (copDmgTune)
+    // ADR 266: a team's reserve rides its row behind the car, at the car's pace plus what it takes to get back onto the row.
+    if (ch.reserve && tgt) cruise = Math.min(cruise, Math.max(0, (tgt.speed || 0) + (tgt.distance - (copTeamTune.resLead + (ch.resSlot >> 1) * copTeamTune.resStep) - ch.distance) * copTeamTune.resGain));
     const cyr = Math.max(0, Math.min(MAX_GAME_ROWS - 1, Math.round(ch.y)));
     let steer = 0, spdTgt = cruise, _chCorner = Infinity;
     if (bot && bot.drive && ch.live) {
@@ -24489,8 +26701,10 @@ function _swellDrive(ch, dt, c, cy, tgt) {
         steer = b.steer;
         spdTgt = b.followSpd >= 0 ? followTarget(b, cruise, cruise * 0.45)
                : b.brake ? cruise * 0.45 : cruise;
+        if (ch.polite) spdTgt = Math.max(spdTgt, cruise * copTeamTune.urge);   // ADR 266: manners at the wheel, urgency at the pedal (the same floor, for the same measured reason, as the line below)
+        if (ch.busCop) spdTgt = Math.max(spdTgt, cruise * busTune.copUrge);   // ADR 265: a bus's cruiser keeps its manners at the wheel (it steers round what is in its way) but not at the pedal: the shared driver's following distance and its queue behind traffic would string the convoy out over half a mile (measured: 77 to 600 units off the bus)
         if (_copRamming(ch)) spdTgt = Math.max(spdTgt, cruise * 0.8); // URGENCY floor: police push through — the polite follow logic must never pin a RESPONDING unit behind the pack. Ramming modes only: a patrol follows the field's pace until a lane opens, exactly like a rival — flooring IT was how the old flyby bulldozed
-        _chCorner = b.cornerSpd ?? Infinity;     // the shared corner-speed target — applied at the engine step below, AFTER the charge branch (which sets spdTgt = cruise)
+        _chCorner = (b.cornerSpd ?? Infinity) * (ch.busCop ? busTune.corner : 1);     // (ADR 265: a bus's cruiser takes a bend at the bus's pace) the shared corner-speed target — applied at the engine step below, AFTER the charge branch (which sets spdTgt = cruise)
         // CHARGE: a responding unit stops negotiating traffic and drives at the car it wants. The shared
         // driver's avoidance is already stripped above (chargeTune), so all that's left is to aim at the
         // TARGET's line rather than the driver's chosen gap, and to lift the urgency floor to the full cap.
@@ -24508,7 +26722,8 @@ function _swellDrive(ch, dt, c, cy, tgt) {
             // hold the corner by sitting OUTSIDE the line — the exact failure steerFF exists to kill (see its
             // note: 134 of 137 measured verge excursions began on the outside of a bend). Both restored here.
             const chSegA = roadAt(cyr), tgtSegA = _roadSegAt(Math.round(tgt.y));
-            const tgtXA = chSegA.cx + ((tgt.carX ?? tgt.x) - tgtSegA.cx) * (chSegA.hw / Math.max(1, tgtSegA.hw));
+            let tgtXA = chSegA.cx + ((tgt.carX ?? tgt.x) - tgtSegA.cx) * (chSegA.hw / Math.max(1, tgtSegA.hw));
+            if (ch.busCop) tgtXA = Math.max(chSegA.left + c.w / 2, Math.min(chSegA.right - c.w / 2, tgtXA));   // ADR 265: on the asphalt, wherever the bus is (see the battle driver's bound)
             const _ffC = tangentSteer(cyr, ch.speed, roadLockTune.on, aiDynTune.on), _rawC = (tgtXA - ch.carX) / 90 + _ffC + windSteer(ch.speed);
             steer = roadLockTune.on ? roadLockClamp(_rawC, _ffC) : Math.max(-1, Math.min(1, _rawC));   // ADR 093: the window rides the road's demand
             spdTgt = cruise;
@@ -24625,6 +26840,7 @@ function stepCopSwell(dt) {
             }
             if (copDmgTune.on && (ch.dmg || 0) >= 1 && !ch.live) { _actorGrave.push(ch); state.chasers.splice(i, 1); continue; }
             if (!ch.mode) continue;                                            // never touch a solo-pursuit cop
+            if (ch.busCop) continue;                                           // ADR 265: nor a bus's cruiser — _stepBusCops owns it
             // AMBUSH: a cop that overshot — more than ~a screen AHEAD of its target — pulls over to LURK (siren
             // off / no map dot / motionless, handled in _swellDrive + the render/siren/radar skips) rather than
             // hovering or doubling back; it pulls back into the chase once the target closes to within lurkRejoin.
@@ -24999,20 +27215,22 @@ const lawTune = {
 };
 // This shift's row (clamped, difficulty-picked). ONE accessor so startNextRace, the director and the HUD
 // can never disagree about which row a shift is running.
+const _busChaseRow = { type: 'busChase' };   // ADR 265 Amdt 2
 function lawShiftRow(n) {
     const sched = lawTune.byDiff[state.difficulty] || lawTune.byDiff.medium;
+    if (busTune.on && (busTune.test || (n | 0) >= sched.length)) return _busChaseRow;   // under the flag the finale is the bus chase (?bustest=1: every shift)
     return sched[Math.max(0, Math.min(sched.length - 1, (n | 0) - 1))];
 }
 // A law shift where a RACE is genuinely under way — a field with a line to reach. The course furniture
 // (radar, county-line pennant, checkpoint stripes) is TRUE on these and comes back; every other
 // shift is an open patrol road and gets none of it. ONE predicate, so the road, the radar and the HUD can
 // never disagree about whether this shift is a race.
-function lawRaceShift() { const t = state.shiftType; return !!state.law && (t === 'sweep' || t === 'raceStop'); }
+function lawRaceShift() { const t = state.shiftType; return !!state.law && (t === 'sweep' || t === 'raceStop' || t === 'busChase'); }   // (the bus chase has a race running through it too)
 // How many cars are on the road for this shift: a race-stop's own field, the sweep's, or none at all.
 function lawFieldSize() {
     if (!state.law) return 0;
     const row = lawShiftRow(state.raceNumber);
-    return row.type === 'raceStop' ? (row.field | 0) : row.type === 'sweep' ? lawTune.sweepField : 0;
+    return row.type === 'raceStop' ? (row.field | 0) : (row.type === 'sweep' || row.type === 'busChase') ? lawTune.sweepField : 0;
 }
 // Acceleration multiplier — a function (not a const) because stepCar reads it every frame and lawTune is
 // live-dialable from __pixi. TWO independent factors, and the split is the point:
@@ -25060,6 +27278,7 @@ function _lawQuarryTopMul() {
 }
 // …and the cruiser's live top: its own spec, or whatever it takes to stay catchMargin ahead of that.
 function _lawCruiserTopMul() {
+    if (_armsThin(state.raceNumber)) return _lawQuarryTopMul() * (1 + armsTune.lawThin);   // ADR 287: the racers built past your unit this shift
     return Math.max(lawTune.cruiserTop, _lawQuarryTopMul() * (1 + lawTune.catchMargin));
 }
 function _lawStepTopEase(dt) {
@@ -25099,6 +27318,122 @@ function _lawFight(rv) {
 // so every other mode is byte-identical.
 function playerTireLevel() {
     return (state.carUpgrades.grip | 0) + (state.law ? (lawTune.cruiserTires | 0) : 0);
+}
+// ADR 265: make a row a bus. Numbers on the row only; the shared systems read them (see busTune).
+function _busify(rv, law) {
+    rv.bus = true; rv.name = 'School Bus';
+    rv.hpMul = law ? busTune.hpMul : busTune.rivalsHp;
+    // A cruiser's pace in both modes (owner, 2026-12-01: "make the law bus cop-fast too"). In THE LAW the cruiser is YOURS:
+    // its own live pursuit top, so the bus is copFrac of the fastest you can go. (The swell's _copTopMul there is sized over
+    // the speeder ladder and came out ABOVE your cruiser: 214 against 208 on shift 1, a bus nothing could catch.)
+    rv.perpTop = (law ? specEngineTop(car(), state.raceNumber) * _lawCruiserTopMul() : fieldEngineTop(car()) * _copTopMul()) * busTune.copFrac;
+    rv.speed = rv.perpTop;
+    rv.laneOff = (rng.race() < 0.5 ? -1 : 1) * LANE_WIDTH * 0.5;   // the lane it holds, as an offset from the road's centre
+    if (law) { rv.nerve = 9; rv.yieldAt = lawTune.yieldCap; rv.lawTier = lawTune.confiscate.length - 1; }   // the hardest thing on the sheet to stop, and its richest collar
+    return rv;
+}
+// The Rivals race's bus: a row OUTSIDE state.rivals (no standings, radar, points or mood code can count it), entering
+// behind you at full pace on its own row's road centre.
+function _spawnBus() {
+    const rv = _busify(_makeRivalRow('School Bus', 3, 0.5, freshUpgrades()), false);
+    rv.fleePhase = 'run'; rv.aggro = 1; rv.rank = 0;
+    rv.beatT = 0; rv.beatIdx = -1; rv.patIdx = 0; rv.beatSide = 1; rv.beatOff = 0;
+    rv.distance = state.distance - busTune.behind;
+    rv.y = carY() - (rv.distance - state.distance) * SCROLL_MULTIPLIER;
+    const seg = _roadSegAt(Math.round(rv.y));
+    rv.carX = seg ? (seg.left + seg.right) / 2 : WIDTH / 2;
+    rv.id = state.busN = (state.busN || 0) + 1;
+    return rv;
+}
+// Is there a drop beside the road at this row, its lip within busTune.edgeSee px of the road's edge?
+function _busDropNear(seg) {
+    if (!seg) return false;
+    const band = _demoBandAt(seg.wy);
+    return !!band && band.near < busTune.edgeSee && (_demoVoidOnSide(-1, seg.wy) || _demoVoidOnSide(1, seg.wy));
+}
+function _busClear() {
+    if (state.bus) { _actorGrave.push(state.bus); state.bus = null; }
+    state.busT = null; state.busDone = false;
+    const cs = state.chasers;
+    if (cs) for (let i = cs.length - 1; i >= 0; i--) if (cs[i].busCop) { _actorGrave.push(cs[i]); cs.splice(i, 1); }
+}
+// THE CHASE (owner, 2026-12-01: the bus is a nod to a real police chase of a stolen bus — "make sure cops are very close
+// behind the bus"). busTune.cops cruisers enter WITH the bus, two abreast in rows right behind it, and hold that convoy:
+// each has a slot (copLead behind the bus, copStep a row) and _stepBusCops sets its pace cap from how far it is off its
+// slot, so the pack rides the bus's tail through its whole run. They are swell cruisers in the 'sight' drive — the
+// shared patrol driver with its manners on, so they go round you and the field instead of through — with the bus as
+// their one car (_copTgtRef), and the swell's own directors leave them alone (ch.busCop).
+function _spawnBusCops(b, n = busTune.cops, m = 'sight') {   // (THE LAW's bus chase sends 'battle': the same rows, there to stop it)
+    const row = { m, aggro: m === 'battle' ? busTune.chaseAggro : 0.85 }, seg = _roadSegAt(Math.round(b.y)), cx = seg ? (seg.left + seg.right) / 2 : WIDTH / 2;
+    for (let i = 0; i < n; i++) {
+        _addSwellCop(row, i, 0, 0);
+        const ch = state.chasers[state.chasers.length - 1];
+        ch.busCop = true; ch.busTgt = b; ch.tgt = b; ch.busSlot = i >> 1; ch.cap0 = ch.cap;
+        ch.distance = b.distance - (busTune.copLead + ch.busSlot * busTune.copStep);
+        ch.carX = cx + ((i & 1) ? 1 : -1) * LANE_WIDTH * 0.5;
+        ch.speed = b.speed;
+    }
+    _restampSwellPack();
+    _simFx.push({ t: 'dispatch' });
+}
+// Each frame: hold the convoy. With their bus gone they drive on up the road, and each is retired once out of view.
+function _stepBusCops() {
+    const cs = state.chasers;
+    if (!cs) return;
+    const b = state.bus;
+    for (let i = cs.length - 1; i >= 0; i--) {
+        const ch = cs[i];
+        if (!ch.busCop) continue;
+        if (ch.busTgt && ch.busTgt !== b) { ch.busTgt = null; ch.tgt = null; ch.cap = ch.cap0; ch.finishRun = true; }
+        if (!ch.busTgt) { ch.park = null; if (!ch.live) { _actorGrave.push(ch); cs.splice(i, 1); } continue; }
+        if (b.stopped) {   // Amdt 3: the ten stay with a stopped bus, each on its own place around it
+            if (!ch.park) {
+                let k = 0;
+                for (const o of cs) if (o.busCop && o.park) k++;
+                ch.park = { k: k % busTune.park.length, d: 0, off: 0, lane: 0, nose: 0 };
+            }
+            // Read off the bus every frame: it is still rolling to a stop when it is called (measured: places fixed at
+            // the call were left 80–180 units behind where it came to rest).
+            const K = ch.park, P = busTune.park[K.k];
+            const bs = _roadSegAt(Math.round(b.y)), off = bs ? b.carX - (bs.left + bs.right) / 2 : 0, sd = off > 0 ? -1 : 1;
+            K.d = b.distance + P[0]; K.off = off + sd * P[1]; K.lane = off + sd * busTune.parkLane; K.nose = b.distance + busTune.hy / SCROLL_MULTIPLIER + 6;
+            continue;
+        }
+        const behind = b.distance - (busTune.copLead + ch.busSlot * busTune.copStep) - ch.distance;   // + = it has dropped back off its slot
+        ch.cap = Math.max(0, Math.min(b.perpTop * busTune.copOver, b.speed + behind * busTune.copGain));
+    }
+}
+// One step of the Rivals race's bus event, from stepRivals (the drive-off row's slot, ADR 201): roll the next bus, drive
+// the live one through the shared flee driver, meet YOU through the shared contact, retire it out of view.
+function _stepBus(dt, c, cy, halfW, contactGap, releaseGap) {
+    if (!busRace()) return;
+    _stepBusCops();
+    let b = state.bus;
+    if (!b) {
+        if (state.busDone || state.gameState !== 'playing' || state.countdown > 0 || !(effRivalCount() > 0)) return;   // one a race
+        if (state.busT == null) state.busT = busTune.first[0] + (busTune.first[1] - busTune.first[0]) * rng.race();
+        state.busT -= dt;
+        if (state.busT > 0) return;
+        b = state.bus = _spawnBus();
+        if (busTune.cops > 0) _spawnBusCops(b);
+        state.busDone = true;
+        hudSay('IS THAT A SCHOOL BUS?', HAZARD_COL, 2.4);
+    }
+    if (b._fell) { _actorGrave.push(b); state.bus = null; return; }   // over an edge: gone (its cruisers drive on)
+    if (!b.stopped && (b.dmg || 0) >= 1) { b.stopped = true; b.fleePhase = 'yield'; }   // wrecked: it pulls onto the near shoulder and stays
+    if (b.bumpCD > 0) b.bumpCD = Math.max(0, b.bumpCD - dt);
+    if (b.spinT > 0) b.spinT = Math.max(0, b.spinT - dt);
+    b._rubPrev = b._rubA || 0; b._rubA = 0;
+    stepRubWear(b, dt);
+    if (b.grassPad && !(b.spinT > 0)) b.grassPad = Math.max(0, b.grassPad - spillTune.padFall * dt);
+    b.y = cy - (b.distance - state.distance) * SCROLL_MULTIPLIER;
+    b.live = b.y > -busTune.h - 60 && b.y < MAX_GAME_ROWS - 1;
+    _fleeDrive(b, dt, c, cy);
+    advanceDist(b, dt, momentumTune.on);
+    b.y = cy - (b.distance - state.distance) * SCROLL_MULTIPLIER;
+    stepCarSmoke(b, dt);
+    _rivalPlayerContact(b, dt, c, cy, halfW, contactGap, releaseGap);
+    if (!b.live && b.distance > rivalFinishDist()) { _actorGrave.push(b); state.bus = null; }   // it stays until stopped or fallen; over the line and out of view, the race's road has ended
 }
 function spawnPerp(tier) {
     if (!state.rivals) state.rivals = [];
@@ -25253,7 +27588,7 @@ function _fleeDrive(rv, dt, c, cy) {
     // follows the same rule: the same unclamped-row idiom, the same _roadSegAt seek, the same shared
     // corner model, and the same beyond-ring traffic-friction proxy — at the ACE drag, because a
     // runner threads traffic like one (arg.rankStr 1 below).
-    if (rivalSimTune.all && !rv.live && !offTrafficTune.on) cruise *= 1 - rivalTune.offDrag * (0.5 + 0.5 * _offTrafficFrac()) * RANK_DRAG_ACE;
+    if (rivalSimTune.all && !rv.live && !offTrafficTune.on && !rv.bus) cruise *= 1 - rivalTune.offDrag * (0.5 + 0.5 * _offTrafficFrac()) * RANK_DRAG_ACE;
     const cyr = rivalSimTune.all ? Math.round(rv.y) : Math.max(0, Math.min(MAX_GAME_ROWS - 1, Math.round(rv.y))); // UNCLAMPED off-buffer (seekable) — stepRivals' own idiom
     let steer = 0, spdTgt = cruise, _flCorner = Infinity;
     if (bot && bot.drive && (rv.live || rivalSimTune.all)) {
@@ -25264,11 +27599,22 @@ function _fleeDrive(rv, dt, c, cy) {
         spdTgt = b.followSpd >= 0 ? followTarget(b, cruise, cruise * 0.5)
                : b.brake ? cruise * 0.5 : cruise;
         spdTgt = Math.max(spdTgt, cruise * 0.75);   // a runner doesn't queue politely behind traffic
+        if (rv.bus) {   // ADR 265: a bus slows for the road and steers for its lane; nothing on the road changes either (owner: "not avoid cars but simply plow them out of the way")
+            const sa = _roadSegAt(cyr - busTune.look);
+            // Amdt 3: it looks after itself at a drop: no bend bonus, less pace, the middle of the road
+            const drop = _busDropNear(_roadSegAt(cyr)) || _busDropNear(sa) || _busDropNear(_roadSegAt(cyr - busTune.look * 2));
+            if (busTune.stable) { spdTgt = cruise; _flCorner = Infinity; }
+            else { spdTgt = cruise * (drop ? busTune.edgeSlow : 1); _flCorner *= drop ? busTune.edgeCorner : busTune.corner; }
+            if (sa) {
+                const hw = busTune.w / 2 + 4, aim = Math.max(sa.left + hw, Math.min(sa.right - hw, (sa.left + sa.right) / 2 + (drop ? 0 : rv.laneOff || 0)));
+                steer = Math.max(-1, Math.min(1, Math.atan2(aim - rv.carX, busTune.look) / c.maxAngle));
+            }
+        }
     }
     // EVADE BEATS — only once you're actually on them (pressureGap); a perp you haven't caught up to just
     // drives. The beat commits a lateral OFFSET from the driver's chosen line, which the steer then chases.
     const onIt = rv.live && Math.abs(rv.y - cy) < lawTune.pressureGap && rv.y < cy;
-    if (onIt && rv.fleePhase === 'run') {
+    if (onIt && rv.fleePhase === 'run' && !rv.bus) {   // ADR 265: a bus has no evade beats
         rv.beatT -= dt;
         if (rv.beatT <= 0) {
             const pat = lawTune.evadeSeq.patterns[rv.patIdx % lawTune.evadeSeq.patterns.length];
@@ -25309,10 +27655,11 @@ function _fleeDrive(rv, dt, c, cy) {
     rv._cornerSpd = _flCorner;   // diagnostic, mirroring ch._cornerSpd on cops: WHICH term capped this runner (see __pixi.perpsRaw)
     rv._spdTgt = Math.min(spdTgt, grassEngineCap(_gr.hard, rv.speed), _flCorner);
     spdTgt = rv._spdTgt;
+    if (rv.bus) rv._braking = spdTgt < rv.speed - 4;   // its brake lamps (render-only, as a rival's)
     // ⚠ The wear here is the DEFAULT curve while the runner's cruise (above) uses the law-shaped one
     // (lawTune.perpDmgFree/perpWearPow) — two curves in one driver. Preserved bit-for-bit at this
     // stage; unifying them is its own measured step (the law-balance stop-point).
-    stepAiEngine(rv, dt, spdTgt, cruise, ENG_RUNNER, damageWearOf(rv.dmg), 1, 0, rivalTune.brake,
+    stepAiEngine(rv, dt, spdTgt, cruise, rv.bus ? ENG_BUS : ENG_RUNNER, damageWearOf(rv.dmg), 1, 0, rivalTune.brake * (rv.bus ? busTune.brake : 1),
         rv.fleePhase === 'yield' ? lawTune.yieldDecel : null);   // a yielding runner is braking to the shoulder, not driving
     if (rv.speed < 0 && !(_bodyRoll() && aiDynTune.on && rv._B)) rv.speed = 0;   // ADR 174: on the body a shoved runner rolls back; its engine brings it round
     if (rv.live) {
@@ -25324,13 +27671,21 @@ function _fleeDrive(rv, dt, c, cy) {
         // The clamp stays _rivalClampX's (it folds in a shove's spill pad), applied after.
         stepAiBody(rv, dt, steer, BODY_RUNNER, seg ? surfaceGripAt(seg) : 1, null, null);
         _rivalClampX(rv);   // the shared AI grass allowance — a runner may use the verge, like anyone
+        if (rv.bus && seg) {   // ADR 265 Amdt 3: …but a bus's allowance ends short of a lip (a shove can still put it over)
+            const band = _demoBandAt(seg.wy);
+            if (band) {
+                const keep = Math.max(-busTune.w / 2, band.near - busTune.edgeKeep);   // px past the road's edge its centre may reach
+                if (_demoVoidOnSide(-1, seg.wy)) rv.carX = Math.max(seg.left - keep, rv.carX);
+                if (_demoVoidOnSide(1, seg.wy)) rv.carX = Math.min(seg.right + keep, rv.carX);
+            }
+        }
         // …and it COSTS what it costs everyone else: THE SHARED OFF-ROAD MODEL through the same adapter (stepOffRoad
         // — bleed × spillTune.dragMul, failsafe wall, body wear × _rivalDmgMul × wearMul). A perp skips the racing
         // branch of stepRivals, so it has to be billed here; it used to have a law-only drag/floor pair (retired).
         // ⚠ The rough costs a runner GROUND (and, like any car, some paint) — the arrest is still won by ramming;
         // the old law-only resolve drain (grassSubdue) is long gone. Skipped once they've given up: a yielding
         // car is pulling onto the shoulder ON PURPOSE and must not be punished for complying.
-        if (rv.fleePhase === 'run' && seg) stepOffRoad(rv, seg, dt);
+        if (rv.fleePhase === 'run' && seg && !rv.bus) stepOffRoad(rv, seg, dt);   // ADR 265: never a bus — the verge costs it nothing
         else rv._grass = _GRASS_NONE;
     }
 }
@@ -25493,6 +27848,56 @@ function _stepCatch(sh, dt) {
         }
     }
 }
+// ── THE BUS CHASE (ADR 265 Amdt 2) — the racers run by, then the stolen bus comes through with the police on it: nine
+// cruisers and you. The field is scenery (never stamped as quarry). The bus is a perp row, so the tag, the gauge and the
+// arrest are the speeder's; its cruisers are battle cops with the bus as their one car, and a wrecked one is not
+// replaced. Phases: idle (the race goes by) → live (the chase) → resolve (it has pulled over) → done.
+function _stepBusChase(sh, dt) {
+    state.sirenOn = sh.phase === 'live';
+    if (sh.phase === 'idle') {
+        sh.busT = (sh.busT || 0) + dt;
+        let passed = true;
+        for (const rv of state.rivals || []) if (!rv.dnf && rv.distance < state.distance + lawTune.passMargin) { passed = false; break; }
+        if (!passed && sh.busT < busTune.chaseAfter) return;
+        const rv = sh.perp = _busify(spawnPerp(lawTune.catchTop.length - 1), true);
+        rv.hpMul = busTune.chaseHp;
+        rv.perpTop = specEngineTop(car(), state.raceNumber) * _lawCruiserTopMul() * busTune.chaseFrac; rv.speed = rv.perpTop;
+        rv.fleePhase = 'run';
+        rv.distance = state.distance - busTune.behind;
+        rv.y = carY() - (rv.distance - state.distance) * SCROLL_MULTIPLIER;
+        const seg = _roadSegAt(Math.round(rv.y));
+        rv.carX = (seg ? (seg.left + seg.right) / 2 : WIDTH / 2) + (rv.laneOff || 0);
+        _spawnBusCops(rv, busTune.chaseCops, 'battle');
+        state.dispatches++;
+        sh.pursuit = true; sh.phase = 'live';
+        hudSay('STOLEN SCHOOL BUS — STOP IT', C_TARGET, 3);
+        return;
+    }
+    const rv = sh.perp;
+    if (sh.phase === 'live') {
+        const lost = !rv || !state.rivals || state.rivals.indexOf(rv) < 0;
+        if (!lost && (_lawFight(rv) <= 0 || rv.dnf)) {   // it has had enough (or is dead in the road): booked, and it pulls over if it still can
+            const clean = !rv.dnf && rv.dmg < 1;
+            _lawCollar(rv, clean);
+            if (clean) rv.fleePhase = 'yield';
+            sh.phase = 'resolve'; sh.resolveT = lawTune.resolveHold;
+            return;
+        }
+        if (lost || rv.distance > rivalFinishDist()) {   // over the county line: gone
+            if (!lost) { rv.fleePhase = 'escaped'; _releasePerp(rv); }
+            sh.perp = null; sh.resolveT = 0; sh.phase = 'resolve';
+        }
+        return;
+    }
+    if (sh.phase === 'resolve') {
+        sh.resolveT -= dt;
+        if (sh.resolveT <= 0 && state.gameState === 'playing') {
+            sh.phase = 'done'; sh.pursuit = false; state.sirenOn = false;
+            releaseChasers();
+            triggerRaceEnd();
+        }
+    }
+}
 // A SPEEDER SHIFT THAT ENDS EARLY WRITES OFF THE REST OF ITS SHEET (#70, owner: a wrecked cruiser's
 // report left out the speeders still to come). The sheet dispatches one call at a time, so a call never
 // dispatched has no row, no name and no count, and the report, the "N of M" header and the career
@@ -25586,6 +27991,7 @@ function stepLaw(dt) {
     // so this only clears the flag for anything that reaches neither.
     state.sirenOn = false;
     if (sh.row.type === 'catch') { _stepCatch(sh, dt); return; }
+    if (sh.row.type === 'busChase') { _stepBusChase(sh, dt); return; }
     if (lawRaceShift()) { _stepRaceStop(sh, dt); return; }
 }
 
@@ -25604,6 +28010,7 @@ function stepChaser(dt) {
     const capDefault = playerTopSpeed() * Math.max(pursuitTune.copSpeedFrac, _copTopMul()); // pursuit cops close + ram; swell cops carry their own ch.cap
     const halfW = _pairHalfWEff();                                      // THE shared pair box (see PAIR_HALF_W; ?phys=2 widens to sprite-true) — cop↔player / cop↔rival / cop↔traffic all already matched it
     const contactGap = pairGapH();
+    if (_teamOn()) _teamStep(dt);                                       // ADR 266: stations and reserve rows, before anyone drives
     for (const ch of state.chasers) {
         const tgt = _copTgtRef(ch) || _chPlayerTgt; // set ONLY by the swell trackers (per cop under ADR 148's field hunt) — solo ?pursuit stays byte-identical
         if (ch.bumpCD > 0) ch.bumpCD = Math.max(0, ch.bumpCD - dt);
@@ -25756,13 +28163,13 @@ function stepChaser(dt) {
         // ring since 2026-08-28 (one law everywhere): the row is unclamped and _roadSegAt seeks the field,
         // so a far cruiser slows for the road it is actually on instead of holding cap through corners
         // nobody rendered. Interceptor tires + ace sight, exactly as before (see copSwellTune.tires).
-        ch._cornerN = (ch._cornerN | 0) + 1;
-        if (ch._cornerSpd == null || ch._cornerN % cornerTune.everyN === 0) {
+        if (_lookDue(ch, '_cornerN', ch._cornerSpd == null, cornerTune.everyN, dt)) {
             const cyrC = Math.round(ch.y);
             _planBody = aiDynTune.on ? carBodyTune.cop : null;   // ADR 154, ADR 210: a cop plans on its own tires
             ch._cornerSpd = cornerTune.on ? cornerSpeedAhead(cyrC, copSwellTune.tires, surfaceGripAt(_roadSegAt(cyrC)), 1.0, chCap, copSwellTune.copSight, roadLockTune.on ? roadLockHold() : 0) : Infinity;   // ADR 093: priced at the lean the body can now hold
             _planBody = null;
         }
+        if (_teamOn() && ch.mode === 'battle') { _teamAvoid(ch, targetX, speedTgt); targetX = _teamOut.x; speedTgt = _teamOut.s; }   // ADR 266: a striker sees the other cruisers
         speedTgt = Math.min(speedTgt, grassEngineCap(_gr.hard, ch.speed), ch._cornerSpd ?? Infinity);   // …and the shared corner-speed target — the road ahead on today's surface
         // THE SHARED ENGINE CURVE (engineForce) × the cruiser's ×1.3 pursuit-spec lean × the verge bite — tapering toward
         // chCap and riding the spec tier like every other spec-engine car (see the note in _swellDrive).
@@ -25783,8 +28190,10 @@ function stepChaser(dt) {
             // stripe), instead of opening on every bend. It used to fire 23,373 times per 40 races, a mean 53px
             // wide — i.e. the guard that was supposed to keep cops on the road was mostly disarmed.
             {
-                const lo = Math.min(tgtX, chSeg.left + c.w / 2);
-                const hi = Math.max(tgtX, chSeg.right - c.w / 2);
+                // (ADR 265: a bus's cruiser never follows it onto the verge. The bus pays nothing there and the cruiser
+                // pays the full off-road model: measured, all nine on the grass at 110–170 against a bus at 200.)
+                const lo = ch.busCop ? chSeg.left + c.w / 2 : Math.min(tgtX, chSeg.left + c.w / 2);
+                const hi = ch.busCop ? chSeg.right - c.w / 2 : Math.max(tgtX, chSeg.right - c.w / 2);
                 targetX = Math.max(lo, Math.min(hi, targetX));
             }
             // Steering baseline widened by rivalTune.steerLook, same as rivals. Cops steered on 70px — an even
@@ -25866,7 +28275,7 @@ function stepChaser(dt) {
                     _nervesHit(rv, cf); _touchMark(rv, true, false);                                                 // …and a cop's ram shakes the driver (nerves, #47)
                     _rivalHit(rv, cf * (state.copSwell && state.copSwell.hunt === 'sweep' ? copSwellTune.sweepHitMul : copSwellTune.hitMul) * 2, 1, side); // sweep = real KILL pace (~8-10 rams → a smoking wreck); leader-hunt = the leaned chip
                     _rivalJolt(rv, Math.sign(rv.carX - ch.carX) || 1, cf);              // knocked away from the cruiser + a scramble window
-                    if (copDmgTune.on) ch.dmg = Math.min(1, (ch.dmg || 0) + hitDamage(cf, side) * copDmgTune.armor); // …and the cruiser wears from its own battle — a leader that fights back can now break a cop
+                    if (copDmgTune.on) ch.dmg = Math.min(1, (ch.dmg || 0) + hitDamage(cf, side) * copDmgTune.armor * (rv.bus ? busTune.chaseCopWear : 1)); // (ADR 265: less off a bus, or nine cruisers are spent in seconds) …and the cruiser wears from its own battle — a leader that fights back can now break a cop
                     spawnSparks(cf * 0.7, rv.carX, rv.y);                               // the law battling the leader SPARKS (it's the show)
                     const near = 1 - Math.min(1, Math.abs(rv.y - cy) / bumpTune.soundRange);
                     if (near > 0) _simFx.push({ t: 'bump', a: cf * near * 0.7 });       // thud, quieter the farther the scrap is from the player
@@ -25894,7 +28303,8 @@ function stepChaser(dt) {
         for (const tc of state.traffic) {
             if (!tc._est) continue;   // spawned this frame — not a collision target until the next one (see stepTraffic's mark)
             const dx = ch.carX - tc.x, dy = ch.y - tc.y;
-            const penX = TRAFFIC_SIZE_W - Math.abs(dx), penY = TRAFFIC_SIZE_H - Math.abs(dy);
+            const hw = TRAFFIC_SIZE_W + _szW(tc, TRAFFIC_SIZE_W / 2), gh = TRAFFIC_SIZE_H + _szL(tc, TRAFFIC_SIZE_H / 2);   // ADR 296: the civilian's own size
+            const penX = hw - Math.abs(dx), penY = gh - Math.abs(dy);
             if (penX > 0 && penY > 0) {
                 if (ramming) {                                   // RAM PAST a bystander — the SAME contact law, a braced cruiser
                     // Was a hand-rolled shove: the civilian's latVel was ASSIGNED a flat 150+closing fling, it was
@@ -25902,7 +28312,7 @@ function stepChaser(dt) {
                     // was charged a flat 4%. Now the exchange is the shared law at massCopRam, so severity comes out
                     // of the actual closing speed and the cop pays honestly; only the lane-clearing fling is scripted.
                     const side = dx >= 0 ? -1 : 1;               // which way the civilian gets thrown
-                    const closeN = _resolveContact(ch, tc, dt, dx, dy, TRAFFIC_SIZE_W, TRAFFIC_SIZE_H);
+                    const closeN = _resolveContact(ch, tc, dt, dx, dy, hw, gh);
                     const frac = Math.min(1, (closeN / SCROLL_MULTIPLIER) / (c.maxSpeed * TRAFFIC_HIT_REF_FRAC));
                     if (!civDynTune.on) tc.latVel += side * copSwellTune.ramFling * frac; // + the "rams PAST" kick that clears the lane (ADR 160: not on the body — the contact's own shove only)
                     tc.alarm = alarmTune.sec; tc.alarmDir = side;     // spooked + leaning away (the §2b make-room)
@@ -25928,7 +28338,7 @@ function stepChaser(dt) {
                     // _resolveContact like every other pair: mass-split (cruiser 1.9 vs civilian 1.0), so the
                     // cruiser keeps most of its pace, the civilian is genuinely shoved, and the cop pays an
                     // honest speed cost as it happens instead of banking one and surging later.
-                    const closeN = _resolveContact(ch, tc, dt, dx, dy, TRAFFIC_SIZE_W, TRAFFIC_SIZE_H);
+                    const closeN = _resolveContact(ch, tc, dt, dx, dy, hw, gh);
                     const frac = Math.min(1, (closeN / SCROLL_MULTIPLIER) / (c.maxSpeed * TRAFFIC_HIT_REF_FRAC));
                     if (copDmgTune.on) ch.dmg = Math.min(1, (ch.dmg || 0) + hitDamage(frac, false) * copDmgTune.armor); // a patrol shunt is an honest exchange too (hitDamage squares → a polite brush is ~free)
                     if (frac > alarmTune.hit) {
@@ -26047,7 +28457,7 @@ function renderChaser() {
         // rendered later the SAME frame, before Pixi draws, so it appears exactly when it always did —
         // and z-order among same-frame spawns is preserved, since stepCopSwell/stepLaw run in the same
         // relative order as renderRivals/renderChaser.
-        if (!ch.sprite) { ch.sprite = new Sprite(_copTex); ch.sprite.anchor.set(0.5); rivalsLayer.addChild(ch.sprite); }
+        if (!ch.sprite) { ch.sprite = _carSprShape(new Sprite(_copTex)); ch.sprite.anchor.set(0.5); rivalsLayer.addChild(ch.sprite); }
         ch.sprite.visible = ch.live;
         if (!ch.live) continue;
         ch.sprite.texture = ch.mode === 'lurk' || ch.mode === 'wait' ? _copTex : (copBlue ? _copTexBlue : _copTexRed); // lurking = lights OFF (dim livery, hiding); else strobe on the shared clock
@@ -26200,7 +28610,8 @@ function renderItemTexts() {
     const ox = _oxDraw();
     const win = visibleRowWindow();
     const winTop = win.top, winBot = win.bottom;
-    for (const cp of state.cashPiles) {
+    const billsUp = _tiltLiveNow && tiltTune.signs && tiltTune.deg > 0 && tiltTune.flatwork;   // the bills stand up with their $ on them (renderItems): no $ on the road
+    if (!billsUp) for (const cp of state.cashPiles) {
         if (!(cp.y > winTop - 28 && cp.y < winBot + 28)) continue; // the same cull renderItems applies to the cash SPRITE — the pooled '$' glyphs were being placed for the whole ring against a much smaller window
         const t = getBmText('$', 12, C_CASH_BORDER, 0.5);
         sz(t, cashFs);
@@ -26337,7 +28748,7 @@ const _fieldOn = () => !!state.copSwell && state.copSwell.hunt === 'field';
 // ⚠ A field cop with NO car must not read as null — that would make it a cop hunting YOU (contact, takedown). It reads as
 // _noCar, a target that is never the player and never a rival.
 const _noCar = { distance: 0, carX: 0, speed: 0, y: 0, isPlayer: false, name: '-' };
-function _copTgtRef(ch) { return ch.mode && _fieldOn() ? (ch.tgt === _chPlayerTgt ? null : ch.tgt || _noCar) : _swellTgt.ref; }
+function _copTgtRef(ch) { if (ch.busCop) return ch.busTgt || _noCar;   /* ADR 265: a bus's cruiser has one car, never you */ return ch.mode && _fieldOn() ? (ch.tgt === _chPlayerTgt ? null : ch.tgt || _noCar) : _swellTgt.ref; }
 // Dispatch number k of the race: 0 = yours, 1..lead = the lead cops, past that = the loud motor's (yours too).
 function _addFieldCop(row, k, spread, stagger, roleOf = null) {   // roleOf: a swapped-in unit takes the wrecked one's job
     const role = roleOf || (_fieldOneCop(state.raceNumber) ? (k === 0 ? 'lead' : 'you')   // ADR 254: race 1's one cop works P1 (you only when you lead); the loud motor's is still yours
@@ -26369,7 +28780,7 @@ function _fieldRetarget(dt) {
     let moved = false;
     for (const ch of cops) {
         if (copDmgTune.on && (ch.dmg || 0) >= 1) { ch.tgt = null; continue; }     // a wrecked cruiser holds no car — its replacement takes it (_swapCopUnit)
-        if (!ch.mode || ch.homeRun) continue;                                    // heading home: no car, no pulling over, just the line
+        if (!ch.mode || ch.homeRun || ch.busCop) continue;                       // heading home: no car, no pulling over, just the line (ADR 265: a bus's cruiser keeps the bus)
         const near = fin - ch.distance < homeD;
         if (ch.gaveUp && near) { _copHome(ch); moved = true; continue; }        // lost its car this close to the line — it crosses instead
         if (ch.gaveUp && ch.recallT > 0) { ch.recallT -= dt; continue; }        // bumped and moved on — driving on for now
@@ -26407,6 +28818,7 @@ function _windowRespond() {
 }  // 90 s off the line, then 35 s per checkpoint = 160 s total (was 90/60 = 210; before that 60/60, then 55/48/1.3)
 
 function resetRaceState() {
+    _busClear();   // ADR 265
     state.distance = 0;
     state.arcDist = 0;      // ADR 051: the arc odometer resets with the down-road one — an eased/accumulated value left over from the last race is the classic carry-over bug
     state.raceTimer = timeTune.initial;
@@ -26443,7 +28855,7 @@ function stepRace(dt) {
     _stepPlaceCue(dt);                        // ADR 091 (?placecue=0 = off): a held change of place → a 'place' event
     if (state.endless) _endlessTrackBest(dt); // ROAD TRIP banks its record AS YOU DRIVE — it has no ending to bank at (see _endlessTrackBest)
     if (!state.cruise && !state.law) {         // cruise: no clock, no timeout — drive forever. THE LAW: a cruiser isn't racing a clock either — the shift ends when its calls are worked (stepLaw)
-        state.raceTimer = Math.max(0, state.raceTimer - dt);
+        if (!(windowOn() && busRace())) state.raceTimer = Math.max(0, state.raceTimer - dt);   // a bus race's window never runs down
         state.cpTimeFlash += dt;
         if (state.raceTimer <= 0 && state.gameState === 'playing' && windowOn()) {   // ADR 128: no TIME UP — the window closed, the cops come
             if (!state.windowGone) { state.windowGone = true; _windowRespond(); }
@@ -26606,6 +29018,51 @@ const progressRadarBg = new Graphics();
 radarLayer.addChild(progressRadarBg);
 const progressRadar = new Graphics();
 radarLayer.addChild(progressRadar);
+// ADR 281 (#287; default on, ?radarspr=0 = the redrawn marks for one build): THE MARKS ARE MOVED, NOT REDRAWN. The marks
+// and puffs were one Graphics cleared and drawn again on every radar redraw (20 a second), which Pixi re-triangulated
+// each time: about 77 KB of garbage a redraw on the A51. They are pooled sprites now, taken in draw order on each redraw
+// (_rmBegin … _rmEnd), so a later car still covers an earlier car's smoke. A mark is a filled quad plus four edge quads:
+// the shape a centred, mitred stroke draws. A puff is a disc from one small texture.
+const RADAR_SPR = _qsp.get('radarspr') !== '0';
+const radarMarks = new Container();
+radarLayer.addChild(radarMarks);
+const _rmPool = []; let _rmN = 0, _rmDiscTex = null;
+const RM_DISC = 64, RM_DISC_R = 30;   // the disc texture's size and the radius drawn in it (px)
+function _rmDisc() {
+    if (_rmDiscTex) return _rmDiscTex;
+    const c = document.createElement('canvas'); c.width = c.height = RM_DISC;
+    const x = /** @type {CanvasRenderingContext2D} */ (c.getContext('2d')); x.fillStyle = '#fff'; x.beginPath(); x.arc(RM_DISC / 2, RM_DISC / 2, RM_DISC_R, 0, Math.PI * 2); x.fill();
+    return (_rmDiscTex = Texture.from(c));
+}
+function _rmBegin() { _rmN = 0; }
+function _rmEnd() { for (let i = _rmN; i < _rmPool.length && _rmPool[i].visible; i++) _rmPool[i].visible = false; }   // the pool is used front to back, so the first hidden one ends the shown run
+function _rmTake(tex) {
+    let sp = _rmPool[_rmN];
+    if (!sp) { sp = new Sprite(tex); sp.anchor.set(0.5); radarMarks.addChild(sp); _rmPool.push(sp); }
+    else if (sp.texture !== tex) sp.texture = tex;
+    _rmN++; sp.visible = true;
+    return sp;
+}
+function _rmQuad(x, y, w, h, rot, col, alpha) {
+    const sp = _rmTake(Texture.WHITE);
+    sp.position.set(x, y); sp.width = w; sp.height = h; sp.rotation = rot; _tint(sp, col); sp.alpha = alpha;
+}
+// A w × h mark centred on (cx, cy), turned by rot, filled, then outlined e wide (0 = none) in its own colour and alpha.
+function _rmMark(cx, cy, w, h, rot, col, alpha, e, eCol, eAlpha) {
+    _rmQuad(cx, cy, w, h, rot, col, alpha);
+    if (!(e > 0)) return;
+    const c = rot ? Math.cos(rot) : 1, s = rot ? Math.sin(rot) : 0, hw = w / 2, hh = h / 2, ih = Math.max(0, h - e);
+    _rmQuad(cx + hh * s, cy - hh * c, w + e, e, rot, eCol, eAlpha);     // the far edge (up the radar when upright)
+    _rmQuad(cx - hh * s, cy + hh * c, w + e, e, rot, eCol, eAlpha);     // the near edge
+    if (ih > 0) {
+        _rmQuad(cx - hw * c, cy - hw * s, e, ih, rot, eCol, eAlpha);    // the two sides, between them
+        _rmQuad(cx + hw * c, cy + hw * s, e, ih, rot, eCol, eAlpha);
+    }
+}
+function _rmPuff(x, y, r, col, alpha) {
+    const sp = _rmTake(_rmDisc()), d = 2 * r * RM_DISC / (2 * RM_DISC_R);
+    sp.position.set(x, y); sp.width = d; sp.height = d; sp.rotation = 0; _tint(sp, col); sp.alpha = alpha;
+}
 // A little flag on a short pole. dir = which way the pennant points (into the screen). Static content → draws
 // into progressRadarBg (only called from the bgKey-gated rebuild in renderProgressRadar).
 // `col` (optional) overrides the pennant colour and suppresses the checkers — THE LAW's sweep flies a
@@ -26645,7 +29102,7 @@ const RADAR_CAR_W = 6, RADAR_CAR_H = 12, RADAR_CAR_EDGE = 1;
 // The thin black outline does the same job as the radar track's own black half — it separates a livery colour
 // from pale ground and from the marker next to it. It carries the caller's alpha so a DNF marker ghosts out
 // whole, rather than fading to a bare outline.
-function _radarCar(cx, cy, heading, col, alpha) {
+function _radarCar(cx, cy, heading, col, alpha, long = 1, wide = 1) {   // long, wide: × the mark's length and width (ADR 265: the bus is a long mark)
     // Upright unless the flag says otherwise — see radarTune.rotate. easeMotion keeps its own veto, so the
     // accessible path is unchanged whichever way the flag sits.
     const rot = (easeMotion || (radarTune.on && !radarTune.rotate)) ? 0 : (heading || 0);
@@ -26664,8 +29121,9 @@ function _radarCar(cx, cy, heading, col, alpha) {
     // `radarTune` is declared below this function; that is fine
     // because nothing here runs before the first frame.
     const _rt = radarTune, _plate = _rt.on, _slim = radarSlim();
-    const mw = _plate ? _rt.markW : RADAR_CAR_W, mh = _plate ? _rt.markH : RADAR_CAR_H;   // whole column px on the plate; the legacy radar keeps 6×12
+    const mw = (_plate ? _rt.markW : RADAR_CAR_W) * wide, mh = (_plate ? _rt.markH : RADAR_CAR_H) * long;   // whole column px on the plate; the legacy radar keeps 6×12
     const hw = mw / 2, hh = mh / 2;
+    if (RADAR_SPR) { _rmMark(cx, cy, mw, mh, rot, col, alpha, _slim ? _rt.markEdge : RADAR_CAR_EDGE, C_BLACK, alpha); return; }
     if (!rot) progressRadar.rect(cx - hw, cy - hh, mw, mh);
     else {
         const c = Math.cos(rot), s = Math.sin(rot);
@@ -26725,6 +29183,7 @@ function _radarSmolder(cx, cy, key) {
         // Fade IN from transparent as it lifts off the dot (so the livery colour reads through underneath),
         // hold opaque through the mid-rise, then dissipate at the top — the smoke never masks the icon.
         const a = 0.5 * Math.min(1, ph * 3) * (1 - Math.max(0, (ph - 0.7) / 0.3));
+        if (RADAR_SPR) { _rmPuff(_radarPuffAt(_h, ph) + drift, cy - RADAR_CAR_H / 2 - 1 - ph * 20, 3 + ph * 2.4, 0x9a9a9a, a); continue; }
         progressRadar.circle(_radarPuffAt(_h, ph) + drift, cy - RADAR_CAR_H / 2 - 1 - ph * 20, 3 + ph * 2.4) // born just ABOVE the marker it came off, swelling + rising
             .fill({ color: 0x9a9a9a, alpha: a });
     }
@@ -26746,6 +29205,7 @@ function _radarFumes(cx, cy, t, key) {
         const drift = Math.sin(_trafficBlinkT * 1.3 + i * 2.1) * 1.6;               // slight sway, much tighter than the wreck plume's
         const a = (0.24 + 0.34 * t) * Math.min(1, ph * 4) * (1 - ph * 0.85);          // blooms immediately, thins as it falls behind
         // Spread down-radar far enough to read as a TAIL rather than a clump under the marker.
+        if (RADAR_SPR) { _rmPuff(_radarPuffAt(_h, ph) + drift, cy + tail + ph * 14, (2 + ph * 2) * (0.75 + 0.35 * t), col, a); continue; }
         progressRadar.circle(_radarPuffAt(_h, ph) + drift, cy + tail + ph * 14, (2 + ph * 2) * (0.75 + 0.35 * t))
             .fill({ color: col, alpha: a });
     }
@@ -26983,6 +29443,7 @@ function _radarPlatePath(pl, pTop, pr, pBot, r, innerLeft) {
     }
     return p;
 }
+const _radarBgK = [];   // the same key as values (#287); _radarBgKey is then a count of rebuilds
 let _radarBgKey = null; // cache key for the static track/ticks/flags (see the bgKey check below)
 const _radarYouInfo = { carX: 0, cx: 0, roadOff: 0, lat: 0, screenX: 0, shift: 0 };   // __pixi.radarYou — the player's lateral readings, for verification
 const RADAR_COURSE_MAX = 100;   // a checkpointTarget above this is a never-finish sentinel (tutorial 9999, Road Lab 1e9), not a course — see renderProgressRadar
@@ -26995,7 +29456,7 @@ const radarRateTune = { hz: (() => { const v = _qsp.get('radarhz'); if (v === '0
 let _radarWait = 0, _radarTickHeld = false;
 function renderProgressRadar() {
     const _rate = radarRateTune.hz > 0;
-    if (!_rate) _clearDrawn(progressRadar);
+    if (!_rate) { _clearDrawn(progressRadar); _rmBegin(); }
     // The smoke trail's sampling grid — advanced ONCE per frame, before any car draws, so every plume reads
     // the same history depth. See _railPuffTrail.
     _radarPuffAcc += Math.min(0.05, app.ticker.deltaMS / 1000);
@@ -27006,17 +29467,17 @@ function renderProgressRadar() {
     // radar, because that shift genuinely IS a race: a field running for the county line, and the radar is
     // how you read who's closest to reaching it. (lawOpenRoad = law && not the sweep.)
     const show = (state.gameState === 'playing' || (state.raceWatching && state.gameState !== 'gameOver')) && state.rivals && state.rivals.length && !lawOpenRoad();
-    radarLayer.visible = progressRadar.visible = progressRadarBg.visible = !!show;
+    radarLayer.visible = progressRadar.visible = radarMarks.visible = progressRadarBg.visible = !!show;
     // radarLayer rides the STAGE, so it carries the viewport's transform itself and the radar stays authored
     // in plain column coords — padLayer does exactly this, for exactly this reason.
     radarLayer.x = viewport.x; radarLayer.y = viewport.y; radarLayer.scale.copyFrom(viewport.scale);
-    if (!show) { _radarWait = 0; if (_rate) _clearDrawn(progressRadar); return; }   // (hidden: the next shown frame redraws at once)
+    if (!show) { _radarWait = 0; if (_rate) { _clearDrawn(progressRadar); _rmBegin(); } _rmEnd(); return; }   // (hidden: the next shown frame redraws at once)
     if (_rate) {
         _radarWait -= Math.min(0.05, app.ticker.deltaMS / 1000);
         if (_radarWait > 0) { _radarTickHeld = _radarTickHeld || _radarPuffTick; return; }
         _radarWait += 1 / radarRateTune.hz; if (_radarWait < 0) _radarWait = 0;
         _radarPuffTick = _radarPuffTick || _radarTickHeld; _radarTickHeld = false;
-        _clearDrawn(progressRadar);
+        _clearDrawn(progressRadar); _rmBegin();
     }
     // ⭐ THE RADAR GOES WHERE THE DASH IS — DERIVED, NEVER CHOSEN (owner, 2026-09-14). The radar belongs to
     // the dash (the no-MI-card note says so outright), so it should not be a thing the player configures:
@@ -27121,7 +29582,12 @@ function renderProgressRadar() {
     // with `joined`, HUD_SCALE and `dockX`, and a stale bake would leave the track painted at the old edge
     // while the live dots drew at the new one. `dir` rides along for the pennants.
     const rt = radarTune, slim = radarSlim();
-    const bgKey = radarRight + '|' + cpN + '|' + fin + '|' + topY + '|' + botY + '|' + (state.law ? 1 : 0) // law flies its own top pennant — key it, or a mode change reuses the cached checkers
+    const K = _radarBgK;
+    const bgKey = GCREUSE ? ((_keyPut(K, 0, radarRight) | _keyPut(K, 1, cpN) | _keyPut(K, 2, fin) | _keyPut(K, 3, topY) | _keyPut(K, 4, botY) | _keyPut(K, 5, state.law ? 1 : 0)
+        | _keyPut(K, 6, rt.on) | _keyPut(K, 7, slim) | _keyPut(K, 8, rt.w) | _keyPut(K, 9, rt.padTop) | _keyPut(K, 10, rt.padBot) | _keyPut(K, 11, rt.r) | _keyPut(K, 12, rt.alpha) | _keyPut(K, 13, rt.hair)
+        | _keyPut(K, 14, joined) | _keyPut(K, 15, Math.round(x * 100)) | _keyPut(K, 16, dir) | _keyPut(K, 17, rt.joinFurn) | _keyPut(K, 18, _gut) | _keyPut(K, 19, rt.joinPad) | _keyPut(K, 20, rt.skirt) | _keyPut(K, 21, _uFrame())
+        | _keyPut(K, 22, rt.road) | _keyPut(K, 23, rt.laneInk) | _keyPut(K, 24, rt.laneEdge) | _keyPut(K, 25, rt.cpCol) | _keyPut(K, 26, rt.cpInk) | _keyPut(K, 27, rt.endInk) | _keyPut(K, 28, rt.endH)) ? (_radarBgKey | 0) + 1 : _radarBgKey)
+        : radarRight + '|' + cpN + '|' + fin + '|' + topY + '|' + botY + '|' + (state.law ? 1 : 0) // law flies its own top pennant — key it, or a mode change reuses the cached checkers
         + '|' + rt.on + '|' + slim + '|' + rt.w + '|' + rt.padTop + '|' + rt.padBot + '|' + rt.r + '|' + rt.alpha + '|' + rt.hair
         + '|' + joined + '|' + x.toFixed(2) + '|' + dir + '|' + rt.joinFurn + '|' + _gut + '|' + rt.joinPad + '|' + rt.skirt + '|' + _uFrame()
         + '|' + rt.road + '|' + rt.laneInk + '|' + rt.laneEdge + '|' + rt.cpCol + '|' + rt.cpInk + '|' + rt.endInk + '|' + rt.endH;
@@ -27255,8 +29721,18 @@ function renderProgressRadar() {
     // nowhere left to be: it used to pile up on the FINISH tick, and through the finish watch that stack of
     // dots sat exactly where you were trying to read who was still coming. The radar now shows only the cars
     // still running — which is the only question it is being asked at that moment.
+    // ADR 265: THE BUS IS A LONG MARK, in its own yellow: as long against a car's mark as the bus is against a car, a
+    // little wider. The Rivals race's bus is outside the field, so it is drawn here (its place across the road read at
+    // draw time, as YOU's is); a bus in the field (THE LAW) takes the same mark in the loop below.
+    const _busMark = (b, off) => _radarCar(x + radarShift(off), yAt(b.distance), b.heading, rgbHex(busTune.paint[0], busTune.paint[1], busTune.paint[2]), 0.95, busTune.h / BASE_CAR.h, busTune.w / BASE_CAR.w);
+    if (state.bus && state.bus.distance > 0 && state.bus.distance < fin) {
+        const b = state.bus, bs = b.live ? _roadSegAt(Math.round(b.y)) : null;
+        if (bs) b._radarX = b.carX - (bs.left + bs.right) / 2;
+        _busMark(b, b._radarX);
+    }
     for (const rv of state.rivals) {                          // every rival, coloured by its car livery
         if (rv.finished || rv.distance >= fin) continue;
+        if (rv.bus) { _busMark(rv, rv._radarX); continue; }
         const ry = yAt(rv.distance);
         const rx = x + radarShift(rv._radarX);
         const wrecked  = rv.dmg >= 1 && (rivalDmg.on || rivalPitTune.on);  // health gone → smouldering
@@ -27341,8 +29817,8 @@ function renderProgressRadar() {
     // The black outline (owner, 2026-09-01) was armour against an unknown background, exactly like the
     // track's two-tone. On the plate the ground IS known, so the slim path swaps it for the GOLD rim —
     // information rather than armour, and what separates YOU from a rival sharing the lane.
-    const _you = progressRadar.rect(_youX - _yw / 2, py - _yh / 2, _yw, _yh).fill({ color: youCol });
-    if (!radarSlim()) _you.stroke({ width: 1.5, color: C_BLACK, alpha: 0.9 });          // armour: the shipped black outline
+    const _you = RADAR_SPR ? null : progressRadar.rect(_youX - _yw / 2, py - _yh / 2, _yw, _yh).fill({ color: youCol });
+    if (!radarSlim()) { if (_you) _you.stroke({ width: 1.5, color: C_BLACK, alpha: 0.9 }); else _rmMark(_youX, py, _yw, _yh, 0, youCol, 1, 1.5, C_BLACK, 0.9); }   // armour: the shipped black outline
     else {
         // ⭐ THE GRID FLASH REACHES THE RADAR (owner, 2026-09-15: "when the YOU flash happens to the player car,
         // also flash the gold outline of the player's car on the radar"). Same clock as the box and the tag
@@ -27350,11 +29826,12 @@ function renderProgressRadar() {
         // and both land back on the resting rim as `life` fades after GO - no pop when the highlight ends.
         const _hl = startHighlightOn() ? startPulse() : null;
         const _swell = _hl ? 2 * _hl.pulse * _hl.life : 0, _dim = _hl ? 0.35 * _hl.life * (1 - _hl.pulse) : 0;
-        _you.stroke({ width: 1.5 + _swell, color: C_YOU, alpha: 0.95 - _dim });        // the accent, promoted from fill to rim — see above
+        if (_you) _you.stroke({ width: 1.5 + _swell, color: C_YOU, alpha: 0.95 - _dim }); else _rmMark(_youX, py, _yw, _yh, 0, youCol, 1, 1.5 + _swell, C_YOU, 0.95 - _dim);        // the accent, promoted from fill to rim — see above
     }
     if (state.wrecked) _radarSmolder(_youX, py, state);                    // player wrecked → smoulder over the marker
     else if (state.damage >= SMOKE_START) _radarFumes(_youX, py, smokeWear(), state); // …and YOU read the same way you read them
     }
+    _rmEnd();
 }
 
 // "YOU" tag over the player — same full-res HUD treatment as the rival tags
@@ -27586,7 +30063,10 @@ hudMsg.x = WIDTH / 2; hudMsg.y = HEIGHT * 0.35; hudMsg.visible = false;
 hudLayer.addChild(hudMsg);
 const _hudQ = [];                 // pending { text, col, hold }
 let _hudCur = null, _hudT = 0;    // the live message and its age, seconds
-function hudSay(text, col = C_WHITE, hold = 1.4, first = false) { _hudQ[first ? 'unshift' : 'push']({ text, col, hold }); return true; }   // first: next up, ahead of anything waiting
+function hudSay(text, col = C_WHITE, hold = 1.4, first = false) {   // first: next up, ahead of anything waiting
+    if (_mslNow()) return _mslPush(text, col, hold, first, '');   // ADR 290: the one message line takes it (a fact from the car or the race: no speaker)
+    _hudQ[first ? 'unshift' : 'push']({ text, col, hold }); return true;
+}
 function _hudSayStep(dt) {
     if (!_hudCur && _hudQ.length) { _hudCur = _hudQ.shift(); _hudT = 0; hudMsg.text = _hudCur.text; hudMsg.tint = _hudCur.col; }
     if (!_hudCur) { hudMsg.visible = false; return; }
@@ -27595,6 +30075,137 @@ function _hudSayStep(dt) {
     const a = _hudT < IN ? _hudT / IN : _hudT < IN + hold ? 1 : Math.max(0, 1 - (_hudT - IN - hold) / OUT);
     hudMsg.alpha = a; hudMsg.visible = a > 0.01;
     if (_hudT >= IN + hold + OUT) _hudCur = null;
+}
+// ⭐ THE ONE MESSAGE LINE (ADR 290, #301; msgLineTune.mode, the MESSAGES row). In every mode but CLASSIC,
+// hudSay, textSay (while driving) and a fan's tip all land here: ONE queue, ONE message on screen.
+//   · an URGENT message (a centre word said `first`, an urgent text) goes ahead of the waiting ones, and cuts the one
+//     showing short once that has had `cutAfter` seconds;
+//   · a SPOKEN line (the spotter's, a fan's) that has waited `stale` seconds is dropped: it was about a moment that is gone.
+//     A centre word is never dropped: it is a fact about the car or the money, and it is short.
+// ⚠ _mslPush only writes the queue (no display object, no sound), so a sim-side caller stays inside the contract, exactly
+// as hudSay and textSay do. The ding and the drawing happen in _mslStep, on the render side.
+// ⭐ WHO IS SPEAKING IS ALWAYS SAID (owner, 2026-12-11: "some had labels others didn't"). The line is read as a RADIO
+// heard as text — the caption a voiced line would carry — so every line a PERSON says starts with their name and a colon
+// (`SPOTTER: …`, `@momo: …`), put on here, in the one way in, never by a caller. A fact nobody says (LOW GAS, +$150,
+// the combo's name) has no speaker and no label: it is the car or the race, in capitals and its own colour.
+const _mslQ = [];                                   // waiting { text, col, hold, urgent, spoken, age }
+let _mslCur = null, _mslT = 0, _mslSeq = 0;         // the message showing, its age in seconds, and a serial the drawing keys on
+// A tip's line in two colours: the amount in green, the rest in the fans' gold. The colours are in the words (Pixi's tagged
+// text), so such a line is drawn with no tint over it.
+const CASH_TAGS = { cash: { fill: 0x6dff5c }, fan: { fill: 0xffc94a } };
+const _mslWords = (m) => m.money ? `<cash>${m.money}</cash><fan>${m.text.slice(m.money.length)}</fan>` : m.text;
+let _mslTipWord = '';                               // a tip's "+$N": the tip's own line says it, so the cash word that follows is not said again
+function _mslPush(text, col, hold, urgent, who, money = '') {   // who: the speaker's label, '' for a fact nobody says; money: a tip's "+$15", ahead of the name
+    const spoken = !!who;
+    if (spoken) text = `${money && money + ' '}${who}: ${text}`;
+    if (!spoken && text[0] === '+') { const same = text === _mslTipWord; _mslTipWord = ''; if (same) return true; }
+    const q = { text, money, col, hold: hold > 0 ? hold : msgLineTune.hold + msgLineTune.perChar * text.length, urgent: !!urgent, spoken, age: 0 };
+    let i = _mslQ.length;
+    if (urgent) { i = 0; while (i < _mslQ.length && _mslQ[i].urgent) i++; }   // behind the urgent ones already waiting, ahead of the rest
+    _mslQ.splice(i, 0, q);
+    return true;
+}
+// The MESSAGES row's setter: live, even mid-race (the panel pauses it). What was showing or waiting in the old place goes.
+function setMsgMode(v) {
+    msgLineTune.mode = v; _mslOff(); _hudQ.length = 0; _hudCur = null; hudMsg.visible = false; fitViewport();
+}
+let _mslUnderC = null, _mslTopC = null;
+const _mslP = { x: 0, y: 0, k: 1, d: 0 };
+function _mslOff() {                                // nothing showing, nothing waiting
+    _mslQ.length = 0; _mslCur = null; _mslTipWord = ''; _mslA = 0;
+    if (_mslUnderC) _mslUnderC.visible = false;
+    if (_mslTopC) _mslTopC.visible = false;
+}
+function _mslStep(dt) {
+    const T = msgLineTune;
+    for (let i = _mslQ.length - 1; i >= 0; i--) { const q = _mslQ[i]; q.age += dt; if (q.spoken && !q.urgent && q.age > T.stale) _mslQ.splice(i, 1); }
+    if (_mslCur && _mslQ.length && _mslQ[0].urgent && _mslT >= T.cutAfter && _mslT < T.tIn + _mslCur.hold) _mslCur.hold = _mslT - T.tIn;   // an urgent one waits: this one starts to leave now
+    if (!_mslCur && _mslQ.length) { _mslCur = _mslQ.shift(); _mslT = 0; _mslSeq++; if (_mslCur.spoken) _textDing(); }
+    let a = 0;
+    if (_mslCur) {
+        _mslT += dt;
+        const hold = _mslCur.hold;
+        a = _mslT < T.tIn ? _mslT / T.tIn : _mslT < T.tIn + hold ? 1 : Math.max(0, 1 - (_mslT - T.tIn - hold) / T.tOut);
+        if (_mslT >= T.tIn + hold + T.tOut) _mslCur = null;
+    }
+    _mslDraw(a);
+}
+// The places. Both containers are built once and written only when the message or the fit changes (a Pixi Text redraws its
+// picture whenever its string or style is written).
+//   UNDER: a child of the texts' stage container, so it carries the viewport's transform and the HUD's night dim; in
+//     column px, centred on your car's projected spot, its top `underGap` under the rear bumper, held inside the picture
+//     and on the screen. Where the room under the car is short it stands over the top edge of a touch control's band.
+//   OVER (Amendment 2): the same container, in the YOU tag's own spot — bottom-centred on the tag's anchor (the car's nose
+//     at roof height, 6 px up), growing upward, drawn as the tags are: stroked words (U._to), no plate, since it lies over
+//     the road just ahead. The tag hides while a message is up (updateCarVisuals reads _mslA).
+//   TOP: on the stage in screen px, straight above the picture: a black strip the screen's whole width in the row
+//     fitViewport reserved (_mslTop), the words centred in it. A short word that fits one line is drawn larger; a line
+//     too long for the strip's rows is scaled down to fit them.
+function _mslDraw(a) {
+    const T = msgLineTune, mode = _mslNow(), top = mode === 'top', over = mode === 'over', cur = _mslCur, show = !!cur && a > 0.01;
+    _mslA = show ? a : 0;
+    if (!_mslUnderC) {
+        const mk = () => { const t = new Text({ text: '', style: { fontFamily: 'sans-serif', fontWeight: 'bold', fill: 0xFFFFFF, align: 'center', tagStyles: CASH_TAGS } }); t.anchor.set(0.5, 0); return t; };
+        const U = _mslUnderC = /** @type {any} */ (new Container()); U.label = 'msgLineUnder';
+        U._g = new Graphics(); U._t = mk(); U._to = tagText('', 14, C_WHITE, [0.5, 1]); U._to.style.align = 'center'; U._to.style.tagStyles = CASH_TAGS;
+        U.addChild(U._g, U._t, U._to); U._seq = -1;
+        _textStageC.addChild(U);
+        const C = _mslTopC = /** @type {any} */ (new Container()); C.label = 'msgLineTop';
+        C._g = new Graphics(); C._t = mk(); C.addChild(C._g, C._t); C._seq = -1;
+        app.stage.addChildAt(C, app.stage.getChildIndex(_textStageC) + 1);
+    }
+    const U = _mslUnderC, C = _mslTopC;
+    C.visible = top && _mslTop > 0 && viewport.visible;
+    if (C.visible) {
+        const sw = app.screen.width, h = _mslTop, y = viewport.y - h;
+        if (C._w !== sw || C._y !== y || C._h !== h) { C._g.clear().rect(0, y, sw, h).fill({ color: 0x000000 }); C._w = sw; C._y = y; C._h = h; C._seq = -1; }
+        const t = C._t;
+        t.visible = show && hudLayer.visible;
+        if (t.visible) {
+            if (C._seq !== _mslSeq) {
+                C._seq = _mslSeq;
+                const fsz = textMinCss() * T.fsK, big = Math.min(fsz * T.bigK, (h - 2 * T.pad) / 1.15), maxW = sw - 24, st = t.style;
+                st.wordWrap = false; st.fontSize = big; t.text = _mslWords(cur); t.scale.set(1);
+                if (t.width > maxW) { st.fontSize = fsz; st.wordWrap = true; st.wordWrapWidth = maxW; }
+                if (t.height > h - 2) t.scale.set((h - 2) / t.height);
+                t.position.set(sw / 2, y + (h - t.height) / 2);
+            }
+            t.tint = cur.money ? C_WHITE : cur.col === C_WHITE ? hudLayer.tint : cur.col; t.alpha = a;   // white words take the HUD's night dim; a coloured word keeps its colour
+        }
+    }
+    U.visible = !top && show;
+    if (U.visible) {
+        const k = viewport.scale.x || 1, pic = _wideOn() || (_portrait && tiltTune.land), l = pic ? _wideView.l : 0, r = pic ? _wideView.r : WIDTH;
+        if (U._seq !== _mslSeq || U._k !== k || U._pw !== r - l || U._over !== over) {
+            U._seq = _mslSeq; U._k = k; U._pw = r - l; U._over = over;
+            const fsz = textMinCss() * T.fsK / k, maxW = Math.min(T.underEm * fsz, r - l - 24 / k), t = over ? U._to : U._t, st = t.style;
+            U._t.visible = !over; U._to.visible = over; U._g.visible = !over;
+            const size = (px) => { st.fontSize = px; if (over) { const sw = Math.max(2, Math.round(px / 7)); st.stroke = { color: 0x000000, width: sw, join: 'round', cap: 'round' }; st.padding = sw + 2; } };
+            st.wordWrap = false; size(fsz * T.bigK); t.text = _mslWords(cur);
+            if (t.width > maxW) { size(fsz); st.wordWrap = true; st.wordWrapWidth = maxW; }
+            t.tint = cur.money ? C_WHITE : cur.col;
+            if (over) { t.position.set(0, 0); U._w = t.width; U._h = t.height; }
+            else {
+                const px = fsz * 0.6, py = fsz * 0.3, w = t.width + 2 * px, hh = t.height + 2 * py;
+                U._g.clear().roundRect(-w / 2, 0, w, hh, fsz * 0.6).fill({ color: 0x0b0d10, alpha: T.plateA });
+                t.position.set(0, py);
+                U._w = w; U._h = hh;
+            }
+        }
+        const m = 6 / k, half = U._w / 2;
+        if (over) {
+            tiltProject(carSprite.x, carSprite.y - BASE_CAR.h / 2, tiltTune.carH, _mslP);   // the YOU tag's own anchor (updateCarVisuals)
+            const topY = Math.max(0, -viewport.y / k) + m;
+            U.position.set(Math.max(l + m + half, Math.min(r - m - half, _mslP.x)), Math.max(topY + U._h, _mslP.y - 6));
+        } else {
+            tiltProject(carSprite.x, carSprite.y, tiltTune.carH * 0.5, _mslP);
+            const cx = _mslP.x;
+            tiltProject(carSprite.x, carSprite.y + BASE_CAR.h * 0.5, 0, _mslP);   // the rear bumper, on the road
+            const bot = (app.screen.height - viewport.y) / k - m;
+            U.position.set(Math.max(l + m + half, Math.min(r - m - half, cx)), Math.min(_mslP.y + T.underGap / k, bot - U._h));
+        }
+        U.alpha = a;
+    }
 }
 // The channel's edge detectors - the events it turns into messages, watched here on the render side so
 // the sim never has to know the HUD exists. Cash: GAINS only, so a pit bill (a `-=`) never pops.
@@ -27737,13 +30348,14 @@ const nearTune = { on: _qsp.get('threads') === '1' || _qsp.get('tips') !== '0', 
 // queue is clear; capped per race at `capFrac` x the race's pot. What's still queued at the race's end goes to the phone, with its cash.
 // ⭐ THE WORD FIRST, THE MONEY MUCH LATER (owner, 2026-11-08): every combo's end holds all tips for `delay` + up to `delayVar` s,
 // and none lands while a new combo is running, so the centre word has the moment to itself and the messages get a cooldown.
-const tipTune = { on: _qsp.get('tips') !== '0', gap: 7, delay: 8, delayVar: 6, capFrac: 0.3, chance0: 0.35, chancePer: 0.15, amt: [[0, 0], [4, 8], [5, 10]], perCount: 1, maxTip: 15, fall: [5, 12], col: 0xb07f12 };
+const tipTune = { on: _qsp.get('tips') !== '0', gap: 7, delay: 8, delayVar: 6, capFrac: 0.3, chance0: 0.35, chancePer: 0.15, amt: [[0, 0], [5, 12], [8, 15]], perCount: 1, maxTip: 20, fall: [7, 16], col: 0xb07f12 };
 const TIP_HANDLES = ['@d_rov', '@nightowl', '@turnout_tina', '@scanner_sam', '@kev.k', '@lane_splitter', '@momo', '@overpass_gang', '@jaybird', '@rikki.r'];
+// The amount comes first and says it is money (owner, 2026-12-17), so the words don't: short, and about what they saw.
 const TIP_LINES = [[],
-    ['between TWO cars?? take my money', 'saw you split those two. unreal', 'wow. neat stunt.', 'threaded the needle! my whole group chat saw.', 'right through the eye of it. here.'],
-    ['you\'re stitching traffic lol. keep going', 'how many was that?? take this', 'watching you split them from the overpass. nice.', 'again and again. unreal.'],
+    ['between TWO cars??', 'you split them. unreal', 'neat stunt.', 'threaded the needle!', 'right through the gap.'],
+    ['stitching traffic lol', 'how many was that??', 'saw all of that. nice.', 'again and again!'],
 ];
-const TIP_FALL = ['saw you go over the edge. here\'s some dough for the tow.', 'you ok?? that was a long way down. take this.', 'rough one. the repair\'s partly on me.', 'oof. that drop. here, for the car.'];
+const TIP_FALL = ['for the tow.', 'you ok?? long way down.', 'for the repairs.', 'oof. that drop.'];
 const _nm = { race: -1, t: 0, n: 0, dmg: 0, lastT: -99, seq: 0, endSeq: 0, cross: [], tips: [], tipAt: 0, paid: 0, fell: false };   // tipAt: the race second the next tip may land
 function _nmReset() { Object.assign(_nm, { race: state.raceNumber | 0, t: state.raceElapsed || 0, n: 0, dmg: 0, lastT: -99, cross: [], tips: [], tipAt: 0, paid: 0, fell: false }); state.nmEv = null; state.nmEnd = null; state.raceTips = 0; }
 // One car against you this frame: did you just pass it? (`o._nmDy` = last frame's signed gap; far cars forget it.)
@@ -27795,14 +30407,18 @@ function _tipQueue(grade, n = 1) {
 }
 function _tipPay(q, inThread) {
     state.cash += q.amt; state.raceTips = (state.raceTips || 0) + q.amt; _nm.paid += q.amt;
-    _fanSay(q.who, `${q.line} (+$${q.amt})`, inThread);
+    _fanSay(q.who, q.line, `+$${q.amt}`, inThread);
 }
 // ⚑ THE ONE EXCEPTION to "during a race only the spotter texts" (ADR 134 → ADR 203, owner 2026-11-05): a fan's tip. It takes
 // this path, not textSay, so textSay's rule stays whole for everyone else. Queue-only, like textSay (sim-safe). Right-hand
 // bubble in the fans' gold, the handle on it, even in the debrief's thread.
-function _fanSay(handle, line, inThread = false) {
+function _fanSay(handle, line, money, inThread = false) {   // money: "+$15", said first, in green
     if (!textTune.on) return false;
-    _textQ.push({ from: 'fan', who: { name: handle, col: tipTune.col, mine: true, fan: true }, line, urgent: true, stay: inThread });
+    if (_mslNow() && !inThread && state.gameState === 'playing') {   // ADR 290: said once, on the one line
+        _mslTipWord = money;
+        return _mslPush(line, tipTune.col, 0, false, handle, money);
+    }
+    _textQ.push({ from: 'fan', who: { name: `<cash>${money}</cash>  ${handle}`, col: tipTune.col, mine: true, fan: true }, line, urgent: true, stay: inThread });
     return true;
 }
 // Every tip still waiting, paid now. In the thread when the debrief runs (called from _debRecap), silently otherwise.
@@ -27865,10 +30481,54 @@ let _textGapT = 99;
 // `stay` holds a text on screen until the conversation it belongs to ends (see _convo), instead of its own timer.
 function textSay(from, line, urgent = false, stay = false) {
     if (!textTune.on || (state.gameState === 'playing' && from !== 'spotter' && from !== 'you')) return false;
+    // ADR 290: while you drive, the spotter speaks on the one message line. A conversation's lines (`stay`, parked
+    // before the race) and the debrief (raceEnd) keep their bubbles.
+    if (_mslNow() && !stay && from === 'spotter' && state.gameState === 'playing' && !_convo.on) return _mslPush(line, C_WHITE, 0, urgent, 'SPOTTER');
     _textQ.push({ from, line, urgent, stay });
     return true;
 }
 function _textFloorFs() { const fit = (viewport && viewport.scale && viewport.scale.y) || 1; return Math.max(11, nuTune.labelMinCss / fit); }
+// #298 (ADR 052 amendment 2026-12-09, point 5): THE THREAD'S TEXT PICTURES ARE KEPT. A Pixi Text is drawn to a canvas and
+// uploaded each time its string changes, and the picture is dropped when no Text shows that string. The thread shows the
+// same strings again and again (the typing dots, "spotter", a standings line): 113 redraws in a 9,000-frame race. One more
+// reference is held on the picture of each of the last TEXT_KEEP_MAX strings, so a string seen before is not drawn again.
+// The rival name tags too (_tagKeep): a tag's string holds the place, and a car moves between a few places (about 80 draws a race).
+// Pixi keys a picture on the string AND the style object, so the bubbles share their style objects (_tkStyle: one per
+// size for the sender line, one per size and wrap width for the words) where each had its own. The same picture as
+// before, from Pixi's own cache. `?textkeep=0` = off.
+const TEXT_KEEP = _qsp.get('textkeep') !== '0', TEXT_KEEP_MAX = 64;
+const _tkKeys = [], _tkStyles = new Map();
+// A fan's sender line starts with the tip, green on the gold bubble, so it carries a dark edge to stand off it.
+/** @type {Record<string, any>} */
+const BUBBLE_CASH = { cash: { fill: 0x6dff5c, stroke: { color: 0x10240c, width: 4, join: 'round' } } };
+function _tkStyle(fs, wrap) {   // wrap < 0 = the sender line (no wrapping)
+    const k = fs + '|' + wrap;
+    let st = _tkStyles.get(k);
+    if (!st) {
+        if (_tkStyles.size >= 24) _tkStyles.clear();   // a resize walks through sizes; the Texts keep the styles they hold
+        st = wrap < 0 ? new TextStyle({ fontFamily: 'sans-serif', fontWeight: 'bold', fill: 0xFFFFFF, fontSize: fs, tagStyles: BUBBLE_CASH })
+            : new TextStyle({ fontFamily: 'sans-serif', fontWeight: 'bold', fill: 0xFFFFFF, wordWrap: true, fontSize: fs, wordWrapWidth: wrap });
+        _tkStyles.set(k, st);
+    }
+    return st;
+}
+function _textKeep(t) {
+    const ct = /** @type {any} */ (app.renderer).canvasText;
+    if (!TEXT_KEEP || !t.text || !ct || !ct.getManagedTexture || !ct.decreaseReferenceCount) return;
+    ct.getManagedTexture(t);                        // one more reference on this string's picture (drawn now if it is new)
+    const key = t.styleKey, i = _tkKeys.indexOf(key);
+    if (i >= 0) { ct.decreaseReferenceCount(key); _tkKeys.splice(i, 1); }   // held already: one reference is enough
+    _tkKeys.push(key);
+    if (_tkKeys.length > TEXT_KEEP_MAX) ct.decreaseReferenceCount(_tkKeys.shift());
+}
+// A name tag, checked once a frame where it is sized: its string is written in several places. Compares the string and the
+// size only (no key is built on a frame with no change).
+function _tagKeep(t) {
+    const fs = t.style.fontSize;
+    if (t._kText === t.text && t._kFs === fs) return;
+    t._kText = t.text; t._kFs = fs;
+    _textKeep(t);
+}
 function _textBubble(m) {                               // build (once) and draw one bubble: the sender line, then the text or the dots
     const fs = _textFloorFs(), bodyFs = fs * 1.12, who = m.who || TEXT_FROM[m.from] || TEXT_FROM.unknown;   // m.who: ADR 138's storm names its own senders
     const name = who.name;
@@ -27876,7 +30536,7 @@ function _textBubble(m) {                               // build (once) and draw
     if (!b) {
         b = m.b = new Container();
         b._g = new Graphics();
-        b._n = new Text({ text: '', style: { fontFamily: 'sans-serif', fontWeight: 'bold', fill: 0xFFFFFF } });
+        b._n = new Text({ text: '', style: { fontFamily: 'sans-serif', fontWeight: 'bold', fill: 0xFFFFFF, tagStyles: BUBBLE_CASH } });
         b._t = new Text({ text: '', style: { fontFamily: 'sans-serif', fontWeight: 'bold', fill: 0xFFFFFF, wordWrap: true } });
         b.addChild(b._g, b._n, b._t);
         (m.root || _textRoot()).addChild(b);
@@ -27885,11 +30545,19 @@ function _textBubble(m) {                               // build (once) and draw
     // ⚠ Only on CHANGE: a Pixi Text re-renders its texture whenever its style or string is written, so writing them per
     // frame would bake two textures a frame for nothing (the GC budget is the phone's frame budget — see the race trace).
     const body = typing ? '•  •  •'.slice(0, 1 + 3 * (Math.floor(m.t * 6) % 3)) : m.line, wrap = _textWrapW(m) - bodyFs * 1.4;
-    if (b._n.style.fontSize !== fs) b._n.style.fontSize = fs;
-    if (b._n.text !== name) { b._n.text = name; b._n.alpha = 0.75; }
-    if (b._t.style.fontSize !== bodyFs) b._t.style.fontSize = bodyFs;
-    if (b._t.style.wordWrapWidth !== wrap) b._t.style.wordWrapWidth = wrap;
-    if (b._t.text !== body) b._t.text = body;
+    let nCh = false, tCh = false;
+    if (TEXT_KEEP) {   // #298: shared style objects, swapped on a change of size or wrap, never written
+        if (b._nFs !== fs) { b._n.style = _tkStyle(fs, -1); b._nFs = fs; nCh = true; }
+        if (b._tFs !== bodyFs || b._tW !== wrap) { b._t.style = _tkStyle(bodyFs, wrap); b._tFs = bodyFs; b._tW = wrap; tCh = true; }
+    } else {
+        if (b._n.style.fontSize !== fs) b._n.style.fontSize = fs;
+        if (b._t.style.fontSize !== bodyFs) b._t.style.fontSize = bodyFs;
+        if (b._t.style.wordWrapWidth !== wrap) b._t.style.wordWrapWidth = wrap;
+    }
+    if (b._n.text !== name) { b._n.text = name; b._n.alpha = who.fan ? 1 : 0.75; nCh = true; }
+    if (b._t.text !== body) { b._t.text = body; tCh = true; }
+    if (nCh) _textKeep(b._n);
+    if (tCh && typing) _textKeep(b._t);   // the dots; a line of words is seldom said twice, and would push the names out
     const px = bodyFs * 0.7, py = bodyFs * 0.4, nameH = name ? fs * 1.15 : 0;
     b._n.visible = !!name;
     b._n.position.set(px, py);
@@ -28100,8 +30768,14 @@ function _carComment(when) {
     if (missing.length === 5) return say("the car's stock. the rest is on you.", "the car's stock, so sal has plenty to work with.");
     return say(`no ${CAR_PART_WORD[missing[0]]} upgrade on the car yet.`, `no ${CAR_PART_WORD[missing[0]]} upgrade on the car yet. sal can sort it.`);
 }
+function _armsLine(race) {   // ADR 287: why the motor came, and when the cops answered it; null = nothing to say tonight
+    if (!armsOn() || !motorOn()) return null;
+    if (_armsThin(race)) return `sal put the ${MOTOR_NAMES[_armsTier(race)].toLowerCase()} in every car. tonight the cops can barely keep up. it won't last.`;
+    if (_armsCopNew(race)) return `scanner: they've brought out the ${_copUnitName(_armsCopTier(race)).toLowerCase()}s. they're faster again.`;
+    return null;
+}
 function _convoScript(race) {
-    const pot = pursePayout(race, 1, null);
+    const pot = pursePayout(race, 1, null), arms = _armsLine(race), armsRow = arms ? [['spotter', arms]] : [];
     if (race <= 1) return [
         ['spotter', 'did you get to the place i pointed out on the map?'],
         ['you', "i'm here. what am i waiting for?"],
@@ -28113,12 +30787,12 @@ function _convoScript(race) {
         ['spotter', `the pot tonight: $${pot} to the winner.`],
         ...(motorOn() ? [['spotter', "they all build bigger motors as the year goes on. wins pay for yours, so finish up front."]] : []),   // ADR 136
     ];
-    if (race >= RACES_PER_GAME && windowOn() && _swellActive()) return [   // ADR 137: the finale's sweep, said before the green
-        ['spotter', `last one of the year. pot's $${pot}.`],
+    if (race >= RACES_PER_GAME && windowOn() && _swellActive() && !busRace()) return [   // ADR 137: the finale's sweep, said before the green
+        ['spotter', `last one of the year. pot's $${pot}.`], ...armsRow,
         ['spotter', "the cops are done waiting. they're already here, and they'll wreck the field from the back."],
         ['spotter', 'last car gets it first. be in front.'],
     ];
-    return [['spotter', `pot's $${pot} tonight. keep them talking about you.`]];
+    return [['spotter', `pot's $${pot} tonight. keep them talking about you.`], ...armsRow];
 }
 function _convoStep(dt) {
     const holding = state.gameState === 'playing' && state.countdown > 0 && state.lawBriefHold != null;
@@ -28172,6 +30846,8 @@ let _textRaceKey = null, _textSent = {};
 //   · someone has a police SCANNER — so the cop warning
 //   · they PLANNED the route — so they know where the gas station and the crew's pit are
 //   · what only your car knows (the fuel gauge) the car says itself (LOW GAS); the spotter adds the advice
+// ⚑ SHORT (owner, 2026-12-17: "where possible let's shorten the phrases before we break up the messages"): every line said while you
+// drive, a fan's too, fits MESSAGES: TOP's two rows on a 360-wide phone with its speaker's name: about 75 characters, name and all.
 const TEXT_COACH_GAP = 6;                               // seconds between two coaching lines
 const TEXT_CREW = ['dee', 'marco', 'jules'];            // who's at mark 1, 2, 3… (placeholders, like the cast's names)
 function _stopAheadRows(stops, side) {                  // rows to the nearest service stop still ahead on this side (Infinity = none)
@@ -28192,22 +30868,22 @@ function _textCoach(dt) {
         S[key] = true; S.coachCd = TEXT_COACH_GAP;
         return textSay('spotter', line, urgent);
     };
-    if (!windowOn() && state.chasers && state.chasers.some(ch => ch.live)) say('cop', "COP. scanner just lit up. don't let him box you in.", true);   // under the window the scanner's "they're on you" says it (owner, 2026-10-24)
+    if (!windowOn() && state.chasers && state.chasers.some(ch => ch.live)) say('cop', "COP on you. don't get boxed in.", true);   // under the window the scanner's "they're on you" says it (owner, 2026-10-24)
     const cp = state.checkpointsThisRace | 0;
     if (cp > (S.markSeen | 0) && cp < state.checkpointTarget) {   // a mark passed (the finish has its own line)
         S.markSeen = cp;
         const who = TEXT_CREW[(cp - 1) % TEXT_CREW.length], place = ordinal(playerPlace()), left = state.checkpointTarget - cp;
         S['mark' + cp] = false; S.coachCd = 0;          // a mark always gets its line, straight away
-        say('mark' + cp, cp === 1 ? `first mark. ${who} has you ${place}.` : `${who} has you ${place}. ${left === 1 ? 'one more to go.' : left + ' to go.'}`);
+        say('mark' + cp, cp === 1 ? `first mark. ${who} has you ${place}.` : `${who} has you ${place}. ${left === 1 ? 'one to go.' : left + ' to go.'}`);
     }
     const gasAhead = _stopAheadRows(state.gasStops, -1), pitAhead = _stopAheadRows(state.pitStops, 1);
-    if (gasAhead < 1400) say('gas', state.gas < 0.7 ? 'gas station coming up on the left. roll through it slow to fill up.'
-                                                      : "gas station on the left up ahead. you're good for now. roll through slow when you need it.");
-    if (pitAhead < 1400) say('pit', state.damage > 0.2 ? "crew's at the pit on the right. crawl through it and they'll patch you up."
-                                                        : "that's our pit on the right. if you get banged up, crawl through it.");
-    if (state.gas < 0.3 && gasAhead > 1400) say('fumes', "you're running on fumes. next gas stop, slow right down.");
-    if (state.damage > 0.55) say('smoke', `${TEXT_CREW[0]} says you're smoking. get to the pit on the right.`);
-    if (state.raceTimer < 25) say('clock', windowOn() ? "cops arrive in under 25 seconds. keep it moving." : "clock's running down. keep it moving.");
+    if (gasAhead < 1400) say('gas', state.gas < 0.7 ? 'gas on the left. roll through slow to fill up.'
+                                                      : "gas on the left. roll through slow if you need it.");
+    if (pitAhead < 1400) say('pit', state.damage > 0.2 ? "pit on the right. crawl through, they'll patch you up."
+                                                        : "our pit's on the right. crawl through for repairs.");
+    if (state.gas < 0.3 && gasAhead > 1400) say('fumes', "you're on fumes. slow down at the next gas.");
+    if (state.damage > 0.55) say('smoke', `${TEXT_CREW[0]} says you're smoking. pit's on the right.`);
+    if (state.raceTimer < 25) say('clock', windowOn() ? "cops in 25 seconds. keep moving." : "clock's running down. keep moving.");
 }
 // The spotter's line at the line, for any race the debrief covers (race 1 keeps its gatecrash lines above).
 const TEXT_FINISH = { win: 'YOU WON.', last: 'last. shake it off.', dnf: "didn't make it. we'll get the car sorted.",
@@ -28244,34 +30920,34 @@ function _textEvents(dt) {
         const sw = state.copSwell, engaged = copsOnYouNow();
         if (engaged && !_textSent.engaged && _textSent.youCd <= 0 && state.countdown <= 0) {
             _textSent.youCd = 60;
-            textSay('spotter', motorOn() && playerEngineTier() >= motorTune.heatAt ? "scanner: they're on you. that motor's loud." : "scanner: they're on you.", true);
+            textSay('spotter', motorOn() && playerEngineTier() >= motorTune.heatAt ? "cops are on you. that motor's loud." : "cops are on you.", true);
         }
         _textSent.engaged = engaged;
         // ADR 227 Amendment 1: the exit is fake, so the spotter (who planned the route and has the scanner) says so once,
         // as it comes up, before you can take it for a way out.
         if (_exPlan && !_textSent.exit && state.countdown <= 0) {
             const ahead = _exPlan.wyB - (roadAt(0).wy - carY());
-            if (ahead > 0 && ahead < 1600) { _textSent.exit = true; textSay('spotter', "exit up ahead is shut. cops parked across it. stay on the road.", true); }
+            if (ahead > 0 && ahead < 1600) { _textSent.exit = true; textSay('spotter', "cops have the exit blocked. stay on the road.", true); }
         }
         if (!first && !engaged && !state.wrecked && sw && sw.phase === 'live' && sw.row && sw.row.m === 'battle' && (_fieldOn() || _swellTgt.ref) && _textSent.leadCd <= 0 && state.chasers && state.chasers.some(ch => ch.live)) {   // ADR 148: under the field hunt the lead is always being worked
-            _textSent.leadCd = 45; textSay('spotter', sw.hunt === 'sweep' ? "scanner says they're working the back of the pack." : "scanner says they're going after the lead.");   // ADR 137: the sweep hunts the last car
+            _textSent.leadCd = 45; textSay('spotter', sw.hunt === 'sweep' ? "scanner says they're after last place." : "scanner says they're after the lead.");   // ADR 137: the sweep hunts the last car
         }
         // …and the motor drinks: the first time the tank runs low with more motor than fuel economy
-        if (motorOn() && !_textSent.thirst && state.countdown <= 0 && state.gas < 0.4 && motorShort('fuel') > 0) { _textSent.thirst = true; textSay('spotter', 'that motor drinks. fuel economy would help.'); }
+        if (motorOn() && !_textSent.thirst && state.countdown <= 0 && state.gas < 0.4 && motorShort('fuel') > 0) { _textSent.thirst = true; textSay('spotter', 'that motor drinks. fuel economy helps.'); }
         // ADR 127: THE MARKS ARE THE CREW'S PROGRESS REPORTS (owner, 2026-10-24) — where you are, and how long before the cops.
         if (windowOn() && !first && state.countdown <= 0) {
             const cp = state.checkpointsThisRace | 0;
             if (cp > (_textSent.markSeen | 0) && cp < state.checkpointTarget) {
                 _textSent.markSeen = cp;
                 const who = TEXT_CREW[(cp - 1) % TEXT_CREW.length], left = Math.ceil(state.raceTimer);
-                textSay('spotter', `${who}: you're ${ordinal(playerPlace())}. ${state.windowGone ? "cops are on the road. just get home." : left >= 60 ? `cops arrive in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}.` : `cops arrive in ${left} seconds.`}`);
+                textSay('spotter', `${who} has you ${ordinal(playerPlace())}. ${state.windowGone ? "cops are out. get home." : left >= 60 ? `cops in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}.` : `cops in ${left} seconds.`}`);
             }
         }
-        if (windowOn() && state.windowGone && !_textSent.windowGone && (state.raceNumber < RACES_PER_GAME || state.countdown <= 0)) { _textSent.windowGone = true; textSay('spotter', state.raceNumber >= RACES_PER_GAME ? "they're coming in behind the field. last car gets it first. get in front." : "COPS ARE ROLLING. they're coming for you. get home.", true); }
-        else if (windowOn() && !first && !state.windowGone && !_textSent.window20 && state.countdown <= 0 && state.raceTimer < 20) { _textSent.window20 = true; textSay('spotter', "cops arrive in 20 seconds."); }
+        if (windowOn() && state.windowGone && !_textSent.windowGone && (state.raceNumber < RACES_PER_GAME || state.countdown <= 0)) { _textSent.windowGone = true; textSay('spotter', state.raceNumber >= RACES_PER_GAME ? "cops coming up behind. don't be last." : "COPS ARE ROLLING. get home.", true); }
+        else if (windowOn() && !first && !state.windowGone && !_textSent.window20 && state.countdown <= 0 && state.raceTimer < 20) { _textSent.window20 = true; textSay('spotter', "cops in 20 seconds."); }
         // ADR 136: the car can't use its motor — off the road at speed with more motor than tires. Once a race, any race.
         if (motorOn() && !_textSent.motor && state.countdown <= 0 && state.onGrassHard && state.speed > playerTopSpeed() * 0.45
-            && motorShort('grip') > 0) { _textSent.motor = true; textSay('spotter', "that motor's more than your tires can take."); }
+            && motorShort('grip') > 0) { _textSent.motor = true; textSay('spotter', "too much motor for those tires."); }
     } else if (state.gameState === 'raceEnd') {
         if (!_textSent.finish && (first || deb) && !(deb && state.raceEndDnf && _deb.t < debriefTune.dnfDelay)) {   // a wreck or a bust: the word comes with the thread, not over the crash
             _textSent.finish = true;
@@ -28878,7 +31554,7 @@ function _streetArmed() { return streetTune.on && selectedGameType === 'rivals' 
 // said what to do and there is no race to join) and the GO beat.
 function _streetOpen() {
     if (state.law ? lawRaceShift() : true) {
-        streetGo.text = state.law ? 'SHUT DOWN THE RACE!' : 'GET IN THE RACE!';
+        streetGo.text = !state.law ? 'GET IN THE RACE!' : state.shiftType === 'busChase' ? 'HOLD FOR THE BUS!' : 'SHUT DOWN THE RACE!';
         _streetGoT = streetTune.goT;
     }
     playJingle([{ freq: 1319, t: 0, dur: 0.45, type: 'square', vol: 0.09 }]); // the GO beat — a step above the green light's 1175 and longer (owner, #79 2026-11-03)
@@ -28963,6 +31639,7 @@ const LAW_BRIEF = {
     // announces the SCALE and nothing about the shape; the squad is something you drive into and find.
     // (Owner call, 2026-08-24.)
     sweep:    { name: 'THE SWEEP',   line: 'Full A.P.B., stop as many racers as you can.' },
+    busChase: { name: 'ALL UNITS',   line: 'A stolen school bus is coming your way with every unit on it. Stop the bus.' },   // ADR 265 Amdt 2
 };
 // Live dials for the READ beat. maxT is the safety valve, not a design timer — a player is meant to
 // dismiss it long before this, and only a harness should ever reach it.
@@ -29407,6 +32084,18 @@ function nuPlaceLayout(place, numEl, sufEl, cx, cy) {
 const gNU = new Container(); gNU.visible = false; gHud.addChild(gNU);
 const nuStatic = new Graphics(); gNU.addChild(nuStatic);
 const nuLive = new Graphics(); gNU.addChild(nuLive);
+// #287: each tank's lit pips and the dial's sweep are pictures of their own, over nuLive in its old drawing order (nuUpdateSide)
+const nuLiveGas = GCREUSE ? new Graphics() : null, nuLiveCar = GCREUSE ? new Graphics() : null, nuLiveMph = GCREUSE ? new Graphics() : null;
+if (GCREUSE) gNU.addChild(nuLiveGas, nuLiveCar, nuLiveMph);
+// A dock's redraw keys as numbers (#287): K holds this frame's, P the last drawn. True when any slot in [a, b) differs; P takes them.
+const _nuKN = new Float64Array(17), _nuKP = new Float64Array(17).fill(NaN);
+function _keysMoved(K, P, a, b) {
+    let moved = false;
+    for (let i = a; i < b; i++) { const v = K[i], p = P[i]; if (v !== p && (v === v || p === p)) { P[i] = v; moved = true; } }
+    return moved;
+}
+// A tint written only when it changes (#287): Pixi's setter converts the colour on every write, changed or not.
+const _tint = (o, v) => { if (o.tint !== v) o.tint = v; };
 const nuEmptyGas = new Graphics(), nuEmptyCar = new Graphics(); nuEmptyGas.visible = nuEmptyCar.visible = false; gNU.addChild(nuEmptyGas, nuEmptyCar);   // ADR 104: the empty-tank pulse, over the lit cells
 let _nuKey = '', _nuLiveKey = '';         // fingerprints — a change is what rebuilds nuStatic / nuLive
 // ⭐ 2026-09-15 (ADR 063, the column's turn): TIME is the hero at the top with the stage caption under it;
@@ -29553,7 +32242,8 @@ function nuUpdateSide(colH, s) {
     S.dialR = dialR; S.mphX = mphX; S.mphHalf = mphHalf;
     const gL = hudSide === 'right' ? gDock : 0, gR = hudSide === 'right' ? 0 : gDock;
     const key = `${fold ? fdir : 0}|${Math.round(H)}|${Math.round(midH)}|${showPlace}|${_uiColor}|${lp.toFixed(1)}|${tp.toFixed(1)}|${Math.round(W)}|${gL}|${gR}|${sk}|${radarTune.gutTint}|${dialR.toFixed(1)}|${hudTune.sideTimePx}`;   // the label sizes move the tanks' start, so they are part of the LAYOUT key; the gutter changes the PLATE, so it is too
-    if (key !== _nuKey) {                 // ---- static half (per style — see the _uiColor note at the top)
+    const keyMoved = key !== _nuKey;      // (#287: the live half's pictures need it too)
+    if (keyMoved) {                       // ---- static half (per style — see the _uiColor note at the top)
         _nuKey = key;
         const g = nuStatic; g.clear();
         if (_uiColor) {                   // COLOR: the original card stack on its plate
@@ -29630,9 +32320,10 @@ function nuUpdateSide(colH, s) {
 
     const _tSec = _tallyDrain ? _tallyDrain.timeSec : Math.ceil(state.raceTimer);
     const low = state.law ? false : _tSec <= 15;                              // no clock on duty ⇒ never the low-time alarm
-    nuTimeV.text = state.law ? `${state.arrests}` : state.windowGone ? 'COPS' : nuClock(_tSec);   // ADR 128: the window closed
+    const busH = busHudNow();                                                 // ADR 265 Amdt 4: a bus on the road takes the clock's slot
+    nuTimeV.text = state.law ? `${state.arrests}` : busH ? 'BUS' : (windowOn() && busRace()) ? '' : state.windowGone ? 'COPS' : nuClock(_tSec);   // ADR 128: the window closed
     nuTimeL.visible = false;                                                  // ARRESTS rides the caption now (above)
-    nuTimeV.tint = (low || state.windowGone) ? C_HUD_TIME_LOW : _uiColor ? C_HUD_TIME : C_WHITE;   // SIMPLE: white at rest — red is reserved for "act now"
+    nuTimeV.tint = busH ? C_BUS : (low || state.windowGone) ? C_HUD_TIME_LOW : _uiColor ? C_HUD_TIME : C_WHITE;   // SIMPLE: white at rest — red is reserved for "act now"
     nuTimeV.scale.set(hudTune.sideTimePx / 36);   // a 36px bake; the clock is the biggest thing in the column
     if (nuTimeV.width > W - 10) nuTimeV.scale.set(nuTimeV.scale.x * (W - 10) / nuTimeV.width);   // a word (COPS) must fit the card the digits were sized for
     nuTimeV.x = 0; nuTimeV.y = timeY + 40;         // the value above its caption
@@ -29672,11 +32363,36 @@ function nuUpdateSide(colH, s) {
     // COLOUR, which slides continuously with barColor(), can't visibly lag the level.
     const gasQ = Math.round(clamp01(_gasShown) * 64), carQ = Math.round(clamp01(_carShown) * 64);
     const mphFrac = nuMphFrac(), mphQ = Math.round(mphFrac * 60);
-    const glowQ = `${Math.round(_gasGlow * 16)}|${Math.round(_carGlow * 16)}`;
+    const glowQ = GCREUSE ? '' : `${Math.round(_gasGlow * 16)}|${Math.round(_carGlow * 16)}`;
     // `key` rides along: every position the live half draws at (timeY, barTop, mphY…) is derived
     // from the same layout solve the static half is keyed on, so a resize MUST redraw both.
     nuEmptyPulse(nuEmptyGas, nuEmptyCar);   // ADR 104 — every frame, ahead of the keyed guard below
-    const liveKey = `${key}|${low}|${gasQ}|${carQ}|${mphQ}|${glowQ}|${showPlace ? nuPlaceL.text : ''}|${shs}|${shs ? copBlue : 0}|${state.law ? state.arrests : ''}`;
+    if (GCREUSE) {
+        // #287: FOUR pictures, as the top bar's (nuUpdateTop): the ring, rules and lamps; each tank; the dial. Each is
+        // redrawn only when its own inputs move (or the layout does). Slots: 0-9 ring + rules + lamps, 10 dial, 11-13 gas,
+        // 14-16 car. The two labels' widths stand in for the texts the old key carried.
+        const K = _nuKN;
+        K[0] = +low; K[1] = +shs; K[2] = shs ? +copBlue : 0; K[3] = +busH;
+        K[4] = +nuTimeL.visible; K[5] = nuTimeL.visible ? nuTimeL.width : 0; K[6] = nuTimeL.y;
+        K[7] = +nuPlaceL.visible; K[8] = nuPlaceL.visible ? nuPlaceL.width : 0; K[9] = nuPlaceL.y;
+        K[10] = mphQ;
+        K[11] = gasQ; K[12] = Math.round(_gasGlow * 16); K[13] = Math.round(clamp01(_gasShown) * NU_SEGS);
+        K[14] = carQ; K[15] = Math.round(_carGlow * 16); K[16] = Math.round(clamp01(_carShown) * NU_SEGS);
+        if (_keysMoved(K, _nuKP, 0, 10) || keyMoved) {
+            const g = nuLive; g.clear();
+            if (_uiColor) {
+                nuAlertRing(g, -hw, timeY, W, NU_H_TIME, busH ? C_BUS : low ? C_HUD_TIME_LOW : NU_BLUE);
+                if (nuTimeL.visible) nuRules(g, 0, nuTimeL.y, nuTimeL.width, W - 22);
+                if (nuPlaceL.visible) nuRules(g, 0, nuPlaceL.y, nuPlaceL.width, W - 22);
+            } else if (busH || low) nuAlertRing(g, -hw, timeY, W, NU_H_TIME, busH ? C_BUS : C_HUD_TIME_LOW);
+            if (showPlace && shs) drawHeatLamp(g, 0, timeY + 13, shs, 3.5, W / 2 - 13);
+        }
+        if (_keysMoved(K, _nuKP, 11, 14) || keyMoved) { nuLiveGas.clear(); nuSegV(nuLiveGas, tX - tW * 0.25, barTop, 22, barH, _gasShown, false, _gasGlow, C_HUD_REFUEL); }
+        if (_keysMoved(K, _nuKP, 14, 17) || keyMoved) { nuLiveCar.clear(); nuSegV(nuLiveCar, tX + tW * 0.25, barTop, 22, barH, _carShown, false, _carGlow, C_HUD_REPAIR); }
+        if (_keysMoved(K, _nuKP, 10, 11) || keyMoved) { nuLiveMph.clear(); nuArc(nuLiveMph, 0, mphY + 52, dialR, mphFrac, false); }
+        return;
+    }
+    const liveKey = `${key}|${low}|${gasQ}|${carQ}|${mphQ}|${glowQ}|${showPlace ? nuPlaceL.text : ''}|${shs}|${shs ? copBlue : 0}|${state.law ? state.arrests : ''}|${busH}`;
     if (liveKey === _nuLiveKey) return;
     _nuLiveKey = liveKey;
 
@@ -29684,10 +32400,10 @@ function nuUpdateSide(colH, s) {
     // SIMPLE: the alarm ring EXISTS only while the clock is low — its appearance is the alarm.
     // COLOR: the original always-on ring, blue at rest, red when low. nuRules only ever lived here.
     if (_uiColor) {
-        nuAlertRing(g, -hw, timeY, W, NU_H_TIME, low ? C_HUD_TIME_LOW : NU_BLUE);
+        nuAlertRing(g, -hw, timeY, W, NU_H_TIME, busH ? C_BUS : low ? C_HUD_TIME_LOW : NU_BLUE);
         if (nuTimeL.visible) nuRules(g, 0, nuTimeL.y, nuTimeL.width, W - 22);    // the rules flank a LABEL — none when the value stands alone
         if (nuPlaceL.visible) nuRules(g, 0, nuPlaceL.y, nuPlaceL.width, W - 22);
-    } else if (low) nuAlertRing(g, -hw, timeY, W, NU_H_TIME, C_HUD_TIME_LOW);
+    } else if (busH || low) nuAlertRing(g, -hw, timeY, W, NU_H_TIME, busH ? C_BUS : C_HUD_TIME_LOW);
     if (showPlace && shs) drawHeatLamp(g, 0, timeY + 13, shs, 3.5, W / 2 - 13);   // the lamps flank the clock (top corners of its card)
     nuSegV(g, tX - tW * 0.25, barTop, 22, barH, _gasShown, false, _gasGlow, C_HUD_REFUEL);
     nuSegV(g, tX + tW * 0.25, barTop, 22, barH, _carShown, false, _carGlow, C_HUD_REPAIR);
@@ -29705,8 +32421,15 @@ function nuUpdateSide(colH, s) {
 const gNUT = new Container(); gNUT.visible = false; gTopBar.addChild(gNUT);
 const nuStaticT = new Graphics(); gNUT.addChild(nuStaticT);
 const nuLiveT = new Graphics(); gNUT.addChild(nuLiveT);
+// #287: the dial's sweep and each tank's lit pips are pictures of their own, drawn over nuLiveT in its old order (nuUpdateTop)
+const nuLiveMphT = GCREUSE ? new Graphics() : null, nuLiveGasT = GCREUSE ? new Graphics() : null, nuLiveCarT = GCREUSE ? new Graphics() : null;
+if (GCREUSE) gNUT.addChild(nuLiveMphT, nuLiveGasT, nuLiveCarT);
 const nuEmptyGasT = new Graphics(), nuEmptyCarT = new Graphics(); nuEmptyGasT.visible = nuEmptyCarT.visible = false; gNUT.addChild(nuEmptyGasT, nuEmptyCarT);   // ADR 104
 let _nutKey = '', _nutLiveKey = '';
+// #287: the top bar's two keys as numbers. Slots 0-13 are the layout, 14-24 the live half (see nuUpdateTop). _nutKeyMoved(a, b) says whether
+// any slot in [a, b) differs from the last call's, and remembers them.
+const _nutKN = new Float64Array(25), _nutKP = new Float64Array(25).fill(NaN);
+function _nutKeyMoved(a, b) { return _keysMoved(_nutKN, _nutKP, a, b); }
 // Created at COLOR's sizes; both skins base-scale them into the caption under the clock (ADR 063):
 // nutRaceN carries the title at its 26px bake, nutRaceD the difficulty word — the only tinted glyphs in the zone.
 const nutRaceD = bmTextI('', 16, C_WHITE, 0.5); gNUT.addChild(nutRaceD);
@@ -29794,9 +32517,19 @@ function nuUpdateTop() {
     const plateWide = _ctlScreenWide() || (!isMobile && _portrait);
     const pW = plateWide ? Math.max(WIDTH, Math.ceil(app.screen.width / barS) + 2) : WIDTH, pL = plateWide ? Math.min(0, Math.floor(-gTopBar.x / barS) - 1) : 0;
     nutFuelL.visible = nutHpL.visible = true;
-    const key = `${pL}|${pW}|${showPlace}|${_uiColor}|${lp.toFixed(1)}|${tp.toFixed(1)}|${bandH}|${mK}|${zT.join()}|${zP.join()}|${zM.join()}`;   // the label sizes move row 2's bars, mK the baked dial, the zones everything - all in the LAYOUT key
-    if (key !== _nutKey) {                // ---- static half (per style - see the _uiColor note at the top)
-        _nutKey = key;
+    // the label sizes move row 2's bars, mK the baked dial, the zones everything - all in the LAYOUT key.
+    // #287: the key is numbers in a reused buffer (_nutKeyMoved); it was a string built every frame (?gcreuse=0 = the string).
+    let key = '', keyMoved;
+    if (GCREUSE) {
+        const K = _nutKN;
+        K[0] = pL; K[1] = pW; K[2] = +showPlace; K[3] = +!!_uiColor; K[4] = Math.round(lp * 10); K[5] = Math.round(tp * 10); K[6] = bandH; K[7] = mK;
+        K[8] = zT[0]; K[9] = zT[1]; K[10] = zP[0]; K[11] = zP[1]; K[12] = zM[0]; K[13] = zM[1];
+        keyMoved = _nutKeyMoved(0, 14);
+    } else {
+        key = `${pL}|${pW}|${showPlace}|${_uiColor}|${lp.toFixed(1)}|${tp.toFixed(1)}|${bandH}|${mK}|${zT.join()}|${zP.join()}|${zM.join()}`;
+        keyMoved = key !== _nutKey; _nutKey = key;
+    }
+    if (keyMoved) {                       // ---- static half (per style - see the _uiColor note at the top)
         const g = nuStaticT; g.clear();
         g.rect(pL, 0, pW, bandH).fill({ color: NU_PLATE });   // Amendment 19: opaque — at 0.9 the tags under it showed through (owner, 2026-11-23)
         g.rect(pL, bandH - 2, pW, 2).fill({ color: NU_EDGE, alpha: 0.85 });
@@ -29823,13 +32556,14 @@ function nuUpdateTop() {
     }
 
     // Runtime style for the shared texts (see their creation comments); the tank labels' SIZE was solved above.
-    nutFuelL.tint = nutHpL.tint = _uiColor ? C_WHITE : NU_LBL;
-    nutMphL.tint = _uiColor ? NU_BLUE : NU_LBL;
+    _tint(nutFuelL, _uiColor ? C_WHITE : NU_LBL); _tint(nutHpL, _uiColor ? C_WHITE : NU_LBL);
+    _tint(nutMphL, _uiColor ? NU_BLUE : NU_LBL);
 
     const _tSec = _tallyDrain ? _tallyDrain.timeSec : Math.ceil(state.raceTimer);
     const low = state.law ? false : _tSec <= 15;
-    nutTimeV.text = state.law ? `${state.arrests}` : state.windowGone ? 'COPS' : nuClock(_tSec);   // ADR 128: the window closed
-    nutTimeV.tint = (low || state.windowGone) ? C_HUD_TIME_LOW : _uiColor ? C_HUD_TIME : C_WHITE;   // SIMPLE: white at rest - red is reserved for "act now"
+    const busH = busHudNow();
+    nutTimeV.text = state.law ? `${state.arrests}` : busH ? 'BUS' : (windowOn() && busRace()) ? '' : state.windowGone ? 'COPS' : nuClock(_tSec);   // ADR 128: the window closed
+    _tint(nutTimeV, busH ? C_BUS : (low || state.windowGone) ? C_HUD_TIME_LOW : _uiColor ? C_HUD_TIME : C_WHITE);   // SIMPLE: white at rest - red is reserved for "act now"
     nutTimeV.scale.set(hudTune.timePx / 30);   // a 30px bake; the clock is the biggest thing on the bar
     if (nutTimeV.width > zT[1] - 10) nutTimeV.scale.set(nutTimeV.scale.x * (zT[1] - 10) / nutTimeV.width);   // a word (COPS) must fit its zone
     nutTimeV.x = zT[0] + zT[1] / 2; nutTimeV.y = vY;
@@ -29844,7 +32578,7 @@ function nuUpdateTop() {
         const dWord = b.ch === 'E' ? 'EASY' : b.ch === 'H' ? 'HARD' : 'MEDIUM';
         nutRaceC.visible = false; nutTimeL.visible = false;   // the counter is in the title text; ARRESTS is in the caption
         nutRaceN.text = raceTitleText().toUpperCase();   // ARRESTS labels the number in the heat slot (#224), as COPS ETA labels the clock
-        nutRaceN.tint = NU_LBL; nutRaceD.tint = b.col;
+        _tint(nutRaceN, NU_LBL); _tint(nutRaceD, b.col);
         nutRaceD.text = solo ? '' : '\u00b7  ' + dWord;
         // Amendment 20 (owner, 2026-11-23: "let's replace 'race # of # hard' under the 'place' number"): one row, the caption
         // stands under the ordinal; with no place shown (THE LAW, the endless count's own label) it is left out
@@ -29872,7 +32606,7 @@ function nuUpdateTop() {
         else {
             const place = playerPlace();
             nuPlaceLayout(place, nutPlaceV, nutPlaceS, pcx, vY);
-            nutPlaceV.tint = nutPlaceS.tint = place === 1 ? C_YOU : C_WHITE;
+            _tint(nutPlaceV, place === 1 ? C_YOU : C_WHITE); _tint(nutPlaceS, place === 1 ? C_YOU : C_WHITE);
             shs = swellHeatState() || (state.windowGone && state.gameState === 'playing' ? 1 : 0);
         }
     }
@@ -29888,13 +32622,36 @@ function nuUpdateTop() {
 
     nuEmptyPulse(nuEmptyGasT, nuEmptyCarT);   // ADR 104 — every frame, ahead of the keyed guard
     // Same quantized guard as the side dock - see nuUpdateSide for why.
+    if (GCREUSE) {
+        // #287: FOUR pictures, each redrawn only when its own inputs move: the clock's ring and lamps, the dial's sweep, and
+        // each tank. As one picture, a speedo tick rebuilt both tanks' pips too (each a rounded rectangle to triangulate).
+        // Slots: 14-17 ring + lamps, 18 dial, 19-21 gas, 22-24 car. A tank is keyed on its 64-step level (the colour), its
+        // glow, and its count of lit pips.
+        const K = _nutKN;
+        K[14] = +low; K[15] = +shs; K[16] = shs ? +copBlue : 0; K[17] = +busH;
+        K[18] = Math.round(mphFrac * 60);
+        K[19] = Math.round(clamp01(_gasShown) * 64); K[20] = Math.round(_gasGlow * 16); K[21] = Math.round(clamp01(_gasShown) * NU_SEGS);
+        K[22] = Math.round(clamp01(_carShown) * 64); K[23] = Math.round(_carGlow * 16); K[24] = Math.round(clamp01(_carShown) * NU_SEGS);
+        if (_nutKeyMoved(14, 18) || keyMoved) {
+            const g = nuLiveT; g.clear();
+            if (busH) nuAlertRing(g, zT[0], nY, zT[1], rowH, C_BUS);
+            else if (_uiColor && !one) nuAlertRing(g, zT[0], nY, zT[1], rowH, low ? C_HUD_TIME_LOW : NU_BLUE);
+            else if (low) nuAlertRing(g, zT[0], nY, zT[1], rowH, C_HUD_TIME_LOW);
+            if (shs) drawHeatLamp(g, zT[0] + zT[1] / 2, nY + 12, shs, 3, zT[1] / 2 - 12);
+        }
+        if (_nutKeyMoved(18, 19) || keyMoved) { nuLiveMphT.clear(); nuArc(nuLiveMphT, mcx, arcCY, arcR, mphFrac, false); }
+        if (_nutKeyMoved(19, 22) || keyMoved) { nuLiveGasT.clear(); nuSegH(nuLiveGasT, gasX, gasBY, barW, barH, _gasShown, false, _gasGlow, C_HUD_REFUEL); }
+        if (_nutKeyMoved(22, 25) || keyMoved) { nuLiveCarT.clear(); nuSegH(nuLiveCarT, carX, carBY, barW, barH, _carShown, false, _carGlow, C_HUD_REPAIR); }
+        return;
+    }
     const liveKey = `${key}|${low}|${Math.round(clamp01(_gasShown) * 64)}|${Math.round(clamp01(_carShown) * 64)}`
-        + `|${Math.round(mphFrac * 60)}|${Math.round(_gasGlow * 16)}|${Math.round(_carGlow * 16)}|${shs}|${shs ? copBlue : 0}`;
+        + `|${Math.round(mphFrac * 60)}|${Math.round(_gasGlow * 16)}|${Math.round(_carGlow * 16)}|${shs}|${shs ? copBlue : 0}|${busH}`;
     if (liveKey === _nutLiveKey) return;
     _nutLiveKey = liveKey;
 
     const g = nuLiveT; g.clear();
-    if (_uiColor && !one) nuAlertRing(g, zT[0], nY, zT[1], rowH, low ? C_HUD_TIME_LOW : NU_BLUE);   // COLOR: the original always-on ring
+    if (busH) nuAlertRing(g, zT[0], nY, zT[1], rowH, C_BUS);                                  // the bus's yellow outline, in both styles
+    else if (_uiColor && !one) nuAlertRing(g, zT[0], nY, zT[1], rowH, low ? C_HUD_TIME_LOW : NU_BLUE);   // COLOR: the original always-on ring
     else if (low) nuAlertRing(g, zT[0], nY, zT[1], rowH, C_HUD_TIME_LOW);                   // SIMPLE: appears only while low
     if (shs) drawHeatLamp(g, zT[0] + zT[1] / 2, nY + 12, shs, 3, zT[1] / 2 - 12);   // the lamps flank the clock (top corners of its zone)
     nuArc(g, mcx, arcCY, arcR, mphFrac, false);
@@ -29913,11 +32670,36 @@ const C_HEAT_RED = rgbHex(255, 70, 60), C_HEAT_BLUE = rgbHex(90, 150, 255);
 // ON YOU only while a cruiser is actually ENGAGED with your car (battle mode, hunting you) — not while it's still closing
 // (owner, 2026-10-24). With the road clear under the window, the line labels the countdown: "0:48 / COPS ETA".
 function copsOnYouNow() { return !state.law && !!state.chasers && (_fieldOn() ? state.chasers.some(ch => ch.live && ch.mode === 'battle' && ch.tgt === _chPlayerTgt) : !_swellTgt.ref && state.chasers.some(ch => ch.live && ch.mode === 'battle')); }
+// ADR 265 Amdt 4: while a Rivals race has a bus on the road the clock's slot reads BUS in the bus's yellow (the word, its
+// outline), no countdown; with the bus within busTune.yesAt of you the caption under it answers the warning: "yes, bus" (the owner's words and case).
+const C_BUS = rgbHex(busTune.paint[0], busTune.paint[1], busTune.paint[2]);
+// A BUS RACE (owner, 2026-12-01: "there will not be a cops eta countdown nor cops when a bus is active on a level. Acts as
+// a respite from the cops"): the race arms no swell, its window never counts down or closes, and the clock's slot is
+// empty until the bus is on the road. The bus's own escort is the only police, and it is not after you.
+function busRace() { return busTune.on && !state.law && !state.cruise && !state.endless && !_ghostActive && effRivalCount() > 0 && (busTune.test || state.raceNumber === busSeasonRace()); }
+// The one race of this season that has a bus, or 0 for none: read off the season's seed, so a resumed season agrees with
+// itself and nothing is saved. Races 1 to 9: the finale keeps its sweep.
+function busSeasonRace() {
+    let h = ((state.worldSeed | 0) ^ 0x62757331) >>> 0;
+    h = Math.imul(h ^ (h >>> 16), 0x85ebca6b); h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35); h ^= h >>> 16;
+    const u = (h >>> 0) / 4294967296, p = busTune.chance[state.difficulty] ?? busTune.chance.medium;
+    return u < p ? 1 + Math.floor(u / p * (RACES_PER_GAME - 1)) : 0;
+}
+function busHudNow() { return busTune.on && !state.law && !!state.bus && state.gameState === 'playing'; }
 function hudHeatText(t, x, y, k, maxW) {
+    if (busHudNow()) {
+        const near = Math.abs(state.bus.distance - state.distance) < busTune.yesAt, s = near ? 'yes, bus' : '';
+        if (t.text !== s) t.text = s;
+        t.visible = near;
+        if (!near) return;
+        t.tint = C_BUS; t.scale.set(k); if (t.width > maxW) t.scale.set(k * maxW / t.width);
+        t.x = x; t.y = y;
+        return;
+    }
     const h = state.law ? 0 : swellHeatState(), onYou = h > 0 && copsOnYouNow(), flash = Math.floor(performance.now() / 250) % 2 === 0;
     const playing = state.gameState === 'playing';
     const lawL = !!state.law && (playing || state.gameState === 'raceEnd');   // THE LAW: the slot labels the arrests count, as COPS ETA labels the clock (#224)
-    const label = lawL || (!h && playing && windowOn() && !state.windowGone);   // the countdown's own label, steady
+    const label = lawL || (!h && playing && windowOn() && !state.windowGone && !busRace());   // the countdown's own label, steady
     const str = lawL ? 'ARRESTS' : onYou ? 'ON YOU' : (h > 0 && !windowOn()) ? 'COPS OUT' : label ? 'COPS ETA' : '';   // under the window: COPS ETA, then ON YOU or nothing
     if (t.text !== str) t.text = str;
     t.visible = !!str;
@@ -29933,7 +32715,7 @@ function updateTopBar(playing, dock) {
     if (!gTopBar.visible) return;
     const scale = _topBarK || viewport.scale.x || 1;                 // portrait: the screen's width fit, whatever the column's (fitViewport)
     gTopBar.x = viewport.x + WIDTH * (viewport.scale.x || 1) / 2 - WIDTH * scale * TOP_HUD_SCALE / 2; // centred on the column
-    gTopBar.y = viewport.y - topBandH() * scale;                     // the band sits directly above the play column
+    gTopBar.y = viewport.y - _mslTop - topBandH() * scale;           // the band sits directly above the play column (ADR 290: above the message strip, when there is one)
     gTopBar.scale.set(scale * TOP_HUD_SCALE);                        // the whole bar scales with its own knob
     nuUpdateTop();
 }
@@ -29955,7 +32737,7 @@ function updateGutterSigns() {
     // frLerp per the frame-rate rule; k=10/s ≈ a 0.1s chase so cops orbiting the engage line breathe, not flicker.
     if (state.copSwell) _heatEase += (Math.min(swellHeatState(), 1) - _heatEase) * frLerp(10, Math.min(0.05, app.ticker.deltaMS / 1000));
     updateTopBar(playing, dock);
-    if (!playing) { hudMsg.visible = false; _hudQ.length = 0; _hudCur = null; cruiseMsg.visible = false; gHud.alpha = 1; gTopBar.alpha = 1; gearBtn.alpha = 1; return; }   // off the driving scenes the channel clears, so a pop queued at the flag never fires on the next title
+    if (!playing) { hudMsg.visible = false; _hudQ.length = 0; _hudCur = null; _mslOff(); cruiseMsg.visible = false; gHud.alpha = 1; gTopBar.alpha = 1; gearBtn.alpha = 1; return; }   // off the driving scenes the channel clears, so a pop queued at the flag never fires on the next title
 
     // The side dock's card stack lives under gHud; when docked TOP it's invisible and
     // updateTopBar (above) is the live dashboard, so skip the whole rebuild rather than
@@ -29991,7 +32773,7 @@ function updateGutterSigns() {
         // ADR 246 Amendment 11: column one against the picture's side of the pedals' wing, the tanks outboard; top of the screen
         const right = _foldRight(), m = joypadTune.ctlMarginCss, a = (HUD_PANEL_W / 2 + FOLD_SK) * s;
         gHud.x = right ? app.screen.width - _wingRPx() + m + a : _wingLPx() - m - a;
-        gHud.y = 6;
+        gHud.y = 6 + _mslTop;   // ADR 290: under the message strip
     }
 
     nuUpdateSide(colH, s);
@@ -30040,7 +32822,8 @@ function _hudSharedTail(dock) {
     // The message channel (ADR 063): its events are read BEFORE the toast clock advances, so the toast's
     // zero-frame is seen exactly once, and its fade runs on the same clamped dt as everything here.
     const _cdt = Math.min(0.05, app.ticker.deltaMS / 1000);
-    _hudSayEvents(); _hudSayStep(_cdt);
+    _hudSayEvents();
+    if (_mslNow()) _mslStep(_cdt); else _hudSayStep(_cdt);   // ADR 290: the one message line stands in for the centre word
     _nmFxStep(_cdt);                      // ADR 203: the near-miss flash on the passed car + the combo count by yours
     _textEvents(_cdt); _textStep(_cdt);   // ADR 134: texts from the street
     state.upgToastT = (state.upgToastT ?? 999) + _cdt;
@@ -30092,6 +32875,7 @@ import {
     audioIn, engineVoiceTune, groundVoiceTune, passTune, crashTune, popTune, sfxFireworkPop, engineVoiceInfo,   // ADR 103
     parkTune, parkInfo, latencyInfo,   // ADR 191 + #139 fix 2
     rainVoiceTune, burnVoiceTune, draftVoiceTune, sfxBoom,   // ADR 182
+    tireVoiceTune,   // ADR 299
 } from './audio.js';
 // Settings flags (game.js toggles them in Settings; audio.js imports them read-only) + the HUD
 // countdown-tick tracker (game.js's countdown writes it). Moved here from the audio block on the split.
@@ -31159,7 +33943,7 @@ function _arcRead(p, x, y) {
     const ang = Math.asin(Math.max(-1, Math.min(1, dx / p.r)));
     const aMag = Math.max(0, Math.abs(ang) - p.deadA);
     const steer = Math.sign(ang) * _touchShape(Math.min(1, aMag / Math.max(1e-3, p.thMax * _satX() - p.deadA)));   // ADR 219: the soft centre
-    const rad = Math.hypot(dx, p.cy - y), dr = rad - p.r;
+    const rad = hyp2(dx, p.cy - y), dr = rad - p.r;
     return { ang, steer, rr: Math.max(p.r - p.inMax, Math.min(p.r + p.outMax, rad)),
         gas: dr >= -p.lineTol, brk: dr < -p.coast };
 }
@@ -31372,7 +34156,7 @@ function _primerPose(m, tau) {
 }
 // A filled arrowhead at (x, y) pointing along (dx, dy).
 function _primerArrow(g, x, y, dx, dy, size, alpha) {
-    const L = Math.hypot(dx, dy) || 1, ux = dx / L, uy = dy / L;
+    const L = hyp2(dx, dy) || 1, ux = dx / L, uy = dy / L;
     g.poly([x + ux * size * 0.35, y + uy * size * 0.35,
             x - ux * size * 0.65 - uy * size * 0.55, y - uy * size * 0.65 + ux * size * 0.55,
             x - ux * size * 0.65 + uy * size * 0.55, y - uy * size * 0.65 - ux * size * 0.55])
@@ -31569,8 +34353,8 @@ let _gfxConfirm = null;
 // Apply a whole preset: the tier's resolution AND the three switches it owns. Individual keys are
 // still written so a later switch to CUSTOM starts from what is actually on screen rather than from
 // whatever the player last set by hand months ago.
-function applyGfxPreset(lvl, mode) {
-    _qTierId = lvl.id; _gfxMode = mode;
+function applyGfxPreset(lvl, mode, gov = false) {   // gov: AUTO's own step (_aqStep), not a pick the player made
+    _qTierId = lvl.id; _gfxMode = mode; _w30Gov = false; _s30Gov = false;   // half rate is AUTO's own step (ADR 263 Amendment 1): _aqStep sets it after this
     lsSet('pavement_pursuit_gfxmode', mode);
     lsSet('pavement_pursuit_quality', lvl.id);
     lsSet('pavement_pursuit_res', String(lvl.res));
@@ -31580,7 +34364,7 @@ function applyGfxPreset(lvl, mode) {
     if (CAR_NRM_OK) CAR_NRM = lvl.carlight; lsSet('pavement_pursuit_carlight', lvl.carlight ? 'on' : 'off');   // ADR 115: live (the atlases are prebaked)
     _setRoadLight(lvl.roadlight); lsSet('pavement_pursuit_roadlight', lvl.roadlight ? 'on' : 'off');   // ADR 222 / 224
     _reflRows = -1;                                  // the glow treadmill re-bakes for whichever of the two changed
-    if (RES_OVERRIDE == null && _bufScale !== lvl.res) _applyBufScale(lvl.res, false);  // ?res pins the scale for testing — the pick is still recorded above
+    if (RES_OVERRIDE == null && _bufScale !== lvl.res) _applyBufScale(lvl.res, false, gov);  // ?res pins the scale for testing — the pick is still recorded above
 }
 // Back to AUTO: forget every graphics preference and let the game choose again. The tier it lands on
 // is the platform default, which is also where a fresh install starts.
@@ -31649,6 +34433,12 @@ const SET_DEFS = {
     placetags: { kind: 'choice', label: 'PLACE TAGS', opts: _onOff,
         get: () => placeTagsOn,
         set: (v) => { placeTagsOn = v; lsSet('pavement_pursuit_placetags', v ? 'on' : 'off'); } },
+    // MESSAGES (ADR 290 Amendment 3, owner 2026-12-17): where the words said while you drive stand. TOP, its default, is the strip
+    // under the dash; OVER and UNDER your car; CLASSIC is the centre word and the text bubbles. Live.
+    messages: { kind: 'choice', label: 'MESSAGES',
+        opts: [{ v: 'top', s: 'TOP' }, { v: 'over', s: 'OVER' }, { v: 'under', s: 'UNDER' }, { v: 'classic', s: 'CLASSIC' }],
+        get: () => msgLineTune.mode,
+        set: (v) => { setMsgMode(v); lsSet('pavement_pursuit_messages', v); } },
     // ---- MAIN / graphics ----
     // GRAPHICS is a PRESET LADDER plus AUTO. Each tier sets the whole group (resolution, road detail,
     // shadows, night glow) — the individual switches live on CUSTOM GRAPHICS. AUTO leads the row
@@ -31717,7 +34507,7 @@ const SET_DEFS = {
             if (v === VIEW3D) return;
             const racing = state.gameState === 'playing' || state.gameState === 'raceEnd';
             _setBlock = { msg: v ? 'SWITCH TO 3D VIEW?' : 'SWITCH TO 2D VIEW?', sub: racing ? 'The game reloads. This race is lost.' : 'The game reloads.', yes: 'RELOAD',
-                onYes: () => { lsSet(VIEW3D_KEY, v ? 'on' : 'off'); const u = new URL(location.href); u.searchParams.delete('view3d'); if (u.href === location.href) location.reload(); else location.replace(u.href); } };
+                onYes: () => setView3D(v) };
         } },
     // SCREEN (ADR 245, #215): the shape a touch device plays in — the player's choice, saved, a confirmed reload (orientAsk).
     orient: { kind: 'choice', label: 'SCREEN', opts: [{ v: false, s: 'UPRIGHT' }, { v: true, s: 'SIDEWAYS' }],
@@ -31841,7 +34631,7 @@ const SET_MAIN_ROWS = ['music', 'sfx', 'quality', 'zoom', 'cops', 'steerfeel'].c
 // UI — the dashboard skin, the dock, the accessibility switch, the perf overlay. FPS METER stays because
 // it is the only way to see the perf overlay where ` can't be typed and ?fps can't be added.
 // On a touch device the HUD/HAND row is on CONTROLS instead (ADR 069) — one place for everything about the hands.
-const SET_UI_ROWS = (SHOW_CONTROLS ? ['uistyle', 'carart', 'ease', 'temper', 'placetags', 'fps'] : ['uistyle', 'uiside', 'carart', 'ease', 'temper', 'placetags', 'fps']).filter(k => k !== 'temper' || (MOOD_PROGRAM && _moodQ !== '2'));   // temper: RIVAL TEMPERAMENT (ADR 079 rounds 8, 12 and 23), shown by default since the fold; not under ?mood=0 (no moods) or ?mood=2 (its debug tag doesn't use it)
+const SET_UI_ROWS = (SHOW_CONTROLS ? ['uistyle', 'messages', 'carart', 'ease', 'temper', 'placetags', 'fps'] : ['uistyle', 'uiside', 'messages', 'carart', 'ease', 'temper', 'placetags', 'fps']).filter(k => k !== 'temper' || (MOOD_PROGRAM && _moodQ !== '2'));   // temper: RIVAL TEMPERAMENT (ADR 079 rounds 8, 12 and 23), shown by default since the fold; not under ?mood=0 (no moods) or ?mood=2 (its debug tag doesn't use it)
 // CONTROLS (mobile only) — POSITION, the control grid, then the picked control's own layout rows (ADR 069) and TINT.
 // No description lines: the live preview under the panel shows the control working (ADR 073). A function of the
 // mode: the rows are the PICKED control's, so they change with it.
@@ -33266,6 +36056,7 @@ function triggerRaceEnd(dnf = null) {
     if (REPLAY_ON && driveRec.mode === 'rec') { _replayPending = driveRecDump(); driveRecStop(); }
     state.raceEndDnf = dnf;
     state.gameState = 'raceEnd';
+    if (traceTune.on) _traceEnd(dnf);        // ADR 286, ?trace=1 only: the race's trace goes to the bench inbox
     if (nearTune.on) _nmEnd();               // ADR 203: a combo still running when the race ends counts there
     if (!_debriefOn()) _tipsFlush(false);   // ADR 203: no thread to read them in, so the tips still waiting are paid as they are
     // ⚠ THE COPS ARE NOT RELEASED HERE. They used to be — the whole squad blinked out of existence the
@@ -34021,6 +36812,21 @@ function _relayoutTick() {
     location.reload();
 }
 if (RELAYOUT) app.ticker.add(_relayoutTick);
+// #279: RESTART RACE IN … MODE (the turn card, in a race). The reload lands on the title; this starts the same kind of
+// race again once the phone is held the new way: QUICK RACE and the modes with nothing parked start at once, a Rivals
+// season or a LAW career past its first race comes back into its shop (the between-races save), one press from the race.
+let _rsKind = null, _rsT = 0;
+try { _rsKind = sessionStorage.getItem(RESTART_KEY); sessionStorage.removeItem(RESTART_KEY); } catch (e) { _rsKind = null; }
+function _restartTick() {
+    if (!_rsKind || state.gameState !== 'title' || _rotateHold) return;
+    if ((_rsT += app.ticker.deltaMS) < 300) return;
+    const k = _rsKind; _rsKind = null;
+    if (k === 'quick') _titleLaunch(quickRace);
+    else if (k === 'law' && loadLaw()) continueLaw();
+    else if (k === 'rivals' && loadSeason()) continueSeason();
+    else if (GAME_TYPES.some(g => g.id === k)) { selectedGameType = k; saveGameType(); _titleLaunch(startFromTitle); }
+}
+if (_rsKind) app.ticker.add(_restartTick);
 // Resume a saved rivals season → drop straight into the SHOP for the upcoming race
 // (the snapshot was taken at shop entry). Returns false if there's nothing to resume.
 function continueSeason() {
@@ -34098,6 +36904,7 @@ function continueLaw() {
 
 function resetGame() {
     perfNote('resetGame');
+    _loadCancel();   // ADR 197 slice 3e: a race left under the loading bar takes its bake job with it
     _textReset();   // leaving a game type: its texts go with it
     _qoReset();     // ADR 235: …and any results still out (the season they belong to is left as it was last saved)
     _resetDetailQuant();
@@ -34155,6 +36962,7 @@ function carryEconAt(raceNumber) {
     return (selectedGameType === 'rivals' || state.law) && !_ghostActive && !state.endless && raceNumber > 1;
 }
 function startNextRace() {
+    _busClear();   // ADR 265: no bus is carried into a race
     perfNote('startNextRace');
     if (_qo.away) _qoFinish();   // ADR 235: never start over results still out — START waits for them, and any other way in (the ?bot) settles them now
     _qoReset();
@@ -34162,10 +36970,17 @@ function startNextRace() {
     _textReset();   // a new race opens on a clean thread — never the last race's texts (they rode through the shop)
     // #62: the first water/rock crossing's bake + upload + compile. Normally ALREADY DONE on the title screen (see
     // _titlePrewarm in the main tick); this is the fallback for a race started before that fired — and a no-op after.
-    if (CROSSINGS_ON && CROSS_PREWARM) _prewarmCrossing();
-    _prewarmOutlines();   // #84: the grudge outlines, same fallback — normally already baked on the title
-    _prewarmSmoke();      // ADR 145: the smoke-puff atlas, same fallback
-    while (_prewarmAll()) { /* #247: any job the title didn't reach */ }
+    // ADR 197 slice 3e: when a person starts the race (the baked road, default) these run behind the loading bar instead (_loadStep).
+    _load.want = _loadWanted();
+    if (!_load.want) {
+        if (CROSSINGS_ON && CROSS_PREWARM) _prewarmCrossing();
+        _prewarmOutlines();   // #84: the grudge outlines, same fallback — normally already baked on the title
+        _prewarmSmoke();      // ADR 145: the smoke-puff atlas, same fallback
+        _prewarmPhys();       // #298: Rapier's first contact, same fallback
+        while (_prewarmVerge()) { /* #298: every verge look that has loaded */ }
+        while (_prewarmGlyphs()) { /* #298: every bitmap font's whole character set */ }
+        while (_prewarmAll()) { /* #247: any job the title didn't reach */ }
+    }
     _resetDetailQuant();
     _titleDemo = false; // a real race takes the world over from the attract mode
     killSiren(0); // HARD-silence the siren before the green light: the race-end fade lives in the audio thread and doesn't advance while the context is suspended (backgrounded tab) or if an exit outran it, so a stale gain could survive the boundary and blip on the new grid with no cop in sight
@@ -34375,7 +37190,7 @@ function startNextRace() {
         for (const rv of _list) {
             // Collars are priced by RANK — the ace is worth the most, and it is also the car furthest up
             // the road, so the biggest payout is the hardest one to reach.
-            _lawStampQuarry(rv, _row.tier ?? 2, Math.min(lawTune.confiscate.length - 1, Math.max(0, _list.length - 1 - (rv.rank | 0))));
+            if (_row.type !== 'busChase') _lawStampQuarry(rv, _row.tier ?? 2, Math.min(lawTune.confiscate.length - 1, Math.max(0, _list.length - 1 - (rv.rank | 0))));   // (ADR 265 Amdt 2: the bus chase's racers are scenery, not cases)
         }
         // RACE-STOP ENTRY: you come in BEHIND a race already at pace, not onto a grid. The field is strung
         // out up-road with the ACE furthest away, so the car you reach first is the backmarker and you
@@ -34476,7 +37291,8 @@ function startNextRace() {
     // ?copswell: arm THIS race's swell row (flyby/sight/battle) — cops enter mid-race via stepCopSwell.
     state.copSwell = null; _swellTgt.ref = null; _swellTgt.t = 0; _swellTgt.cand = null;
     releaseChasers(); // …and the squad, in case last race's watch was left by a route that didn't wrap it (quit mid-tally). Cops are per-race; one inherited across the line would arrive already hunting.
-    if (_swellActive() && !windowOn()) {   // ADR 128 (owner, 2026-10-24): under the window the cops come ONLY when it closes — no scheduled mid-race swell
+    if (busRace()) { /* a bus race has no cops of its own (ADR 265 Amdt 4) */ }
+    else if (_swellActive() && !windowOn()) {   // ADR 128 (owner, 2026-10-24): under the window the cops come ONLY when it closes — no scheduled mid-race swell
         const row = (copSwellTune.sched || copSwellTune.byDiff.medium)[state.raceNumber - 1];
         // Race-10 FINALE: a battle row runs as a back-to-front SWEEP (purge the field, then come for you)
         // instead of the leader-hunt. Toggle via copSwellTune.finaleSweep.
@@ -34497,7 +37313,9 @@ function startNextRace() {
     updateCarColor();
     _jxBake();                        // ADR 234: this race's junctions (exit, side streets, town junctions, rail crossings, driveways), before the fringe clears around them
     if (OVERGROW) _ogBake();          // ADR 220: the whole race's fringe profile, smoothed, before any row is drawn
+    if (CXTAB && _raceGenome && _roadPlan) armCentreTable(_raceGenome, -256, Math.ceil(_roadPlan.rows) + MESH_MAX_ROWS + 4096);   // ADR 274 (#281): before the bake, whose replay fills it
     if (ROADBAKE) _roadBakeBuild();   // ADR 197 (#145): bake this race's road at the end of its setup, before any row is generated
+    if (_load.want) _loadArm();       // slice 3e: the race opens on the loading bar while the queue has work
     state.gameState = 'playing';
     // ?replay: arm the tape LAST, so its head captures the fully-built initial condition (upgrades, the
     // carried gas/damage, the race number after its increment) — that head is what startReplay rebuilds
@@ -34515,7 +37333,7 @@ function startNextRace() {
         _replayPending = null; _replaySaved = false;
         driveRecStart();
     }
-    resumeAudioForPlay(); // engine + rumble + screech are silent in shop; bring them back here
+    resumeAudioForPlay(playerEngineTier()); // engine + rumble + screech are silent in shop; bring them back here. The tier: ADR 298 builds its engine's waves now
 }
 
 function updateShop(dt = 0) {
@@ -34559,7 +37377,8 @@ function updateShop(dt = 0) {
         if (hit) shopPress(hit.row, hit.col, hit.act);
     }
     // Up/down walk the rows in SCREEN order — on the parts board the Motor (row 2) sits above the board (row 1).
-    const _order = SHOP2 && motorOn() ? [0, 2, 1, 3] : null, _walk = (d) => {
+    const _order = SHOP2 && motorOn() ? (_shop2MotorBtn() ? [0, 2, 1, 3] : [0, 1, 3]) : null, _walk = (d) => {   // ADR 284 Amdt 1: a Motor box with no button is not a stop
+        if (_order && !_order.includes(state.shopRow)) return 1;
         if (!_order) return (state.shopRow + d + shopRows()) % shopRows();
         const i = _order.indexOf(state.shopRow); return _order[(i + d + _order.length) % _order.length];
     };
@@ -34942,7 +37761,7 @@ const TITLE_REP_W = TITLE_BTN_W, TITLE_REP_H = 44;
 const TITLE_REP_X = TITLE_BTN_X;
 const _titleRepShown = () => REPLAY_ON && !!replayMeta();
 const _titleRepY = () => (_titleResume() ? TITLE_CONT_Y + TITLE_CONT_H + 12 : TITLE_CONT_Y);
-const KOFI_URL = 'https://ko-fi.com/johnesco';
+const KOFI_URL = 'https://ko-fi.com/iamnotastone';
 // Tutorial page — the HOW TO PLAY book (six pages of illustrated rows, see TUT_PAGES) over a two-button
 // bottom row: WATCH DEMO (green, launches the ANIMATED TUTORIAL) and BACK. The written page stays because
 // it is a REFERENCE — someone re-checking "what does a wrench do" wants one glance, not a minute of film —
@@ -35259,7 +38078,28 @@ function gtChipRect(L, i) { const r = _gtRect(L, i); return { x: r.x + r.w - GT_
 // The title's vertical offset: every page centres the 771 design frame in the column, except the pages
 // that centre their REAL height (floored text on a phone can outgrow the frame) — a mode's setup page,
 // the tutorial book, and the mode list once its cards have grown.
-const titleOffY = () => (titlePage === 'modeSetup' ? setupLayout().offY : titlePage === 'tutorial' ? tutLayout().offY : titlePage === 'gameType' ? gtListLayout().offY : TITLE_OFF_Y);
+const titleOffY = () => (titlePage === 'modeSetup' ? setupLayout().offY : titlePage === 'tutorial' ? tutLayout().offY : titlePage === 'gameType' ? gtListLayout().offY : _titleMainOffY());
+// ADR 273 (#277): THE ONE TITLE STANDS AT THE TOP OF A TALL SCREEN. Centred, the stack covered the player's car; the logo's
+// top now sits TITLE_TOP_PAD css px under the gear's row and the road shows below the stack. Never lower than the centred
+// place, so a window with no spare height is as it was. The two-column title (a wide window) places itself (_titleGrowApply).
+// Amendment 1 (owner, 2026-12-03: "when there is room raise the title and logo and buttons"): where the logo's own width
+// clears the gear's column it stands at the top of the screen, beside the gear; and the empty band the logo's fit leaves
+// above its art (_titleLogoSlack, measured once the art is placed) is taken up in both cases.
+const TITLE_TOP_PAD = 6;
+let _titleLogoSlack = -1;   // design px between the logo's fit box top and its art; -1 = not measured yet
+function _titleMainOffY() {
+    if (!ONETITLE || titlePage !== 'main') return TITLE_OFF_Y;
+    const k = viewport.scale.x || 1, boxTop = TITLE_NAME_Y - 18;
+    if (_titleLogoSlack < 0 && arcadeLogo && _titleLogoFit && !_tGrow) {
+        const b = arcadeLogo.getBounds(), py = titleMainPane.getGlobalPosition().y;
+        if (b.maxX > b.minX) _titleLogoSlack = Math.max(0, (b.minY - py) / k - boxTop);
+    }
+    const top = _titleLogoClear ? TITLE_TOP_PAD / k : gearBtn.y + gearHit() + TITLE_TOP_PAD / k;   // the gear lives in the column's own coordinates
+    return Math.min(TITLE_OFF_Y, Math.round(top - boxTop - Math.max(0, _titleLogoSlack)));
+}
+let _titleLogoFit = false, _titleLogoClear = false;   // the single column's logo is fitted; its art clears the gear's column
+const TITLE_LOGO_MIN_K = 0.7;   // the least the logo narrows to clear the gear; past that the title stays under the gear
+const _titleGearLim = () => gearBtnX > WIDTH / 2 ? gearBtnX - gearHit() - 8 / (viewport.scale.x || 1) : Infinity;   // the column x the logo's art must stay left of
 
 // ── Touch-friendly number STEPPER — replaces the old one-button-per-option rows. ──────────────
 // Placed by the group's CENTRE x + TOP y:   [ ◄ ]  value  [ ► ]  . The chevrons are big square tap
@@ -35319,6 +38159,7 @@ function otRects() {
     //   THE LAW (setup page)    ▕ CONT.
     //   PRACTICE (setup page)
     //   ROAD TRIP (starts at once)
+    //   3D | 2D (ADR 273: the view, the one in use lit; the other is a reload)
     //   CONTROLS (phones)
     //   TUTORIAL | SUPPORT
     const W0 = Math.min(TITLE_NAME_W, WIDTH - 24), side = _titleSideways() && _titleTwoColOK(W0), tk = _titleTextK();
@@ -35348,6 +38189,9 @@ function otRects() {
     game({ kind: 'otmode', idx: gi('law'), label: 'THE LAW' }, { id: 'law', save: !!law });
     game({ kind: 'otmode', idx: gi('practice'), label: 'PRACTICE' }, null);
     game({ kind: 'otmode', idx: gi('longhaul'), label: 'ROAD TRIP' }, null);
+    out.push({ kind: 'view', id: '3d', row, x: X, y, w: halfW, h: TITLE_BTN2_H, label: '3D', fs: 17 * tk, sel: VIEW3D });
+    out.push({ kind: 'view', id: '2d', row, x: X + W - halfW, y, w: halfW, h: TITLE_BTN2_H, label: '2D', fs: 17 * tk, sel: !VIEW3D });
+    next(TITLE_BTN2_H);
     if (!side) y += 4;
     if (isMobile) { out.push({ kind: 'controls', row, x: X, y, w: W, h: TITLE_CTRL_H, label: '', fs: 15 * tk }); next(TITLE_CTRL_H); }
     if (WINGS_AUTO) { out.push({ kind: 'screen', row, x: X, y, w: W, h: TITLE_CTRL_H, label: `SCREEN · ${LAND_PHONE ? 'SIDEWAYS' : 'UPRIGHT'}  ▸`, fs: 15 * tk }); next(TITLE_CTRL_H); }   // ADR 245: the shape, one tap from the title
@@ -35424,15 +38268,49 @@ function _titleGrowApply() {
     titleGameTypePane.scale.set(_tGrow && titlePage === 'modeSetup' ? s : 1);
     if (titlePage === 'modeSetup') titleGameTypePane.position.set(_tGrow ? ox : 0, _tGrow ? oy : titleOffY());
     titleDynamic.scale.set(s); titleMainPane.scale.set(s);
-    titleDynamic.position.set(ox, oy); titleMainPane.position.set(ox, _tGrow ? oy : TITLE_OFF_Y);
+    titleDynamic.position.set(ox, oy); titleMainPane.position.set(ox, _tGrow ? oy : titleOffY());
+    _titleCarStep();
+}
+// ADR 273 Amendment 3 (owner, 2026-12-03: "on all title screens we do need to lower the player to be seen below it. When
+// there is room"): on a single-column title page the camera frames the car under the page's last row, when the car still
+// fits above the screen's bottom edge; otherwise, and on the two-column title (the car shows between the columns), the
+// camera is the race's. Title only: camScreenY reads `_titleCarRow` while the game is on the title, and a race never does.
+const TITLE_CAR_GAP = 112, TITLE_CAR_FOOT = 56, TITLE_CAR_EASE = 5;   // column px from the page's bottom to the car's row; room kept under that row; the ease, per second
+const TITLE_CAR_HEAD_3D = 0.15, TITLE_CAR_HEAD_Q = _qsp.has('titlecarhead') ? parseFloat(_qsp.get('titlecarhead')) || 0 : null;
+let _titleCarRow = -1, _titleCarAt = -1;   // the eased row (−1 = the race's camera); when it was last stepped (a gap snaps)
+// Does the road still reach the screen's top with the car framed at row `cy`? The ring holds TILT_AHEAD rows ahead of the
+// car and no more; a lower car needs more of them (a top-down view most of all).
+const _titleCarO = /** @type {any} */ ({});
+function _titleCarReach(cy) {
+    if (!tiltTune.on) return cy / currentZoom() <= TILT_AHEAD;
+    const o = _tiltSolve(_tiltZ(), cy, _titleCarO), s = o.sc + TILT_AHEAD, d = s * o.sn + o.Hc * o.cs;
+    _titleCarO.headY = d > 0 ? _tiltPY() - o.f * (s * o.cs - o.Hc * o.sn) / d : Infinity;
+    // Top-down, the head must land at or above the top edge. Under a pitch the far rows are a thin, hazed strip and the picture
+    // held to the edge with the head 148 column px below it (seen 2026-12-03, 375×812), so a pitched view is given
+    // TITLE_CAR_HEAD_3D of the height. `?titlecarhead=` (column px) pins the allowance.
+    return _titleCarO.headY <= (TITLE_CAR_HEAD_Q != null ? TITLE_CAR_HEAD_Q : tiltTune.deg > 10 ? TITLE_CAR_HEAD_3D * HEIGHT : 0);
+}
+function _titleCarStep() {
+    let bottom = -1;
+    if (!_tGrow) {
+        if (titlePage === 'main' && ONETITLE) bottom = otRects().bottom + 30 + titleOffY();   // + the build stamp's line
+        else if (titlePage === 'modeSetup') { const L = setupLayout(); bottom = L.offY + L.botRowY + GT_BACK_H + 8; }
+    }
+    let want = bottom > 0 && bottom + TITLE_CAR_GAP + TITLE_CAR_FOOT <= HEIGHT ? bottom + TITLE_CAR_GAP : -1;
+    if (want > 0 && !_titleCarReach(want)) want = -1;   // the road would end below the screen's top edge: no room
+    const now = app.ticker.lastTime, dt = (now - _titleCarAt) / 1000;
+    _titleCarAt = now;
+    if (want < 0 || _titleCarRow < 0 || dt > 0.25 || dt <= 0) _titleCarRow = want;
+    else _titleCarRow += (want - _titleCarRow) * frLerp(TITLE_CAR_EASE, dt);
 }
 const _titleToPane = (tx, ty) => _tGrow ? [(tx - _tGrow.ox) / _tGrow.s, (ty - _tGrow.oy) / _tGrow.s] : [tx, ty - titleOffY()];
-let _otLogoKey = '';
+let _otLogoKey = '?';   // not '' (the single column's key): the first fit must run, _titleMainOffY measures after it
 function _otFitLogo(R) {   // the arcade logo: over the stack in the column, or alone in the left column beside it
     if (!arcadeLogo) return;
     const tc = R.twoCol, lg = tc && _tGrow && _tGrow.logo;
-    const key = lg ? `s|${Math.round(lg.x)}|${Math.round(lg.w)}|${Math.round(lg.top)}|${Math.round(lg.bottom)}` : tc ? `${tc.lx}|${Math.round(tc.cy)}` : '';
+    const key = lg ? `s|${Math.round(lg.x)}|${Math.round(lg.w)}|${Math.round(lg.top)}|${Math.round(lg.bottom)}` : tc ? `${tc.lx}|${Math.round(tc.cy)}` : `c|${Math.round(_titleGearLim())}`;
     if (key === _otLogoKey) return;
+    _titleLogoFit = false;
     _otLogoKey = key;
     const W = Math.min(TITLE_NAME_W, WIDTH - 24), X = Math.round(WIDTH / 2 - W / 2), h = TITLE_BTN_Y - TITLE_NAME_Y;
     if (lg) {   // Phone Sideways: all the room left of the stack, less the stamp's line; then centred top to bottom
@@ -35442,7 +38320,22 @@ function _otFitLogo(R) {   // the arcade logo: over the stack in the column, or 
         if (dy > 0.5) fitArcadeLogo(arcadeLogo, lg.x, lg.w, lg.top + dy, bot - dy);
     }
     else if (tc) fitArcadeLogo(arcadeLogo, tc.lx, W, tc.cy - h / 2, tc.cy + h / 2);
-    else fitArcadeLogo(arcadeLogo, X, W, TITLE_NAME_Y - 18, TITLE_BTN_Y - 18);
+    else {
+        // ADR 273 Amendment 2: where the full-width art reaches the gear's column (Phone Upright), the logo is fitted narrower,
+        // centred, down to TITLE_LOGO_MIN_K of the column, so the title can stand beside the gear; it keeps its place over the buttons.
+        const top = TITLE_NAME_Y - 18, bot = TITLE_BTN_Y - 18, { fitWrap: fw, sub } = arcadeLogo._ab;
+        const artR = () => { const b = fw.getLocalBounds(); return fw.x + (b.x + b.width) * fw.scale.x; };
+        fitArcadeLogo(arcadeLogo, X, W, top, bot);
+        const lim = _titleGearLim(), W2 = Math.floor(2 * (lim - WIDTH / 2));
+        let clear = artR() <= lim;
+        if (!clear && W2 >= TITLE_LOGO_MIN_K * W) {
+            const under = bot - (sub.y + sub.height);                       // the room the full fit left over the buttons
+            fitArcadeLogo(arcadeLogo, WIDTH / 2 - W2 / 2, W2, top, bot);
+            fitArcadeLogo(arcadeLogo, WIDTH / 2 - W2 / 2, W2, bot - under - (sub.y + sub.height - top), bot);
+            clear = true;
+        }
+        _titleLogoClear = clear; _titleLogoFit = true; _titleLogoSlack = -1;
+    }
 }
 const otKey = (r) => r.kind + (r.idx != null ? ':' + r.idx : r.id ? ':' + r.id : '');
 const otFocusable = () => otRects().filter(r => !r.empty);   // what the hit-test, the arrows, ENTER and the ring can reach — never a NO SAVE slot
@@ -35610,8 +38503,12 @@ function _titleResume() {
     if (selectedGameType === 'law') { const s = loadLaw(); return s ? { law: true, n: s.shift } : null; }
     const s = loadSeason(); return s ? { law: false, n: s.race } : null;
 }
+// A start a person presses on the title (ADR 197, 2026-12-04): the loading plate is drawn first and the start runs at the
+// top of the next frame, so the race's setup (about 0.3 s on a phone) happens behind the bar and not on a frozen title.
+// A harness calls startFromTitle itself and is not delayed.
+function _titleLaunch(fn) { if (_loadWanted()) { if (!_load.pre) _load.pre = fn; } else fn(); }
 function titleDoAction(hit) {
-    if (hit.kind === 'start') startFromTitle();
+    if (hit.kind === 'start') _titleLaunch(startFromTitle);
     else if (hit.kind === 'continue') { const r = _titleResume(); if (r) { if (r.law) continueLaw(); else continueSeason(); } }
     else if (hit.kind === 'replay') startReplay();            // ?replay: re-drive the saved tape from the title
     else if (hit.kind === 'choose') setTitlePage('gameType');
@@ -35619,12 +38516,13 @@ function titleDoAction(hit) {
     else if (hit.kind === 'tutorialDemo') startTutorial();   // the animated demo — a real bot-driven race with a director on top
     else if (hit.kind === 'tutPrev' || hit.kind === 'tutNext') tutSetPage(TUT_PAGES[tutPageIdx() + (hit.kind === 'tutNext' ? 1 : -1)].id);   // HOW TO PLAY's page turn (the tap pressed the button already)
     else if (hit.kind === 'support') openSupport();
+    else if (hit.kind === 'view') { if ((hit.id === '3d') !== VIEW3D) setView3D(hit.id === '3d'); }   // ADR 273: the other view = a reload (nothing to lose on the title)
     else if (hit.kind === 'controls') openControlsSettings();   // straight into settings → CONTROLS, the control in use picked (ADR 073)
     else if (hit.kind === 'screen') orientAsk(!LAND_PHONE, true);   // ADR 245: the other shape, asked first (a reload)
     else if (hit.kind === 'back') setTitlePage(titlePage === 'modeSetup' && !ONETITLE ? 'gameType' : 'main'); // setup steps back to the list, the list back to the menu (ADR 193: the one title IS the list)
     // ADR 193's one title: QUICK RACE starts the season on defaults, CUSTOM opens its setup, a mode opens its setup page
     // (ROAD TRIP has nothing to set, so it starts), and each CONTINUE resumes its own career.
-    else if (hit.kind === 'quick') quickRace();
+    else if (hit.kind === 'quick') _titleLaunch(quickRace);
     else if (hit.kind === 'custom') { selectedGameType = 'rivals'; saveGameType(); setTitlePage('modeSetup'); }
     else if (hit.kind === 'otmode') { selectedGameType = GAME_TYPES[hit.idx].id; saveGameType(); if (selectedGameType === 'longhaul') startFromTitle(); else setTitlePage('modeSetup'); }
     else if (hit.kind === 'otcont') { selectedGameType = hit.id; saveGameType(); if (hit.id === 'law') continueLaw(); else continueSeason(); }
@@ -35686,7 +38584,7 @@ function updateTitle() {
             if (titlePage === 'main' && ONETITLE) { const F = otFocusable(), r = F[_otFocus] || F[0]; pressBtn(otKey(r), () => titleDoAction(r)); }
             else if (titlePage === 'main') setTitlePage('gameType');
             else if (titlePage === 'gameType') setTitlePage('modeSetup');   // walk into the highlighted mode's options…
-            else if (titlePage === 'modeSetup') startFromTitle();            // …and the next press launches it
+            else if (titlePage === 'modeSetup') _titleLaunch(startFromTitle);   // …and the next press launches it
             else if (titlePage === 'tutorial') startTutorial();              // HOW TO PLAY's own launch: the animated demo
             keys.add('__titleSpaceHeld');
         }
@@ -36118,7 +39016,7 @@ function _abChevron(g, x, cy, n, col) {
 // a CONTINUE slot centres its label and, with a save, carries the » that says "resume".
 function _abRow(r, rr, lbl, hov, focus, f) {
     if (lbl.style.fontStyle !== 'italic') lbl.style.fontStyle = 'italic';   // the mock's leaning type (re-rasters once)
-    const look = r.empty ? 'empty' : r.go ? 'go' : 'idle';
+    const look = r.empty ? 'empty' : r.go ? 'go' : r.sel ? _abLookOf(C_UI_SEL).L : 'idle';   // ADR 273: the view in use wears the chosen chip's green
     const d = drawArcadeBtn(titleDynamic, rr.x, rr.y, rr.w, rr.h, look, hov, otKey(r), r.sq, focus);
     const cy = rr.y + rr.h / 2 + d, cut = Math.round(rr.h * 0.3), slant = Math.round(rr.h * 0.28);
     const icon = _abIconOf(r), is = Math.round(Math.min(rr.h * 0.56, 30));
@@ -36175,11 +39073,11 @@ function renderOneTitle(hit) {
             lbl.anchor.set(left ? 0 : 0.5, 0.5);
             lbl.x = left ? r.x + PAD : r.x + r.w / 2;
             reFitText(lbl, r.w - (left ? PAD * 2 : 20), f);
-            lbl.tint = r.empty ? OT_EMPTY_TXT : 0xffffff;   // NO SAVE: grey type on the grey face
+            lbl.tint = r.empty ? OT_EMPTY_TXT : r.sel && !ARCADE_BTN ? C_BLACK : 0xffffff;   // NO SAVE: grey type on the grey face
         }
         lbl.visible = true;
         if (ARCADE_BTN) { _abRow(r, rr, lbl, hov, fk === otKey(r), f); return; }   // ADR 202: the arcade bar, icon and chevron
-        const face = r.empty ? OT_EMPTY_FACE
+        const face = r.empty ? OT_EMPTY_FACE : r.sel ? C_UI_SEL
             : r.go ? (hov ? C_TI_GO_HOV : C_TI_GO) : (hov ? _shade(C_TI_SECONDARY, 1.35) : C_TI_SECONDARY);
         const d = drawMenuBtn(titleDynamic, rr.x, rr.y, rr.w, rr.h, 10, face, otKey(r), r.sq);   // a joined pair squares its meeting corners
         lbl.y = rr.y + rr.h / 2 + d;
@@ -36489,7 +39387,7 @@ const TUT_ICONS = {
     night: (g) => {   // a crescent moon (owner, 2026-09-16, #22): the full disc minus the shadow disc that carves it, as ONE polygon —
         //  Pixi's cut() wants a hole inside the shape, and a crescent's shadow crosses the rim. Horns point up-right.
         const R = 11, r = 10, cx = 4.6, cy = -3.4;                                   // the moon, and the shadow disc
-        const d = Math.hypot(cx, cy), a = (R * R - r * r + d * d) / (2 * d), h = Math.sqrt(Math.max(0, R * R - a * a));
+        const d = hyp2(cx, cy), a = (R * R - r * r + d * d) / (2 * d), h = Math.sqrt(Math.max(0, R * R - a * a));
         const px = cx / d * a, py = cy / d * a, nx = -cy / d, ny = cx / d;           // the two rim/shadow intersections
         const i1 = [px + nx * h, py + ny * h], i2 = [px - nx * h, py - ny * h], far = Math.atan2(-cy, -cx);
         const outer = _arcPts(0, 0, R, Math.atan2(i1[1], i1[0]), Math.atan2(i2[1], i2[0]), far);                          // the lit rim, the long way round
@@ -37093,7 +39991,8 @@ function _shopEngineCard(y, h, nextRace, x = 16) {   // x: ADR 240 Amdt 5, the l
     if (!_engCard) return;
     const curTier = specEngineTier(state.raceNumber);
     const nextTier = specEngineTier(nextRace);
-    const bumped = nextTier > curTier;                                   // starting nextRace promotes the grid a class
+    const arms = state.law && armsOn(), unit = arms ? _armsCopTier(nextRace) : 0;   // ADR 287: your unit answers the racers' motor a shift late
+    const bumped = arms ? _armsCopNew(nextRace) : nextTier > curTier;    // starting nextRace promotes the grid a class
     const engMph = Math.round(specEngineTop(car(), nextRace) * SPEED_TO_MPH);
     const atMax = nextTier >= specTierMax();
     let bumpRace = (nextTier + 1) * specEngine.racesPerTier + 1;         // the race the NEXT class arrives
@@ -37114,6 +40013,11 @@ function _shopEngineCard(y, h, nextRace, x = 16) {   // x: ADR 240 Amdt 5, the l
                         : state.law ? `${toNext} shift${toNext === 1 ? '' : 's'} to your ${specTierName(nextTier + 1)} (${nextMph} mph)`
                         : motorOn() ? _motorCardLine(nextRace)
                         : `${toNext} race${toNext === 1 ? '' : 's'} to ${specTierName(nextTier + 1)} (${nextMph} mph)`;
+    if (arms) {
+        shopEngineName.text = `Your unit: ${COP_UNIT[unit]}`;
+        shopEngineStat.text = _armsThin(nextRace) ? `The racers built past it. The ${_copUnitName(unit + 1)} is a shift away.`
+                            : unit >= COP_UNIT.length - 1 ? 'Top unit — nothing faster in the pool' : 'Faster than anything the racers have. For now.';
+    }
     const statW = WIDTH - 32 - 36;   // …and never past the card's own edge (#224: off the screen in THE LAW's two-column shop)
     if (!shopEngineStat.style.wordWrap || shopEngineStat.style.wordWrapWidth !== statW) { shopEngineStat.style.wordWrap = true; shopEngineStat.style.wordWrapWidth = statW; }
     // A long line (the text floor on a phone) ran under the badge: it stands on whichever line has room — or, with
@@ -37330,7 +40234,7 @@ function _motorAskStep() {
     if (_motorAskS.pending) {
         _motorAskS.pending = false;
         const cur = state.raceNumber | 0, next = cur + 1;
-        _motorAskS.open = motorOn() && next <= RACES_PER_GAME && (state.carUpgrades.motor | 0) < _motorSched(next);   // the regulars run a bigger motor next race than you do
+        _motorAskS.open = motorOn() && !fieldSyncTune.on && next <= RACES_PER_GAME && (state.carUpgrades.motor | 0) < _motorSched(next);   // the regulars run a bigger motor next race than you do
         // NEVER BOUGHT FOR YOU (owner, 2026-10-25): the window opens on the frame the results are left — by SPACE or a tap — so
         // that same press (a held key, a click or touch still pending, a tap where PUT IT IN sits) must not answer it. Swallow
         // them, make a held key come up first, and take no answer for `grace` seconds.
@@ -37559,18 +40463,19 @@ function _shop2Go() {
 function _shop2Key() {
     if (SHOP2_BOARD.includes(_shop2Sel)) return _shop2Sel;
     let k = null;
-    if (motorOn()) {
-        const l = state.carUpgrades.motor | 0, need = l < upgDef('motor').max ? MOTOR_NEEDS[l + 1] : null;
+    if (motorOn() && !_motorIssued()) {   // ADR 284 Amdt 2: an issued motor needs no parts, so it points at none
+        const need = MOTOR_NEEDS[_motorWant()] || null;
         if (need) k = SHOP2_BOARD.find(q => need[q] && (state.carUpgrades[q] | 0) < need[q]) || null;
     }
     return (_shop2Sel = k || SHOP2_BOARD.find(q => _shop2State(q).s === 'buy') || SHOP2_BOARD[0]);
 }
+function _shop2MotorBtn() { return motorOn() && !_motorIssued() && _shop2State('motor').s !== 'max'; }   // ADR 284 Amdt 1: the Motor box has a button only while there is a motor to buy
 function _shop2Step(d) { const i = SHOP2_BOARD.indexOf(_shop2Key()); _shop2Sel = SHOP2_BOARD[Math.max(0, Math.min(SHOP2_BOARD.length - 1, i + d))]; }
 
 // ── input: rows 0 bills (col 0 GAS / 1 CAR) · 1 the board (col = the part) · 2 the Motor (when on) · last START ────────
 // A tap on a column (or a Motor pill) SELECTS — act 'sel'; every other hit is a press.
 function _shop2Pills(L) {   // the next motor's MISSING parts as pills on the Motor box's last line, each over its own column — drawn AND hit-tested from here
-    const l = state.carUpgrades.motor | 0, need = l < upgDef('motor').max ? MOTOR_NEEDS[l + 1] : null;
+    const need = _motorIssued() ? null : MOTOR_NEEDS[_motorWant()] || null;   // ADR 284 Amdt 2: an issued motor needs no parts
     if (!need) return [];
     const fs = L.fs, y = L.motorY + L.mLine4 - 2, h = _s2box(fs.pill) + 4;
     return Object.keys(need).filter(q => (state.carUpgrades[q] | 0) < need[q]).map(q => {   // a met need VANISHES (owner) — what's left is what's still to buy
@@ -37589,7 +40494,7 @@ function shop2HitTest(tx, ty) {
     for (let i = 0; i < SHOP2_BOARD.length; i++) if (hitRect(tx, ty, { x: _shop2ColX(L, i), y: L.boardY + L.colTop, w: L.colW, h: L.colH })) return { row: 1, col: i, act: 'sel' };
     if (motorOn()) {
         for (const p of _shop2Pills(L)) if (hitRect(tx, ty, p)) return { row: 1, col: SHOP2_BOARD.indexOf(p.k), act: 'sel' };
-        if (hitRect(tx, ty, { x: L.buyXM, y: L.motorY + 8, w: L.buyW, h: L.buyH })) return { row: 2, col: 0 };
+        if (_shop2MotorBtn() && hitRect(tx, ty, { x: L.buyXM, y: L.motorY + 8, w: L.buyW, h: L.buyH })) return { row: 2, col: 0 };
     }
     if (hitRect(tx, ty, { x: L.goCX - L.goW / 2, y: L.goY, w: L.goW, h: L.goH })) return { row: shopRows() - 1, col: 0 };
     if (L.supW > 0 && hitRect(tx, ty, { x: L.supX, y: L.goY, w: L.supW, h: L.goH })) return { row: -3, col: 0, act: 'sup' };   // ADR 255
@@ -37617,12 +40522,6 @@ function _shop2Icon(g, which, x, y, s, c) {   // GAS's pump and CAR's wrench, s 
         g.circle(x + 15.6 * u, y + 4.4 * u, 2 * u).fill({ color: C_UI_ROW });   // the jaw
         g.poly([x + 10.4 * u, y + 7.8 * u, x + 12.2 * u, y + 9.6 * u, x + 5 * u, y + 16.8 * u, x + 3.2 * u, y + 15 * u]).fill({ color: c });
     }
-}
-function _shop2Cog(g, x, y, s, c, hole) {   // the motor's mark: an eight-tooth cog, s px square at (x, y)
-    const pts = [];
-    for (let i = 0; i < 16; i++) { const a = (i / 16) * Math.PI * 2, r = (i % 2 ? 6.6 : 9.4) * s / 20; pts.push(x + s / 2 + r * Math.cos(a), y + s / 2 + r * Math.sin(a)); }
-    g.poly(pts).fill({ color: c });
-    g.circle(x + s / 2, y + s / 2, 3 * s / 20).fill({ color: hole });
 }
 // One bill: its name, its reading, the HUD's gauge, and the button that settles it — amber because a bill isn't a buy;
 // SOLID amber (and the tile ringed red) when it's a must. A settled bill says so where its button was.
@@ -37680,7 +40579,7 @@ function _shop2BuyBtn(g, id, tag, k, st, sub, x, y, L, cursor, ring) {
         short:  [C_SHOP_BG, C_SHOP_LOCK_TXT, `$${st.p}`, `short $${st.p - state.cash}`, C_SHOP_LOCKED],
         locked: [C_SHOP_BG, C_SHOP_LOCK_TXT, `$${st.p}`, st.by === 'fix' ? 'FIX FIRST' : 'GAS FIRST', C_SHOP_LOCK_TXT],
         needs:  [C_SHOP_BG, C_SHOP_LOCK_TXT, `$${st.p}`, 'needs parts', C_SHOP_LOCK_TXT],   // can't be built yet: red
-        max:    [C_SHOP_MAX, C_SHOP_BG, k === 'motor' ? (st.l >= MOTOR_TIER_MAX ? 'TOP MOTOR' : 'FITTED') : 'MAX', '', 0],
+        max:    [C_SHOP_MAX, C_SHOP_BG, 'MAX', '', 0],
     }[st.s];
     const drop = drawMenuBtn(g, x, y, w, h, 10, B[0], id);
     if (B[4]) uiRR(g, x + 1, y + drop + 1, w - 2, h - 2, 9).stroke({ width: 2, color: B[4], alpha: st.s === 'locked' ? 0.45 + 0.55 * ring : 1 });
@@ -37692,18 +40591,38 @@ function _shop2BuyBtn(g, id, tag, k, st, sub, x, y, L, cursor, ring) {
     } else fit(_s2txt(`${tag}B1`, fs.buy, B[2], x + w / 2, y + drop + h / 2, B[1], { ax: 0.5, ay: 0.5 }), fs.buy);
 }
 function _shop2Motor(g, L, mHit, ring) {
-    const fs = L.fs, B = _s2box, y = L.motorY, l = state.carUpgrades.motor | 0, st = _shop2State('motor'), nm = st.s === 'max' ? 0 : l + 1;
+    const issued = _motorIssued();   // ADR 284: the box shows the motor the coming race fits, and sells nothing
+    const fs = L.fs, B = _s2box, y = L.motorY, l = issued ? _motorWant() : state.carUpgrades.motor | 0, st = issued ? { s: 'max', l } : _shop2State('motor'), nm = st.s === 'max' ? 0 : l + 1;
     const mph = (t) => Math.round(specTopAtTier(car(), t) * SPEED_TO_MPH), blocked = st.s === 'needs';
     // A motor that can't be built yet is RED — its next name, its edge, its button — until every part it needs is in.
+    // ADR 284 Amdt 1 (owner, 2026-12-07): with nothing to buy the box is a notice, with no button; the shop before a race that
+    // fits a bigger motor gives it a gold edge.
+    const btn = st.s !== 'max', fresh = !btn && _motorNew();
     uiRR(g, L.MX, y, L.W, L.motorH, 12).fill({ color: C_UI_ROW });
+    if (fresh) uiRR(g, L.MX + 1, y + 1, L.W - 2, L.motorH - 2, 11).stroke({ width: 2, color: C_SHOP_MAX });
     if (blocked) uiRR(g, L.MX + 1, y + 1, L.W - 2, L.motorH - 2, 11).stroke({ width: 2, color: C_SHOP_LOCK_TXT, alpha: 0.6 });
-    _shop2Cog(g, L.MX + 14, y + L.mLine1 + (B(fs.motor) - 20) / 2, 20, C_WHITE, C_UI_ROW);
-    _s2txt('mName', fs.motor, 'Motor', L.MX + 42, y + L.mLine1, C_WHITE);
-    _s2txt('mMph', fs.motorSub, `·  ${mph(l)} mph`, L.MX + 42 + _labelW('Motor', fs.motor) + 8, y + L.mLine1 + B(fs.motor) - B(fs.motorSub), C_SHOP2_SOFT);
+    if (issued) {
+        // ADR 284 Amdt 3 (owner, 2026-12-07): the issued motor's box is its name ("Tuned four Motor", with "(New)" in the shop
+        // it arrives in), what it is and its top speed. Parts short of the motor are the spotter's
+        // to say, in the race and around it (Amdt 5), never here.
+        const name = `${MOTOR_NAMES[l]} Motor`, room = L.W - 28, tw = _labelW(name, fs.motor) + (fresh ? 0.35 * fs.motor + _labelW('(New)', fs.motor) : 0);
+        const ts = Math.min(1, room / tw), ty = y + L.mLine1 + (1 - ts) * B(fs.motor) / 2;
+        _s2txt('mName', fs.motor, name, L.MX + 14, ty, C_WHITE).scale.set(ts);
+        if (fresh) _s2txt('mNew', fs.motor, '(New)', L.MX + 14 + ts * (_labelW(name, fs.motor) + 0.35 * fs.motor), ty, C_SHOP_MAX).scale.set(ts);
+        const line = (id, px, str, ly, tint) => { const t = _s2txt(id, px, str, L.MX + 14, 0, tint), k = Math.min(1, (L.W - 28) / _labelW(str, px)); t.scale.set(k); t.y = ly + (1 - k) * B(px) / 2; };
+        // ADR 284 Amdt 4 (owner, 2026-12-07): the engine itself, then its top speed, then Sal's word. Nothing about the cops'
+        // cars (ADR 287 Amdt 1) and nothing about what comes next (Amdt 6).
+        line('mNow', fs.motorSub, MOTOR_DESC[l], y + L.mLine2, C_SHOP2_SOFT);
+        line('mLead', fs.pill, `Top speed ${mph(l)} mph${fresh ? ` (+${mph(l) - mph(l - 1)})` : ''}`, y + L.mLine3, C_SHOP2_SOFT);
+        line('mSal', fs.pill, `Sal: "${fresh ? MOTOR_SAL_NEW[l] : MOTOR_SAL[l]}"`, y + L.mLine4, fresh ? C_SHOP_MAX : C_UI_LABEL);   // Amdt 6
+        return;
+    }
+    _s2txt('mName', fs.motor, 'Motor', L.MX + 14, y + L.mLine1, C_WHITE);
+    _s2txt('mMph', fs.motorSub, `·  ${mph(l)} mph`, L.MX + 14 + _labelW('Motor', fs.motor) + 8, y + L.mLine1 + B(fs.motor) - B(fs.motorSub), C_SHOP2_SOFT);
     const now = nm ? `${MOTOR_NAMES[l]}  →` : `${MOTOR_NAMES[l]} — ${l >= MOTOR_TIER_MAX ? 'the top motor' : "the regulars' motor"}`;
     // the line stops short of the BUY beside it: at the phone text floor it shrinks to fit (it ran under the button)
     const nowW = _labelW(now, fs.motorSub) + (nm ? 0.4 * fs.motorSub + _labelW(MOTOR_NAMES[nm], fs.motorSub) : 0);
-    const ls = Math.min(1, (L.buyXM - 16 - (L.MX + 14)) / nowW), ly = y + L.mLine2 + (1 - ls) * B(fs.motorSub) / 2;
+    const ls = Math.min(1, ((btn ? L.buyXM - 16 : L.MX + L.W - 14) - (L.MX + 14)) / nowW), ly = y + L.mLine2 + (1 - ls) * B(fs.motorSub) / 2;
     _s2txt('mNow', fs.motorSub, now, L.MX + 14, ly, C_SHOP2_SOFT).scale.set(ls);
     if (nm) _s2txt('mNext', fs.motorSub, MOTOR_NAMES[nm], L.MX + 14 + ls * (_labelW(now, fs.motorSub) + 0.4 * fs.motorSub), ly, blocked ? C_SHOP_LOCK_TXT : C_WHITE).scale.set(ls);
     const pills = nm ? _shop2Pills(L) : [];
@@ -37718,7 +40637,7 @@ function _shop2Motor(g, L, mHit, ring) {
         });
     } else if (nm) _s2txt('mLead', fs.pill, 'ready — every part is in', L.MX + 14, y + L.mLine3, C_SHOP_PRICE);
     else _s2txt('mLead', fs.pill, 'nothing bigger to fit', L.MX + 14, y + L.mLine3, C_SHOP_MAX);
-    _shop2BuyBtn(g, 'shop2motor', 'm', 'motor', st, nm ? `→ ${mph(nm)} mph` : '', L.buyXM, y + 8, L, state.shopRow === 2 || (mHit && mHit.row === 2), ring);
+    if (btn) _shop2BuyBtn(g, 'shop2motor', 'm', 'motor', st, nm ? `→ ${mph(nm)} mph` : '', L.buyXM, y + 8, L, state.shopRow === 2 || (mHit && mHit.row === 2), ring);
 }
 function renderShop2() {
     shopDynamic.clear();
@@ -38828,12 +41747,15 @@ function applySceneVisibility() {
     if (_hsLayer) _hsLayer.visible = playingLike;   // ADR 144's riding smoke, above the cars' lit copies
     if (_tsmLayer) _tsmLayer.visible = playingLike;
     hazardLayer.visible = playingLike;
-    carShadowLayer.visible = playingLike || titleDemo; // matches its per-group gates in renderCarShadows (belt & suspenders — the sprites also hide themselves)
-    itemsLayer.visible = playingLike || titleDemo;
+    // ADR 280 (#290): the title's cars wait for their models (at most 8 s from page start); `?modelhold=0` = as before
+    _mhHeld = titleDemo && _modelHold();   // the scene is set on a change, not every frame: the tilt pass shows the cars when the hold ends
+    const titleCars = titleDemo && !_mhHeld;
+    carShadowLayer.visible = playingLike || titleCars; // matches its per-group gates in renderCarShadows (belt & suspenders — the sprites also hide themselves)
+    itemsLayer.visible = itemShadeLayer.visible = playingLike || titleDemo;
     signsLayer.visible = playingLike || titleDemo;
     if (!playingLike) signGlowLayer.visible = false; // re-shown by renderSignGlow in-race
-    carSprite.visible = state.gameState === 'playing' || state.gameState === 'raceEnd' || titleDemo;
-    trafficLayer.visible = state.gameState === 'playing' || titleDemo || state.raceWatching; // + the finish watch (ADR 111)
+    carSprite.visible = state.gameState === 'playing' || state.gameState === 'raceEnd' || titleCars;
+    trafficLayer.visible = state.gameState === 'playing' || titleCars || state.raceWatching; // + the finish watch (ADR 111)
     rivalsLayer.visible = state.gameState === 'playing' || state.raceWatching; // + the finish watch: rivals keep racing on-screen after you cross
     rivalTagsLayer.visible = state.gameState === 'playing' || (state.raceWatching && state.gameState !== 'gameOver'); // ADR 244: no tags left over a game over; tags follow the rival cars, incl. through the finish watch
     // Zoom backdrop is only meaningful while gameplay layers are visible AND
@@ -38863,6 +41785,12 @@ function applySceneVisibility() {
         for (const pool of [_carLits, _carCovers, _objGlows]) for (const g of pool) g.visible = false;
         _qbHideAll();   // ADR 250: the light meshes
     }
+    // The effect layers only a race's frame clears: the bulbs and the night confetti (_lampGroup), the glowing stripes, the rivals'
+    // outlines and the thread flash, the crowd's and the hazards' lamps, the breakdown flash. Off the road nothing redraws them, so
+    // the last frame's lights stood over the title after a QUIT (#314). Hidden here by the scene; the race's passes don't touch these.
+    const onRoad = state.gameState === 'playing' || state.gameState === 'raceEnd';
+    for (const l of [_lampGroup, _lineGlow, rivalOutlineLayer, fansFxLayer]) if (l) l.visible = onRoad;
+    if (!onRoad) breakdownFlash.visible = false;
     // The title's attract drive draws the road, the canopy and the cars but never runs the night pass, so everything that
     // reads its ambient (the canopy above the multiply, ADR 241's sharp cars, ADR 238's models, the billboards) kept the
     // last race's night — or black at boot. The title is day: hand them a day light (#195).
@@ -38913,6 +41841,7 @@ gameplayLayer.label = 'gameplayLayer';   // profiler name
 gameplayLayer.addChild(roadLayer);
 gameplayLayer.addChild(roadReflectiveLayer); // retroreflective lane/edge paint — additive glow under headlights
 gameplayLayer.addChild(tireTrailsLayer);
+gameplayLayer.addChild(itemShadeLayer);
 gameplayLayer.addChild(itemsLayer);
 gameplayLayer.addChild(signsLayer);
 gameplayLayer.addChild(signGlowLayer); // sign-writing bloom (additive, beam-masked by the night multiply)
@@ -38954,16 +41883,16 @@ if (plainGroundTune.on) {
     const plate = new Graphics().rect(-1e5, -1e5, 2e5, 2e5).fill(0xF4F4F4);
     plate.label = 'plainGround';
     gameplayLayer.addChildAt(plate, gameplayLayer.getChildIndex(tireTrailsLayer));
-    itemsLayer.renderable = false; signsLayer.renderable = false; signGlowLayer.renderable = false;
+    itemsLayer.renderable = false; itemShadeLayer.renderable = false; signsLayer.renderable = false; signGlowLayer.renderable = false;
     const boxes = new Graphics(); boxes.label = 'plainGroundBoxes';
     gameplayLayer.addChild(boxes);
-    const outline = (sp, color) => {
+    const outline = (sp, color, o) => {
         if (!sp || !sp.visible) return;
-        const b = _isleBox(), P = _isleShape();
+        const own = _ownBox(o), b = own || _isleBox(), P = own ? own.shape : _isleShape();
         boxes.resetTransform().translateTransform(sp.x, sp.y).rotateTransform(sp.rotation);
         if (P) {   // ADR 243: the hull's core, pushed out by its border along each vertex's direction from the centre (close enough to see)
             for (let i = 0; i < P.length; i += 2) {
-                const l = Math.hypot(P[i], P[i + 1]) || 1, k = 1 + P.r / l;
+                const l = hyp2(P[i], P[i + 1]) || 1, k = 1 + P.r / l;
                 if (i) boxes.lineTo(P[i] * k, P[i + 1] * k); else boxes.moveTo(P[i] * k, P[i + 1] * k);
             }
             boxes.closePath();
@@ -38975,8 +41904,8 @@ if (plainGroundTune.on) {
         boxes.clear();
         if (!plainGroundTune.boxes || (state.gameState !== 'playing' && state.gameState !== 'raceEnd')) return;
         outline(carSprite, 0x0066FF);
-        for (const tc of state.traffic) outline(tc.sprite, 0xE00000);
-        for (const rv of state.rivals) if (rv.live) outline(rv.sprite, 0xE00000);
+        for (const tc of state.traffic) outline(tc.sprite, 0xE00000, tc);
+        for (const rv of state.rivals) if (rv.live) outline(rv.sprite, 0xE00000, rv);
         for (const ch of (state.chasers || [])) if (ch.live) outline(ch.sprite, 0xE00000);
     }, null, -10);   // after the main tick has posed the sprites, before the render
 }
@@ -39405,7 +42334,10 @@ function _updateCanopyShadow(ox) {
     // #236: NO SHADE OVER A CROSSING. The layer is one slab at the car row's strength, so a bridge or gorge in view under a
     // wood was shaded too: the slab is cut at the crossing's rows (local y is the ring row), the part below it a second sprite.
     let cut0 = Infinity, cut1 = -Infinity;
-    if (_crossArmed()) for (let r = Math.max(0, y0); r <= Math.min(MAX_GAME_ROWS - 1, y1); r += 8) {
+    const head = roadAt(0).wy, rLo = Math.max(0, y0), rHi = Math.min(MAX_GAME_ROWS - 1, y1);
+    if (CUT_TAB && _crossArmed() && _cutTabOn(head - rLo)) {   // ADR 295: the same rows from the race's list
+        for (const e of _cutTab.list) if (head - e.b <= rHi && head - e.a >= rLo) { cut0 = Math.min(cut0, Math.max(rLo, head - e.b)); cut1 = Math.max(cut1, Math.min(rHi, head - e.a)); }
+    } else if (_crossArmed()) for (let r = rLo; r <= rHi; r += 8) {
         if (_demoGeoAt(roadAt(r).wy) > 0.001) { if (r < cut0) cut0 = r; cut1 = r; }
     }
     if (cut1 >= cut0) { cut0 -= 24; cut1 += 24; }
@@ -39838,7 +42770,24 @@ function darkTarget() {
 // (the file otherwise pools everything; see rebuildObstacles's own "no fresh array + objects per driver per
 // frame" comment). Hoisted here + backed by one reused scratch object (_nl) that updateNightLighting writes
 // into each frame instead: same math, same draw order, zero per-frame allocation.
-const _nl = { dayK: 0, ambTint: 0, lightsOn: 0, fwdX: 0, fwdY: 0, rgtX: 0, rgtY: 0, coneA: 0, beamReach: 0, covFloor: 0, py: 0, z: 1, zy: 1, ox: 0, cg: 0 };
+const _nl = { dayK: 0, ambTint: 0, lightsOn: 0, fwdX: 0, fwdY: 0, rgtX: 0, rgtY: 0, coneA: 0, beamReach: 0, covFloor: 0, py: 0, z: 1, zx: 1, zy: 1, ox: 0, cg: 0 };
+// ADR 237 Amendment 11 (#294; `?lightsq=0` = the averaged size, for one build): a light in the night map takes the buffer's
+// squash exactly. The world pose R(r)·S(w, l) under the squash S(zx, zy) is a turn, a skew and two scales: the length
+// edge turns to atan2(zx·sin r, zy·cos r) (what bufRot gave), the width edge to atan2(zy·sin r, zx·cos r), and each
+// edge is scaled by its own stretch. Off the camera zx = zy: the heading and the zoom, as before.
+const LIGHT_SQ = _qsp.get('lightsq') !== '0';
+const _nlSqO = { rot: 0, skew: 0, kx: 1, ky: 1 };
+function _nlSq(r) {
+    const o = _nlSqO, zx = _nl.zx, zy = _nl.zy;
+    if (zx === zy) { o.rot = r; o.skew = 0; o.kx = o.ky = zx; return o; }
+    const c = Math.cos(r), sn = Math.sin(r);
+    o.rot = Math.atan2(zx * sn, zy * c);
+    if (!LIGHT_SQ) { o.skew = 0; o.kx = o.ky = _nl.z; return o; }
+    o.skew = Math.atan2(zy * sn, zx * c) - o.rot; o.kx = hyp2(zx * c, zy * sn); o.ky = hyp2(zx * sn, zy * c);
+    return o;
+}
+// …written to a sprite: heading r, w × l in world scale.
+function _nlPose(s, r, w, l) { const q = _nlSq(r); s.rotation = q.rot; s.skew.set(0, q.skew); s.scale.set(w * q.kx, l * q.ky); }
 // ⭐ HEADLIGHT HABITS (ADR 109, #90). Every rival and civilian switches its lights on at its OWN point in the lighting
 // demand (`lightsOn`: darkness past dusk, floored by bad weather): EARLY (just before dark), ON TIME, LATE, or
 // FORGETFUL (never) — and any collision reminds it (`_lampHit`, set in _noteRub), on for good. The player and every cop
@@ -39950,7 +42899,7 @@ const _cnKey = { x: 0, y: -1, elev: 0.75, k: 0, r: 1, g: 1, b: 1 };
 function _cnKeyLight() {
     const sun = _sunNow(), dark = clamp01(_dbgDark != null ? _dbgDark : state.dark);
     if (sun.up > 0) { _cnKey.x = sun.x; _cnKey.y = sun.y; _cnKey.elev = Math.max(0.12, sun.elev); _cnKey.k = carNrmTune.sun * sun.i; _cnKey.r = sun.r; _cnKey.g = sun.g; _cnKey.b = sun.b; return; }
-    const ml = Math.hypot(carNrmTune.moonX, carNrmTune.moonY) || 1;
+    const ml = hyp2(carNrmTune.moonX, carNrmTune.moonY) || 1;
     _cnKey.x = carNrmTune.moonX / ml; _cnKey.y = carNrmTune.moonY / ml; _cnKey.elev = carNrmTune.moonElev;
     _cnKey.k = carNrmTune.moon * _smooth01((dark - 0.5) / 0.3);
     _cnKey.r = _cnKey.g = _cnKey.b = 1;
@@ -40000,10 +42949,10 @@ const CN_FRAG = `precision highp float;
 // The PREBAKE: every car texture the night pass can meet (vivid, traffic, braking, the three cruiser variants) into
 // one albedo atlas, and each one's normal cell into a matching normal atlas. Runs after loadCarBitmaps (boot and a
 // CAR ART switch, which pauses the race) — never mid-race. Until it lands, cars take the sprite pairs.
-function _carNrmBake(art) {
-    const img = new Image();
+function _carNrmBake(art, van) {   // van: the purple civilian's cell is the van (ADR 292), so its normals are too
+    const img = new Image(), over = van ? _vanOver('cars-van-normal.png') : (im, done) => done(im);
     img.onerror = () => perfNote(`carnormals: ${CAR_ARTS[art].file} has no normal atlas`);
-    img.onload = () => {
+    const bake = (img) => {
         if (art !== carArt) return;   // superseded by another switch
         const W = BASE_CAR.w + 8, H = BASE_CAR.h + 8;   // the 44×64 logical cell every car texture is baked at
         if (!_cnAlb) {
@@ -40033,6 +42982,7 @@ function _carNrmBake(art) {
         _cnArt = art;
         perfNote(`carnormals baked ${_cnCells.size} cells (${art})`);
     };
+    img.onload = () => over(img, bake);
     img.src = CAR_ARTS[art].file.replace('.png', '-normal.png');
 }
 function _cnShaderGet() {   // #247: warmed on the title once the atlas has baked
@@ -40123,7 +43073,7 @@ function _cnPush(tex, x, y, rot, sx, sy, floor, flat, beamCover, beamGlow) {
     const br = ar + (1 - ar) * f + flat, bg = ag + (1 - ag) * f + flat, bb = ab + (1 - ab) * f + flat;
     const er = (1 - ar) * bc + beamGlow, eg = (1 - ag) * bc + beamGlow, eb = (1 - ab) * bc + beamGlow;
     // toward-light directions, rotated into the sprite's local frame (y down = toward the car's rear)
-    let lx = carSprite.x - x, ly = carSprite.y - y; const ll = Math.hypot(lx, ly); if (ll > 1e-3) { lx /= ll; ly /= ll; } else lx = ly = 0;
+    let lx = carSprite.x - x, ly = carSprite.y - y; const ll = hyp2(lx, ly); if (ll > 1e-3) { lx /= ll; ly /= ll; } else lx = ly = 0;
     const mx = _cnKey.x, my = _cnKey.y;
     const blx = lx * c + ly * s, bly = -lx * s + ly * c, mlx = mx * c + my * s, mly = -mx * s + my * c;
     for (let v = 0; v < 4; v++) {
@@ -40159,13 +43109,14 @@ function _cnFlush() {
 // to the lit pass continuously (its floor, beam and glow all rise from 0 with lightsOn).
 // Same gates as the lit pass: falling cars sit it out, traffic + chasers only while driving.
 // Every car a day pass draws, handed to `put(tex, x, y, rot, sx, sy)` — shared by the mesh pass and ADR 241's plain one.
+function _dayCarAdd(spr, put) { if (spr && spr.visible && spr.texture) put(spr.texture, spr.x, spr.y, spr.rotation, spr.scale.x, spr.scale.y); }
 function _dayCarsEach(put) {
-    const add = (spr) => { if (spr && spr.visible && spr.texture) put(spr.texture, spr.x, spr.y, spr.rotation, spr.scale.x, spr.scale.y); };
+    const add = GCREUSE ? _dayCarAdd : (spr) => { if (spr && spr.visible && spr.texture) put(spr.texture, spr.x, spr.y, spr.rotation, spr.scale.x, spr.scale.y); };   // (#287: was a function made per call)
     if (state.gameState === 'playing') {
-        for (const tc of state.traffic) if (!tc._fall) add(tc.sprite);
-        if (state.chasers) for (const ch of state.chasers) if (ch.live && !ch._fall) add(ch.sprite);
+        for (const tc of state.traffic) if (!tc._fall) add(tc.sprite, put);
+        if (state.chasers) for (const ch of state.chasers) if (ch.live && !ch._fall) add(ch.sprite, put);
     }
-    if ((state.gameState === 'playing' || state.raceWatching) && state.rivals) for (const rv of state.rivals) if (rv.live && !rv._fall) add(rv.sprite);
+    if ((state.gameState === 'playing' || state.raceWatching) && state.rivals) for (const rv of state.rivals) if (rv.live && !rv._fall) add(rv.sprite, put);
     if (playerSprite.visible && playerSprite.texture && !state.demoFall)
         put(playerSprite.texture, carSprite.x, carSprite.y, carSprite.rotation, carSprite.scale.x * playerSprite.scale.x, carSprite.scale.y * playerSprite.scale.y);
 }
@@ -40223,14 +43174,16 @@ function _ioPass(lit) {
                 const cv = new Sprite(); cv.anchor.set(0.5);
                 const li = new Sprite(); li.anchor.set(0.5); li.blendMode = 'add';
                 const w = new Sprite(); w.anchor.set(0.5); w.visible = false;
-                _ioS.addChild(cv, li); _ioW.addChild(w);
-                q = _ioPks[n] = { cv, li, w };
+                const gl = new Sprite(_glimNone); gl.anchor.set(0.5); gl.visible = glimTune.on;
+                _ioS.addChild(cv, li, gl); _ioW.addChild(w);
+                q = _ioPks[n] = { cv, li, gl, w };
             }
             n++;
             q.cv.texture = tx; _ioPose(q.cv, it, 1); q.cv.tint = lit ? _nlCoverLitBy(it.x, it.y) : amb; if (!q.cv.visible) q.cv.visible = true;
             const on = selfA > 0.004;
             if (q.li.visible !== on) q.li.visible = on;
             if (on) { q.li.texture = tx; _ioPose(q.li, it, 1); q.li.alpha = selfA; }
+            if (glimTune.on) { const f = _glimFrame(tx, it.x); if (q.gl.texture !== f) q.gl.texture = f; _ioPose(q.gl, it, 1); if (!q.gl.visible) q.gl.visible = true; }
             const k = _ioFog(q.w, tx, it.y);
             if (k) _ioPose(q.w, it, k);
         }
@@ -40243,7 +43196,7 @@ function _ioPass(lit) {
             _ioPose(c, t, 1); c.tint = lit ? _nlCoverLitBy(t.x, t.y) : amb; if (!c.visible) c.visible = true;
         }
     }
-    for (let i = n; i < _ioPks.length; i++) { const q = _ioPks[i]; if (q.cv.visible) q.cv.visible = false; if (q.li.visible) q.li.visible = false; if (q.w.visible) q.w.visible = false; }
+    for (let i = n; i < _ioPks.length; i++) { const q = _ioPks[i]; if (q.cv.visible) q.cv.visible = false; if (q.li.visible) q.li.visible = false; if (q.gl.visible) q.gl.visible = false; if (q.w.visible) q.w.visible = false; }
     for (let i = nt; i < _ioTxs.length; i++) if (_ioTxs[i].visible) _ioTxs[i].visible = false;
     if (road && _ioFlat) {
         const glow = lit ? Math.min(1, _nl.lightsOn * 2.2) * nightGlowTune.sign : 0, fs = _signTextSolve.signFs || 24;
@@ -40329,16 +43282,17 @@ function _qbGrow(B, cap) {
     B.P = P; B.C = C; B.cap = cap;
 }
 // One quad, posed like a Sprite with this anchor: centre (x, y), rotation, scale (sx, sy) of the texture's size.
-function _qbPush(B, x, y, rot, sx, sy, tint, alpha) {
+function _qbPush(B, x, y, rot, sx, sy, tint, alpha, skew = 0) {   // skew: the width edge's turn past rot (ADR 237 Amendment 11)
     if (alpha <= 0) return;
     if (B.n >= B.cap) _qbGrow(B, Math.max(64, B.cap * 2));
     const w = B.tex.width * sx, h = B.tex.height * sy, c = Math.cos(rot), s = Math.sin(rot);
+    const cw = skew ? Math.cos(rot + skew) : c, sw = skew ? Math.sin(rot + skew) : s;
     const x0 = -B.ax * w, x1 = x0 + w, y0 = -B.ay * h, y1 = y0 + h;
     const P = B.P, o = B.n * 8;
-    P[o] = x + x0 * c - y0 * s;     P[o + 1] = y + x0 * s + y0 * c;
-    P[o + 2] = x + x1 * c - y0 * s; P[o + 3] = y + x1 * s + y0 * c;
-    P[o + 4] = x + x1 * c - y1 * s; P[o + 5] = y + x1 * s + y1 * c;
-    P[o + 6] = x + x0 * c - y1 * s; P[o + 7] = y + x0 * s + y1 * c;
+    P[o] = x + x0 * cw - y0 * s;     P[o + 1] = y + x0 * sw + y0 * c;
+    P[o + 2] = x + x1 * cw - y0 * s; P[o + 3] = y + x1 * sw + y0 * c;
+    P[o + 4] = x + x1 * cw - y1 * s; P[o + 5] = y + x1 * sw + y1 * c;
+    P[o + 6] = x + x0 * cw - y1 * s; P[o + 7] = y + x0 * sw + y1 * c;
     const a = Math.min(1, alpha), r = ((tint >> 16) & 255) / 255 * a, g = ((tint >> 8) & 255) / 255 * a, b = (tint & 255) / 255 * a;
     const C = B.C, k = B.n * 16;
     for (let v = 0; v < 16; v += 4) { C[k + v] = r; C[k + v + 1] = g; C[k + v + 2] = b; C[k + v + 3] = a; }
@@ -40378,12 +43332,15 @@ function _nlLampPair(cx, cy, rot, fX, fY, rX, rY, hA, tA, tBump, hazSide, sc = 1
     // ADR 257: a car wearing its model keeps no bulbs on the road — what they would be is left on its sprite for the
     // model pass (_mlCar), which lights the model's lamp faces and stands the glows at the lamps' height
     if (spr && _mlModelled(spr)) { spr._lmH = hA; spr._lmT = tA; spr._lmB = tBump; spr._lmZ = hazSide; spr._lmS = sc; spr._lmF = _tmStamp; return; }
-    const hx = cx + fX * lampTune.fwd * sc, hy = cy + fY * lampTune.fwd * sc;
-    const tx = cx - fX * lampTune.back * sc, ty = cy - fY * lampTune.back * sc;
+    const own = _texLamps.size && spr ? _texLamps.get(spr.texture) : undefined;   // ADR 292: a cell with its own lamp pairs (the van)
+    const fwd = own ? own[0] : lampTune.fwd, headSide = own ? own[1] : lampTune.headSide, back = own ? own[2] : lampTune.back, tailSide = own ? own[3] : lampTune.side;
+    const sl = sc * _sprLong(spr);
+    const hx = cx + fX * fwd * sl, hy = cy + fY * fwd * sl;
+    const tx = cx - fX * back * sl, ty = cy - fY * back * sl;
     for (let side = -1; side <= 1; side += 2) {
-        _nlLamp(hx + rX * lampTune.headSide * side * sc, hy + rY * lampTune.headSide * side * sc, lampTune.warm, hA, lampTune.headLong * sc, lampTune.headShort * sc, rot + side * lampTune.headSweep, lampTune.headGlow);
+        _nlLamp(hx + rX * headSide * side * sc, hy + rY * headSide * side * sc, lampTune.warm, hA, lampTune.headLong * sc, lampTune.headShort * sc, rot + side * lampTune.headSweep, lampTune.headGlow);
         const haz = _blinkOn && hazSide && (hazSide === 2 || hazSide === side);
-        _nlLamp(tx + rX * lampTune.side * side * sc, ty + rY * lampTune.side * side * sc, haz ? lampTune.hazCol : lampTune.tailCol, tA, lampTune.tailLong * tBump * sc, lampTune.tailShort * tBump * sc, rot - side * lampTune.tailSweep, lampTune.glow);
+        _nlLamp(tx + rX * tailSide * side * sc, ty + rY * tailSide * side * sc, haz ? lampTune.hazCol : lampTune.tailCol, tA, lampTune.tailLong * tBump * sc, lampTune.tailShort * tBump * sc, rot - side * lampTune.tailSweep, lampTune.glow);
     }
 }
 const _nlProjGY = (gy) => _nl.py + (gy - carSprite.y) * _nl.zy;   // gameplay-y → night-RT screen-y (zy: the zoom, or the camera's squash along the road — ADR 237)
@@ -40477,16 +43434,12 @@ function updateNightLighting(dt) {
     if (lit) {
         _nl.cg = 0; _cnN = 0; _qbEnsure(); // reset the [cover,lit]/lamp pool cursors every lit frame — these used to be `let cg = 0`/`let lg = 0` re-declared fresh each call; missing this reset let every frame claim new pool slots forever instead of reusing last frame's, so old pairs never got hidden (a growing smear of every past frame's cars/lamps).
         // ADR 237: under the camera the light-map is drawn in the squashed buffer space and stretched back, so a light
-        // sized by the zoom would come out 1.5–1.8× too big — size it by the squash instead (its mean: the stretch is a
-        // touch anisotropic, about 1.8 across to 1.5 along). Slice 3: WHERE another car's light goes is exact — its
-        // offset from your car is squashed per axis (zx, zy); only a light's own SIZE keeps the mean (within 8%). The
-        // mean on a position put a car 1,000 rows ahead's lights a car length behind it.
+        // sized by the zoom would come out too big — it takes the squash instead. Slice 3: WHERE another car's light goes
+        // is exact — its offset from your car is squashed per axis (zx, zy). Amendment 11 (#294): so are its SIZE and its
+        // turn (_nlSq). The size kept the mean `z` while the squash was 1.8 : 1.5; at today's 2.4 : 1 that drew every light
+        // 55% wider and 36% shorter than in 2D. `z` is left for `?lightsq=0`.
         const rot = carSprite.rotation, z = _tiltLiveNow ? Math.sqrt(_tiltRest.kx * _tiltRest.ky) : _directOn ? gameplayLayer.scale.x : currentZoom();   // ADR 247: the layer's squashed scale
         const zx = _tiltLiveNow ? _tiltRest.kx : z, zy = _tiltLiveNow ? _tiltRest.ky : z;
-        // …and a light's DIRECTION is squashed the same way (#196): a car drawn in the squashed buffer leans less than its
-        // heading, so a cone posed at the raw heading pointed further into every turn than the car once the camera
-        // stretched it back — a beam that "led" the steering. Off the camera zx = zy and this is the heading.
-        const bufRot = (r) => zx === zy ? r : Math.atan2(zx * Math.sin(r), zy * Math.cos(r));
         // With the low-res buffer on, the car lives in the detached _gameRoot, which
         // renders straight to the buffer in logical WIDTH×HEIGHT space — so its global
         // position is ALREADY in night-RT space. Applying viewport.toLocal on top would
@@ -40496,7 +43449,7 @@ function updateNightLighting(dt) {
         const p = _directOn ? _gameRoot.toLocal(_gp) : _gameRoot ? _gp : viewport.toLocal(_gp);   // ADR 247: the direct draw's container is IN the viewport
         const fwdX = Math.sin(rot), fwdY = -Math.cos(rot); // car forward (faces up at rot 0)
         const rgtX = Math.cos(rot), rgtY = Math.sin(rot);   // car-local +x (right)
-        _nl.z = z; _nl.zy = zy; _nl.py = p.y; _nl.fwdX = fwdX; _nl.fwdY = fwdY; _nl.rgtX = rgtX; _nl.rgtY = rgtY; // read by the hoisted night-light helpers below
+        _nl.z = z; _nl.zx = zx; _nl.zy = zy; _nl.py = p.y; _nl.fwdX = fwdX; _nl.fwdY = fwdY; _nl.rgtX = rgtX; _nl.rgtY = rgtY; // read by the hoisted night-light helpers below
         // Headlights — twin cones from the nose. CLEAR air: a SHORT modest pool just ahead (matte asphalt only
         // returns near-field spill; the beam itself is near-invisible — the retroreflective markings + lit cars
         // carry the reach). FOG: the cone STRETCHES + brightens into the long hazy shaft, synced with _coneBlur.
@@ -40504,12 +43457,12 @@ function updateNightLighting(dt) {
         const coneLen = beamTune.lenClear + (beamTune.lenFog - beamTune.lenClear) * _beamHaze;
         _nl.coneA = coneA; _nl.beamReach = 240 * coneLen; // read by _nlBeamLightAt below
         const _nose = 26 - (_mlModelled(playerSprite) ? ML_CONE_BACK : 0);   // ADR 257: under a model the cone's bright apex starts under the bonnet
-        const frontX = p.x + fwdX * _nose * zx, frontY = p.y + fwdY * _nose * zy, rotB = bufRot(rot);
+        const frontX = p.x + fwdX * _nose * zx, frontY = p.y + fwdY * _nose * zy;
+        const gx = LIGHT_SQ ? zx : z, gy = LIGHT_SQ ? zy : z;   // Amendment 11: a round glow's scale, and an offset's, per axis
         for (let i = 0; i < 2; i++) {
             const s = _nightBeams[i], side = i === 0 ? -1 : 1;
             s.position.set(frontX + rgtX * 6 * zx * side, frontY + rgtY * 6 * zy * side);
-            s.rotation = rotB + side * 0.04;   // near-parallel — the two cones overlap into one beam ahead
-            s.scale.set(z * 1.3, z * coneLen); // wider cones so they merge; LENGTH rides the fog (short pool → long shaft)
+            _nlPose(s, rot + side * 0.04, 1.3, coneLen);   // near-parallel — the two cones overlap into one beam ahead; wider cones so they merge; LENGTH rides the fog (short pool → long shaft). Amendment 11: squashed per axis
             s.alpha = _dbgNoBeams ? 0 : lightsOn * coneA; // clear night → modest near-pool; fog → the bright shaft
         }
         // Fog bloom: soften the whole cone group by the eased haze amount. Crisp (filter detached) in clear air;
@@ -40523,17 +43476,17 @@ function updateNightLighting(dt) {
         // Taillights — dim red glow when lit, brighter + bigger while braking.
         _tailBrake += ((state.braking ? 1 : 0) - _tailBrake) * 0.35; // smooth the on/off so it doesn't pop
         const tailA = lightsOn * (0.24 + 0.66 * _tailBrake);
-        const tailZ = z * (0.5 + 0.5 * _tailBrake);
+        const tailK = 0.5 + 0.5 * _tailBrake;
         const rearX = p.x - fwdX * 24 * zx, rearY = p.y - fwdY * 24 * zy;
         if (TAIL_BAR) {   // #102: ONE ellipse across the back, as every other car — the second pooled sprite sits out
             const s = _nightTails[0], g = 1 + tailBarTune.brakeGrow * _tailBrake;
-            s.position.set(rearX, rearY); s.rotation = rotB;
-            s.scale.set(z * tailBarTune.w * g, z * tailBarTune.h * g);
+            s.position.set(rearX, rearY);
+            _nlPose(s, rot, tailBarTune.w * g, tailBarTune.h * g);
             s.alpha = lightsOn * (tailBarTune.alpha + tailBarTune.brakeAlpha * _tailBrake);
         } else for (let i = 0; i < 2; i++) {
             const s = _nightTails[i], side = i === 0 ? -1 : 1;
-            s.position.set(rearX + rgtX * 8 * z * side, rearY + rgtY * 8 * z * side);
-            s.scale.set(tailZ);
+            s.position.set(rearX + rgtX * 8 * gx * side, rearY + rgtY * 8 * gy * side);
+            s.scale.set(gx * tailK, gy * tailK);
             s.alpha = tailA;
         }
         // ---- Car body RE-LIGHT as [COVER, LIT] pairs (see _nlCarPairTex above), COVER tint lerped ambient→white by
@@ -40597,7 +43550,7 @@ function updateNightLighting(dt) {
                 if (edgeFade <= 0) continue; // fully faded — pooled sprites stay hidden via the trailing cleanup
                 const _sw = _lampSwitch(tc, lightsOn, dt); // ADR 109: this driver's lights habit (1 = on). Beams, tail bar and bulbs follow it; the body glow below doesn't
                 if (carCullTune.on) {   // ADR 178: skip lights that can't reach the screen. The box spans body + cone (nose to tip, at its width) + tail bar. After _lampSwitch, so the habit's clock still runs
-                    const k = z * (tc.sprite.scale.x || 1);
+                    const k = Math.max(gx, gy) * (tc.sprite.scale.x || 1);   // Amendment 11: the larger axis bounds the light
                     const tipX = tpX + fx * (26 * k + _beamTex.height * 0.94 * coneLen * k), tipY = tpY + fy * (26 * k + _beamTex.height * 0.94 * coneLen * k);
                     const pad = Math.max(CAR_REACH * k, _beamTex.width * 0.8 * k, 24 * k + _glowTex.width * 0.25 * k) + 8;
                     if (Math.max(tpX, tipX) + pad < 0 || Math.min(tpX, tipX) - pad > WIDTH || Math.max(tpY, tipY) + pad < 0 || Math.min(tpY, tipY) - pad > HEIGHT) continue;
@@ -40610,12 +43563,14 @@ function updateNightLighting(dt) {
                 // round-glow A/B behind ?allcones was retired in the Phase 2 cleanup.)
                 const _csc = tc.sprite.scale.x || 1;                 // Road Trip `wonder` size (1 elsewhere) — the nose moves out with the body, and the beam grows with the lamp throwing it
                 const _tn = 26 - (_mlModelled(tc.sprite) ? ML_CONE_BACK : 0);   // ADR 257: the apex under the model's bonnet
-                const nx = tpX + fx * _tn * zx * _csc, ny = tpY + fy * _tn * zy * _csc; // nose, matching the player's 26*z
-                const trX = tpX - fx * 24 * zx * _csc, trY = tpY - fy * 24 * zy * _csc; // rear centre (also used by the blink below) — rides the body's size like the nose above
+                const _cscL = _csc * _sprLong(tc.sprite);            // ADR 296: the nose and the tail of a car with its own length
+                const nx = tpX + fx * _tn * zx * _cscL, ny = tpY + fy * _tn * zy * _cscL; // nose, matching the player's 26*z
+                const trX = tpX - fx * 24 * zx * _cscL, trY = tpY - fy * 24 * zy * _cscL; // rear centre (also used by the blink below) — rides the body's size like the nose above
                 // ADR 250: the cone (a touch wider than one player cone; its length rides the fog like the player's, and the
                 // whole beam rides the car) and the red taillight BAR across the back — what you mostly see, behind same-direction traffic
-                _qbPush(_qbCones, nx, ny, bufRot(tr), z * 1.6 * _csc, z * coneLen * _csc, 0xffffff, (_dbgNoBeams ? 0 : lightsOn * coneA * 0.75) * edgeFade * _sw);
-                _qbPush(_qbTails, trX, trY, bufRot(tr), z * 0.5 * _csc, z * 0.24 * _csc, C_TAIL_GLOW, lightsOn * 0.55 * edgeFade * _sw);
+                const _q = _nlSq(tr), _qx = _q.kx * _csc, _qy = _q.ky * _csc;   // Amendment 11: this car's lights under the squash
+                _qbPush(_qbCones, nx, ny, _q.rot, _qx * 1.6, _qy * coneLen, 0xffffff, (_dbgNoBeams ? 0 : lightsOn * coneA * 0.75) * edgeFade * _sw, _q.skew);
+                _qbPush(_qbTails, trX, trY, _q.rot, _qx * 0.5, _qy * 0.24, C_TAIL_GLOW, lightsOn * 0.55 * edgeFade * _sw, _q.skew);
                 // Body re-light = a constant faint glow (nightGlowTune.otherCar) PLUS a bump for cars caught in YOUR
                 // headlight beam: brightest when the car sits square in the cone (on-axis + close), falling to zero
                 // off to the side, too far ahead, or behind you. Geometry is in gameplay units (same frame as the
@@ -40668,13 +43623,13 @@ function updateNightLighting(dt) {
             _copGlowR.visible = _copGlowB.visible = true;
             if (_copBitmap) { // bitmap bar sits off-centre + toward the tail — use the measured cell offsets (right axis + rear axis)
                 const bx = -cry, by = crx; // car-local rear (+y) axis
-                _copGlowR.position.set(cpX + (crx * COP_BAR_RED.dx + bx * COP_BAR_RED.dy) * z, cpY + (cry * COP_BAR_RED.dx + by * COP_BAR_RED.dy) * z);
-                _copGlowB.position.set(cpX + (crx * COP_BAR_BLUE.dx + bx * COP_BAR_BLUE.dy) * z, cpY + (cry * COP_BAR_BLUE.dx + by * COP_BAR_BLUE.dy) * z);
+                _copGlowR.position.set(cpX + (crx * COP_BAR_RED.dx + bx * COP_BAR_RED.dy) * gx, cpY + (cry * COP_BAR_RED.dx + by * COP_BAR_RED.dy) * gy);
+                _copGlowB.position.set(cpX + (crx * COP_BAR_BLUE.dx + bx * COP_BAR_BLUE.dy) * gx, cpY + (cry * COP_BAR_BLUE.dx + by * COP_BAR_BLUE.dy) * gy);
             } else {
-                _copGlowR.position.set(cpX - crx * 6 * z, cpY - cry * 6 * z); // red over the left bar half (vector bar)
-                _copGlowB.position.set(cpX + crx * 6 * z, cpY + cry * 6 * z); // blue over the right bar half
+                _copGlowR.position.set(cpX - crx * 6 * gx, cpY - cry * 6 * gy); // red over the left bar half (vector bar)
+                _copGlowB.position.set(cpX + crx * 6 * gx, cpY + cry * 6 * gy); // blue over the right bar half
             }
-            _copGlowR.scale.set(z * 0.85); _copGlowB.scale.set(z * 0.85);
+            _copGlowR.scale.set(gx * 0.85, gy * 0.85); _copGlowB.scale.set(gx * 0.85, gy * 0.85);
             _copGlowR.alpha = (copBlue ? 0.22 : 1.0) * lightsOn; // inactive half dims but never fully off (reads better, like real strobes)
             _copGlowB.alpha = (copBlue ? 1.0 : 0.22) * lightsOn;
         } else if (_copGlowR) {
@@ -40695,8 +43650,8 @@ function updateNightLighting(dt) {
                     const ot = rv._tOt, kk = (rv._tGK || 1) * groundFx.carNight;
                     const gt = ot.ground || ot.glow;
                     if (g.texture !== gt) g.texture = gt;
-                    g.rotation = rs.rotation; g.width = rs.width * ot.fx * kk * z; g.height = rs.height * ot.fy * kk * z;
-                } else { if (g.texture !== _glowTex) g.texture = _glowTex; g.rotation = 0; g.scale.set(z * groundFx.night); }
+                    const q = _nlSq(rs.rotation); g.rotation = q.rot; g.skew.set(0, q.skew); g.width = rs.width * ot.fx * kk * q.kx; g.height = rs.height * ot.fy * kk * q.ky;
+                } else { if (g.texture !== _glowTex) g.texture = _glowTex; g.rotation = 0; g.skew.set(0, 0); g.scale.set(gx * groundFx.night, gy * groundFx.night); }
                 g.alpha = ga * groundFx.nightA * lightsOn; g.visible = true; n++;
             }
             for (let i = n; i < _temperGlows.length; i++) _temperGlows[i].visible = false;
@@ -40713,13 +43668,13 @@ function updateNightLighting(dt) {
             _copGlowPR.visible = _copGlowPB.visible = true;
             if (_copBitmap) {
                 const bx = -pry, by = prx;
-                _copGlowPR.position.set(p.x + (prx * COP_BAR_RED.dx + bx * COP_BAR_RED.dy) * z, p.y + (pry * COP_BAR_RED.dx + by * COP_BAR_RED.dy) * z);
-                _copGlowPB.position.set(p.x + (prx * COP_BAR_BLUE.dx + bx * COP_BAR_BLUE.dy) * z, p.y + (pry * COP_BAR_BLUE.dx + by * COP_BAR_BLUE.dy) * z);
+                _copGlowPR.position.set(p.x + (prx * COP_BAR_RED.dx + bx * COP_BAR_RED.dy) * gx, p.y + (pry * COP_BAR_RED.dx + by * COP_BAR_RED.dy) * gy);
+                _copGlowPB.position.set(p.x + (prx * COP_BAR_BLUE.dx + bx * COP_BAR_BLUE.dy) * gx, p.y + (pry * COP_BAR_BLUE.dx + by * COP_BAR_BLUE.dy) * gy);
             } else {
-                _copGlowPR.position.set(p.x - prx * 6 * z, p.y - pry * 6 * z);
-                _copGlowPB.position.set(p.x + prx * 6 * z, p.y + pry * 6 * z);
+                _copGlowPR.position.set(p.x - prx * 6 * gx, p.y - pry * 6 * gy);
+                _copGlowPB.position.set(p.x + prx * 6 * gx, p.y + pry * 6 * gy);
             }
-            _copGlowPR.scale.set(z * 0.85); _copGlowPB.scale.set(z * 0.85);
+            _copGlowPR.scale.set(gx * 0.85, gy * 0.85); _copGlowPB.scale.set(gx * 0.85, gy * 0.85);
             _copGlowPR.alpha = (copBlue ? 0.22 : 1.0) * lightsOn;
             _copGlowPB.alpha = (copBlue ? 1.0 : 0.22) * lightsOn;
         } else if (_copGlowPR) {
@@ -40751,7 +43706,8 @@ function updateNightLighting(dt) {
     // driving settles to ZERO light-map renders; dusk/dawn/night cadence is unchanged.
     // ADR 249: the ambient is a uniform (every frame, no render); the lights render once, only while there are any
     _nmQuadAmb(_ambTint);
-    if (_nightmapTick === 0 && (lit || _nmLastLit || _lastNightmapTint === -1)) {   // -1: a fresh target (setNightmapScale) gets one clear
+    // ADR 263 slice 4: under ?worldhz=30 the map is drawn with the buffer and held with it (the camera's shader compares the two)
+    if (!(W30_LIGHT && _w30.skip) && (_nightmapTick === 0 || (W30_LIGHT && _w30.prev)) && (lit || _nmLastLit || _lastNightmapTint === -1)) {   // -1: a fresh target (setNightmapScale) gets one clear
         app.renderer.render({ container: _nightScene, target: _nightRT, clear: true });
         _lastNightmapTint = _ambTint;
         _nmLastLit = lit;
@@ -41332,7 +44288,7 @@ function updateWeather(dt) {
             fc.visible = lit;
             if (lit) {
                 fc.position.copyFrom(nb.position);
-                fc.rotation = nb.rotation;
+                fc.rotation = nb.rotation; fc.skew.copyFrom(nb.skew);
                 fc.scale.set(nb.scale.x * 1.15, nb.scale.y * 1.15);
                 fc.alpha = _roadLightsOn * _cutStrength;
             }
@@ -41340,7 +44296,7 @@ function updateWeather(dt) {
             gb.visible = shaft;
             if (shaft) {
                 gb.position.copyFrom(nb.position);
-                gb.rotation = nb.rotation;
+                gb.rotation = nb.rotation; gb.skew.copyFrom(nb.skew);
                 gb.scale.set(nb.scale.x * 1.0, nb.scale.y * 1.15);
                 gb.alpha = _roadLightsOn * _wxFogA * 0.55;   // the DISPLAYED fog, so the shafts thin out with the bank instead of snapping off with its level
             }
@@ -41552,7 +44508,7 @@ function _tiltApply(px, py, cy) {
     }
     // Ground → screen on (x, s, 1), with h = 0 — its third row is the depth, so the exact inverse returns
     // (x, s, 1)/depth: w > 0 in front of the camera, w ≤ 0 above the horizon (the sky).
-    const W2 = WIDTH / 2, H2 = HEIGHT / 2, f = o.f, sn = o.sn, cs = o.cs, Hc = o.Hc;
+    const W2 = WIDTH / 2, H2 = _tiltPY(), f = o.f, sn = o.sn, cs = o.cs, Hc = o.Hc;
     const m00 = f, m01 = W2 * sn, m02 = W2 * Hc * cs;
     const m11 = H2 * sn - f * cs, m12 = H2 * Hc * cs + f * Hc * sn;
     const m21 = sn, m22 = Hc * cs;   // m10 = m20 = 0
@@ -41569,6 +44525,16 @@ function _tiltApply(px, py, cy) {
     P[3] = i01 / B.W + uN * i21; P[4] = -i11 / B.H + vN * i21; P[5] = i21;
     P[6] = i02 / B.W + uN * i22; P[7] = -i12 / B.H + vN * i22; P[8] = i22;
     const N = _tiltU.uniforms.uNadir; N[0] = uN; N[1] = vN; N[2] = 1 / Hc; N[3] = TILT_HMAX;
+    if (W30_LIGHT) {   // slice 4: the shift this frame's buffer is read at, and whether there is a pool to move
+        const L = _tiltU.uniforms.uL30, A = _tiltU.uniforms.uL30A;
+        const on = (du !== 0 || dv !== 0) && !!_nightRT && !!nightLightSprite && nightLightSprite.visible && _nl.lightsOn > 0.001;
+        L[0] = du; L[1] = -dv; L[2] = HEIGHT / (HEIGHT + NIGHT_PAD); L[3] = on ? 1 : 0;
+        if (on) {
+            const a = _nmQuadShader.resources.nm.uniforms.uAmb;
+            A[0] = a[0]; A[1] = a[1]; A[2] = a[2]; A[3] = _scatterSprite && _scatterSprite.visible ? _scatterSprite.alpha : 0;
+            if (_tiltShader && _tiltShader.resources.uLight !== _nightRT.source) _tiltShader.resources.uLight = _nightRT.source;
+        }
+    }
     const hv = _tiltU.uniforms.uHazeV, head = B.carBY - TILT_AHEAD;
     hv[0] = (head + Math.max(1, tiltTune.haze)) / B.H; hv[1] = head / B.H; hv[2] = 0.06;
 }
@@ -41685,7 +44651,14 @@ const TILT_FRAG = `
     uniform sampler2D uFarLook;   // ADR 253: the verge look in view (its ratio encoding: 0.5 = ×1)
     uniform vec4 uFarG;    // xy: buffer px → verge world px (mod the tile), z: 1 / the tile, w: 1 = the far ground wears it
     uniform vec4 uFarT;    // x: the look's strength, y: its colour share (vergeLookTune)
-` + TILT_SKY_GLSL + `
+` + (W30_LIGHT ? `
+    uniform sampler2D uLight;   // ADR 263 slice 4: the night's light map, as the multiply quad reads it
+    uniform vec4 uL30;     // xy: how far the kept buffer is slid (uv), z: buffer v → light map v, w: 1 = a kept frame with the lights on
+    uniform vec4 uL30A;    // rgb: the ambient, a: the scatter's strength
+    vec3 w30Mul(vec2 q, vec3 l) {
+        float t = clamp((length(q - vec2(0.5, 0.6)) - 0.5) / 0.52, 0.0, 1.0);
+        return min(vec3(1.0), uL30A.rgb * mix(vec3(1.0), vec3(178.0, 186.0, 202.0) / 255.0, t) + l);
+    }` : '') + TILT_SKY_GLSL + `
     void main() {
         vec4 sky = vec4(uHaze.rgb, 1.0) * uHaze.a;
         vec3 p = uS2B * vec3(vPos, 1.0);
@@ -41711,6 +44684,12 @@ const TILT_FRAG = `
                 break;
             }
         }
+` + (W30_LIGHT ? `
+        if (uL30.w > 0.5) {   // the pool baked into this pixel out, the pool that belongs here in
+            vec2 qb = vec2(uv.x, uv.y * uL30.z), qn = vec2(uv.x - uL30.x, (uv.y - uL30.y) * uL30.z);
+            vec3 lb = texture(uLight, qb).rgb, ln = texture(uLight, qn).rgb;
+            c.rgb = clamp(c.rgb * w30Mul(qn, ln) / max(w30Mul(qb, lb), vec3(1.0 / 255.0)) + (ln - lb) * uL30A.a, 0.0, 1.0);
+        }` : '') + `
         if (uHaze.a > 0.0) {
             float t = uHazeV.w > 0.5 ? clamp((uHazeV.x - uv.y) / max(1e-6, uHazeV.x - uHazeV.y), 0.0, 1.0) : 0.0;
             t = max(t, clamp((abs(uv.x - 0.5) * 2.0 - (1.0 - uHazeV.z)) / uHazeV.z, 0.0, 1.0));
@@ -41746,11 +44725,12 @@ function _makeTiltMesh(tex) {
         uSkyC: { value: new Float32Array(4), type: 'vec4<f32>' },
         uFarG: { value: new Float32Array([0, 0, 1 / VERGE_TILE, 0]), type: 'vec4<f32>' },
         uFarT: { value: new Float32Array([0, 0, 0, 0]), type: 'vec4<f32>' },
+        ...(W30_LIGHT ? { uL30: { value: new Float32Array(4), type: 'vec4<f32>' }, uL30A: { value: new Float32Array(4), type: 'vec4<f32>' } } : {}),
     });
     if (!_tiltHRT) _tiltHRT = _makeTiltHRT(PIXEL_SCALE);
     _tiltShader = Shader.from({
         gl: { vertex: TILT_VERT, fragment: TILT_FRAG, preferredFragmentPrecision: 'highp' },
-        resources: { uWorld: tex.source, uHeight: _tiltHRT.source, uFarLook: Texture.WHITE.source, tilt: _tiltU },
+        resources: { uWorld: tex.source, uHeight: _tiltHRT.source, uFarLook: Texture.WHITE.source, ...(W30_LIGHT ? { uLight: Texture.WHITE.source } : {}), tilt: _tiltU },
     });
     const mesh = new Mesh({ geometry, shader: _tiltShader });
     mesh.label = 'tiltCamera';
@@ -41778,7 +44758,7 @@ const TFL_CAP = 160, TFL_W = 9, _tflRows = new Float64Array(TFL_CAP * TFL_W);   
 function _tiltFarPt(wx, ly, out) {   // tiltProject without its clamp to the ring, for a point on the ground
     const o = _tiltCam, x = projectWorldX(wx) / _tiltRest.kx - TILT_BUF.W / 2 - _tiltEyeX, sd = TILT_BUF.carBY + o.sc - projectWorldY(ly) / _tiltRest.ky;
     const d = Math.max(1, sd * o.sn + o.Hc * o.cs), k = o.f / d;
-    out.x = WIDTH / 2 + k * x; out.y = HEIGHT / 2 - k * (sd * o.cs - o.Hc * o.sn);
+    out.x = WIDTH / 2 + k * x; out.y = _tiltPY() - k * (sd * o.cs - o.Hc * o.sn);
     return out;
 }
 // #226: the far zone's span this frame - the ring head's distance, where the haze starts and where it is whole (ground
@@ -41847,7 +44827,8 @@ function _tfrTFlush(T, parent) {
 function _tiltFarPtH(wx, ly, h, out) {   // _tiltFarPt for a point h world px above the ground (the camera is h lower)
     const o = _tiltCam, x = projectWorldX(wx) / _tiltRest.kx - TILT_BUF.W / 2 - _tiltEyeX, sd = TILT_BUF.carBY + o.sc - projectWorldY(ly) / _tiltRest.ky, hc = o.Hc - h;
     const d = Math.max(1, sd * o.sn + hc * o.cs), k = o.f / d;
-    out.x = WIDTH / 2 + k * x; out.y = HEIGHT / 2 - k * (sd * o.cs - hc * o.sn);
+    out.x = WIDTH / 2 + k * x; out.y = _tiltPY() - k * (sd * o.cs - hc * o.sn);
+    out.k = k; out.e = Math.atan2(hc, Math.max(1, sd));   // the camera's scale there, and the angle it looks down on the point at
     return out;
 }
 function _tiltFar(u, shown, hr, hg, hb) {
@@ -41946,10 +44927,12 @@ function _tiltFar(u, shown, hr, hg, hb) {
                 }
             };
             const lw = Math.max(3, mg.w || 3);
-            if (mg.edges) { line(ec, 3, 2 + lw / 2, lw, 0.85); line(ec, 4, -2 - lw / 2, lw, 0.85); }
-            for (let d = 0; d < 3; d++) line(lc, 6 + d, 0, lw, share);
+            // …and the dissolve into dirt the near road's paint takes (mkPaint's dirtFade): a dirt or cobbled road has no lines to carry on
+            const dirtF = tt.dirt <= 0.2 ? 1 : 1 - Math.min(1, (tt.dirt - 0.2) / 0.3);
+            if (mg.edges) { line(ec, 3, 2 + lw / 2, lw, 0.85 * dirtF); line(ec, 4, -2 - lw / 2, lw, 0.85 * dirtF); }
+            for (let d = 0; d < 3; d++) line(lc, 6 + d, 0, lw, share * dirtF);
         }
-        if (FAR_GROUND) _tiltFarStandIns(B, sub, ox, cr, cg, cb, hr, hg, hb, ar, ag, ab);   // ADR 253 Amendment 2
+        if (FAR_GROUND) _tiltFarStandIns(B, sub, ox, cr, cg, cb, hr, hg, hb, ar, ag, ab, blend);   // ADR 253 Amendment 2
     }
     if (!_tfrLayer) {
         if ((!B.ni && !_tfrT.ni) || !_gameSprite) return;
@@ -41959,6 +44942,7 @@ function _tiltFar(u, shown, hr, hg, hb) {
     }
     if (_tfrT.mesh || _tfrT.ni) _tfrTFlush(_tfrT, _tfrLayer);   // under the paint and the stand-ins
     _spFlush(B, _tfrLayer, 'tiltFarRoadMesh');
+    if (FAR_CARD) _fcFlush(_tfrLayer);   // ADR 253 Amendment 8: the far cars' cards, above the far road's mesh
 }
 // ADR 253 Amendment 2 (?farground=1): PAST THE LOADED ROAD, STAND-INS FOR WHAT IS REALLY THERE. The race's planned
 // junctions (side streets, town crossroads, driveways, rail crossings) as flat strips of their surface, and every car the
@@ -41972,7 +44956,7 @@ const SF_CAR_W = 18, SF_CAR_L = 36, SF_STUB = 900, SF_CAR_CAP = 128;
 const SF_WOOD_SET = 40, SF_WOOD_D = 2400, SF_WOOD_H = 70, SF_WOOD_COL = 0x223a1c, SF_MASS_CAP = 256;
 const SF_TOWN_SET = 50, SF_TOWN_D = 90, SF_TOWN_L = 80, SF_TOWN_STEP = 110, SF_TOWN_COLS = [0x8a7b6b, 0x9a5a48, 0x6f747a, 0xa89f8e, 0x7d6a58];
 const _sfMass = new Float64Array(SF_MASS_CAP * 8), _sfOrdM = new Uint16Array(SF_MASS_CAP);
-const _sfCars = new Float64Array(SF_CAR_CAP * 4), _sfOrd = new Uint16Array(SF_CAR_CAP), _sfBox = Array.from({ length: 8 }, () => ({ x: 0, y: 0 }));
+const _sfCars = new Float64Array(SF_CAR_CAP * 6), _sfOrd = new Uint16Array(SF_CAR_CAP), _sfBox = Array.from({ length: 8 }, () => ({ x: 0, y: 0, k: 0, e: 0 }));
 function _sfFace(B, p, q, s, t, r, g, b, a) {   // one screen-space quad, corners in order
     if (a < 0.02) return;
     _spRoom(B, 4, 6);
@@ -41987,9 +44971,37 @@ function _farQuad(B, x0, ly0, x1, ly1, r, g, b, a) {   // a ground rectangle x0.
     const v = _spVert(B, p.x, p.y, r, g, b, a); _spVert(B, q.x, q.y, r, g, b, a); _spVert(B, s.x, s.y, r, g, b, a); _spVert(B, t.x, t.y, r, g, b, a);
     const I = B.I, k = B.ni; I[k] = v; I[k + 1] = v + 1; I[k + 2] = v + 2; I[k + 3] = v; I[k + 4] = v + 2; I[k + 5] = v + 3; B.ni += 6;
 }
-function _tiltFarStandIns(B, sub, ox, cr, cg, cb, hr, hg, hb, ar, ag, ab) {
+function _tiltFarStandIns(B, sub, ox, cr, cg, cb, hr, hg, hb, ar, ag, ab, blend) {
     const t = tiltTune, topWy = roadAt(0).wy, S = _farSpan, lvl = S.level, rowMax = S.cam ? Math.max(500, S.end - S.ring) : t.farRows;
     const hz = _farHz, camX = WIDTH / 2;
+    // THE SEA (Amendment 7): where the loaded road ended the sea ended with it, in a level line with sand beyond. The far
+    // sea is one strip from the same waterline the near sea and the water's drag read (_shoreWaterX's rule, row by row
+    // along the seekable road) out past the view's edge, in the place's water colour, thinning into the haze as the
+    // road does. It fades in over the blend with the ribbon. Drawn first: everything else here stands on top of it.
+    if (FAR_SEA && _shoreOn()) {
+        const side = _shoreSide(), places = _placesOn();
+        let pv = -1;
+        for (let row = -blend, step = 12; row <= rowMax;) {
+            const seg = row < 0 ? roadAt(Math.round(-row)) : _roadSegAtRaw(-row), c = _shoreAmtAt(seg.wy);
+            const wc = c > 0.001 ? (places ? ROAD_THEMES[planPlaceAt(_roadPlan, seg.wy)].water : null) || _seaColLast : null;
+            if (!wc) pv = -1;
+            else {
+                const f = hz(Math.max(0, row)), ly = -row + sub;
+                const wr = wc[0] / 255 * ar, wg = wc[1] / 255 * ag, wb = wc[2] / 255 * ab;
+                const al = row >= 0 || blend <= 0 ? 1 : clamp01((row + blend) / (blend * 0.5)), a = al * al * (3 - 2 * al) * shoreTune.alpha * clamp01(c * 4);
+                const wx = (side < 0 ? seg.left : seg.right) + side * (_shoreBeachAt(seg) + (1 - c) * SHORE_OUT) + ox;
+                const p = _tiltFarPt(wx, ly, _tfp), x0 = p.x, y = p.y, x1 = _tiltFarPt(wx + side * FAR_SEA_OUT, ly, _tfp).x;
+                _spRoom(B, 2, 6);
+                const r = wr + (hr - wr) * f, g = wg + (hg - wg) * f, b = wb + (hb - wb) * f;
+                const v = _spVert(B, x0, y, r, g, b, a); _spVert(B, x1, y, r, g, b, a);
+                if (pv >= 0) { const I = B.I, q = B.ni; I[q] = pv; I[q + 1] = pv + 1; I[q + 2] = v + 1; I[q + 3] = pv; I[q + 4] = v + 1; I[q + 5] = v; B.ni += 6; }
+                pv = v;
+                if (y < -8) break;
+            }
+            row += step; if (row - step < 0 && row > 0) row = 0;
+            step = Math.min(160, step * 1.12);
+        }
+    }
     // a strip on the road's side(s) over world rows wyLo..wyHi, clipped to beyond the ring head; k = its tone x the road's
     const strip = (wyLo, wyHi, side, len, k) => {
         const r0 = Math.max(0, wyLo - topWy), r1 = wyHi - topWy;
@@ -42049,27 +45061,35 @@ function _tiltFarStandIns(B, sub, ox, cr, cg, cb, hr, hg, hb, ar, ag, ab) {
     // model's level of detail (level 1: its top alone, a flat patch). Beyond the ring head when its row is above the ring's
     // top (layer y < sub). Drawn far to near, so a nearer box covers a farther one. At night (step 4) its tail lights.
     const L = _sfCars; let n = 0;
-    const add = (x, y, col) => {
-        const fade = _tmLive ? 1 - _carFarFade(y) : (y < sub ? 1 : 0);
-        if (fade < 0.02 || sub - y > rowMax || n >= SF_CAR_CAP) return;
-        const o = n * 4; L[o] = x; L[o + 1] = y; L[o + 2] = col; L[o + 3] = fade; n++;
+    // Amendment 8: at level 2 and up, with the models loaded, the box is a CARD of the model's own rear (_fc). idx = the
+    // car's colour column; civ = 1 a civilian (its model by its column, muted paint), 0 a racer (wearing its sprite).
+    const card = FAR_CARD && lvl >= 2 && _fcReady();
+    const add = (x, y, idx, civ, spr, far) => {
+        // the card answers to the model's REAL alpha: a car whose sprite wore no model last frame (culled, fallen) has none
+        const fade = _tmLive ? 1 - (card && !(spr && spr._tmOn === _tmStamp) ? 0 : _carFarFade(y)) : (y < sub ? 1 : 0);
+        if ((fade < 0.02 && !(card && y < sub)) || sub - y > rowMax || n >= SF_CAR_CAP) return;   // Amendment 9: a modelled car past the ring keeps this shadow
+        const o = n * 6; L[o] = x; L[o + 1] = y; L[o + 2] = CAR_COLOR_HEX[idx] ?? 0x6b7076; L[o + 3] = fade; L[o + 4] = idx; L[o + 5] = civ; n++;
+        // Amendment 10: a far civilian fades in over the far end's last 300 rows, so a reach short of the haze still births unseen
+        if (FAR_TRAFFIC && far) L[o + 3] = fade * clamp01((FAR_TRAFFIC - (carSprite.y - y)) / 300);
     };
-    if (state.rivals) for (const rv of state.rivals) if (!rv.dnf && !rv.finished) add(rv.carX + ox, rv.y, CAR_COLOR_HEX[rv.colorIdx] ?? 0x6b7076);
-    if (state.traffic) for (const tc of state.traffic) add(tc.x + ox, tc.y, CAR_COLOR_HEX[tc.colorIdx] ?? 0x6b7076);
+    if (state.rivals) for (const rv of state.rivals) if (!rv.dnf && !rv.finished) add(rv.carX + ox, rv.y, rv.colorIdx, 0, rv.sprite);
+    if (state.traffic) for (const tc of state.traffic) add(tc.x + ox, tc.y, tc.colorIdx, 1, tc.sprite, tc._far);
     if (!n) return;
     for (let i = 0; i < n; i++) _sfOrd[i] = i;
-    const ord = _sfOrd.subarray(0, n).sort((a, b) => L[a * 4 + 1] - L[b * 4 + 1]);   // smaller layer y = farther
+    const ord = _sfOrd.subarray(0, n).sort((a, b) => L[a * 6 + 1] - L[b * 6 + 1]);   // smaller layer y = farther
     const hgt = Math.max(6, 0.7 * (t.carH || 17)), pts = _sfBox;
     const dark = lvl >= 2 ? clamp01((0.6 - (ar + ag + ab) / 3) / 0.3) : 0;   // the sky's own night reading (_tiltSky)
+    if (card) { const U = _fc.u; U.uAmb[0] = ar; U.uAmb[1] = ag; U.uAmb[2] = ab; U.uHazeC[0] = hr; U.uHazeC[1] = hg; U.uHazeC[2] = hb; }
     for (const i of ord) {
-        const x = L[i * 4], y = L[i * 4 + 1], col = L[i * 4 + 2], fade = L[i * 4 + 3];
+        const x = L[i * 6], y = L[i * 6 + 1], col = L[i * 6 + 2], fade = L[i * 6 + 3];
         const row = sub - y, f = hz(row), a = fade;
         const r = ((col >> 16) & 255) / 255 * ar, g = ((col >> 8) & 255) / 255 * ag, b = (col & 255) / 255 * ab;
         const R = r + (hr - r) * f, G = g + (hg - g) * f, Bl = b + (hb - b) * f;
         const x0 = x - SF_CAR_W / 2, x1 = x + SF_CAR_W / 2, yF = y - SF_CAR_L / 2, yN = y + SF_CAR_L / 2;   // far and near ends
         const sh = 0.45;
-        _farQuad(B, x0 - 3, yF + 2, x1 + 3, yN + 5, cr * sh, cg * sh, cb * sh, a * 0.7 * (1 - f));   // the shadow on the road
-        _sfBoxDraw(B, x0, x1, yF, yN, lvl >= 2 ? hgt : 0, R, G, Bl, a, camX, lvl < 2);
+        _farQuad(B, x0 - 3, yF + 2, x1 + 3, yN + 5, cr * sh, cg * sh, cb * sh, (card ? Math.max(a, clamp01((sub - y) / 60) * (FAR_TRAFFIC ? clamp01((FAR_TRAFFIC - (carSprite.y - y)) / 300) : 1)) : a) * 0.7 * (1 - f));   // the shadow on the road
+        if (card) _fcPut(x, y, L[i * 6 + 4], L[i * 6 + 5], clamp01(fade * 4), f);   // whole under the model until the model is three quarters in
+        else _sfBoxDraw(B, x0, x1, yF, yN, lvl >= 2 ? hgt : 0, R, G, Bl, a, camX, lvl < 2);
         if (dark > 0.05) {   // tail lights: two points on the near face, never under 1.6 px, piercing the haze more than the body
             const pL = _tiltFarPtH(x0 + 3, yN, hgt * 0.4, pts[0]), pR = _tiltFarPtH(x1 - 3, yN, hgt * 0.4, pts[1]);
             const sz = Math.max(1.6, Math.abs(pR.x - pL.x) * 0.22) / 2, la = dark * a * (1 - 0.5 * f);
@@ -42092,6 +45112,130 @@ function _sfBoxDraw(B, x0, x1, yF, yN, h, R, G, Bl, a, camX, topOnly) {
     }
     _sfFace(B, tF0, tF1, tN1, tN0, R, G, Bl, a);
 }
+// ADR 253 Amendment 8 — FAR CARS AS CARDS OF THE MODEL'S OWN REAR. Every car past the feed drives away from the camera,
+// so the camera only ever sees its rear. THE BAKE (once, and again if the car art changes): each model drawn from behind
+// by the models' own shader into one atlas of FC_CELL px cells, FC_COVER world px across, at FC_ELEV camera elevations
+// (rows). Columns: a racer per colour wearing its sprite (0..7), then each other kind twice — white paint, then black —
+// so a card takes any paint exactly: black + paint x (white - black). THE CARD: a camera-facing square centred on the
+// car, the camera's scale there, the row nearest the angle the camera looks down on it at; ambient-lit, hazed as the box was.
+const FC_CELL = 48, FC_COVER = 48, FC_DIST = 1500, FC_ELEV = [3, 9, 15, 21, 28, 36, 45];
+const _fc = { tex: null, art: null, cols: 0, kcol: /** @type {Record<string, number>} */ ({}), cv: /** @type {any} */ (null), n: 0, prevN: 0, mesh: null, shader: null,
+    P: new Float32Array(SF_CAR_CAP * 8), U: new Float32Array(SF_CAR_CAP * 8), C: new Float32Array(SF_CAR_CAP * 16), F: new Float32Array(SF_CAR_CAP * 8),
+    u: /** @type {any} */ ({ uAmb: new Float32Array([1, 1, 1, 0]), uHazeC: new Float32Array(4) }) };
+const FC_VERT = `#version 300 es
+    in vec2 aPosition;
+    in vec2 aUV;
+    in vec4 aColor;
+    in vec2 aFx;
+    out vec2 vUV;
+    out vec4 vColor;
+    out vec2 vFx;
+    uniform mat3 uProjectionMatrix;
+    uniform mat3 uWorldTransformMatrix;
+    uniform mat3 uTransformMatrix;
+    void main() {
+        mat3 mvp = uProjectionMatrix * uWorldTransformMatrix * uTransformMatrix;
+        gl_Position = vec4((mvp * vec3(aPosition, 1.0)).xy, 0.0, 1.0);
+        vUV = aUV; vColor = aColor; vFx = aFx;
+    }`;
+const FC_FRAG = `#version 300 es
+    precision highp float;
+    in vec2 vUV;
+    in vec4 vColor;   // rgb: the car's paint, a: the card's alpha
+    in vec2 vFx;      // x: the haze's share, y: uv from the white-paint cell to the black one (0: a baked-in paint)
+    out vec4 fragColor;
+    uniform sampler2D uCard;
+    uniform vec4 uAmb;
+    uniform vec4 uHazeC;
+    void main() {
+        vec4 w = texture(uCard, vUV), k = texture(uCard, vUV + vec2(vFx.y, 0.0));
+        vec3 c = k.rgb + vColor.rgb * (w.rgb - k.rgb);   // premultiplied
+        c = mix(c * uAmb.rgb, uHazeC.rgb * w.a, vFx.x);
+        fragColor = vec4(c, w.a) * vColor.a;
+    }`;
+function _fcReady() {
+    if (_fc.tex && _fc.art === carArt) return true;
+    if (!_tmReady || !_tmTex || !_cnAlb || !_cnCells.size) return false;
+    _fcBake();
+    return !!_fc.tex;
+}
+function _fcBake() {
+    const civ = Object.keys(_tmGeo).filter(k => k !== 'racer'), cols = 8 + civ.length * 2, W = cols * FC_CELL, H = FC_ELEV.length * FC_CELL;
+    const rt = RenderTexture.create({ width: W, height: H, resolution: 1 });
+    app.renderer.renderTarget.getRenderTarget(rt).depth = true;   // faces sort by depth, as on the screen
+    const v4 = () => ({ value: new Float32Array(4), type: 'vec4<f32>' });
+    const u = { uCam: v4(), uView: v4(), uCar: v4(), uSize: v4(), uSunL: v4(), uTint: v4(), uPaint: v4(), uCell: v4(), uTail: v4(), uLamp: v4(), uFlash: v4(), uWx: v4() };
+    const shader = Shader.from({ gl: { vertex: TM_VERT, fragment: TM_FRAG }, resources: { uTex: _tmTex.source, uSpr: _cnAlb.source, car: u } });
+    const m = new Mesh({ geometry: (_tmGeo.racer || _tmGeo.sedan).geo, shader });
+    m.state.depthTest = true;
+    u.uTint.value.set([1, 1, 1, 1]); u.uWx.value.set([0, 0, 0, 1]); u.uCar.value.set([0, 0, 1, 0]);   // at the origin, nose away from the camera
+    let first = true;
+    const cell = (kind, col, paint, spriteCol) => {
+        const G = _tmGeo[kind] || _tmGeo.sedan, S = BASE_CAR.h / G.l, h0 = G.h * S / 2;
+        if (m.geometry !== G.geo) m.geometry = G.geo;
+        u.uSize.value.set([S, spriteCol >= 0 && !tiltTune.newracer ? 1 : 0, 0, 0]);
+        u.uPaint.value.set(paint ? [paint[0], paint[1], paint[2], 1] : [0, 0, 0, 0]);
+        u.uCell.value.set([(Math.max(0, spriteCol) + 0.5) / 8, 0.5 / 3, BASE_CAR.w / (BASE_CAR.w + 8) / 8 / G.w, BASE_CAR.h / (BASE_CAR.h + 8) / 3 / G.l]);
+        u.uTail.value.set([0.795 * G.l / 2, 0.965 * G.l / 2, 0.3 * G.h, 0.85 * G.h]);
+        for (let ei = 0; ei < FC_ELEV.length; ei++) {
+            const e = FC_ELEV[ei] * Math.PI / 180, sn = Math.cos(e), cs = Math.sin(e);   // the camera's pitch from straight down is 90° − e
+            u.uCam.value.set([0, FC_DIST * sn, h0 + FC_DIST * cs, FC_DIST * FC_CELL / FC_COVER]);
+            u.uView.value.set([sn, cs, (col + 0.5) * FC_CELL, (ei + 0.5) * FC_CELL]);
+            app.renderer.render({ container: m, target: rt, clear: first, clearColor: [0, 0, 0, 0] });
+            first = false;
+        }
+    };
+    for (let c = 0; c < 8; c++) { const pc = CAR_COLORS[c]; if (pc && c !== 7) cell('racer', c, [pc[0] / 255, pc[1] / 255, pc[2] / 255], c); }
+    _fc.kcol = {};
+    civ.forEach((kind, i) => { _fc.kcol[kind] = 8 + i * 2; const p = kind !== 'police'; cell(kind, 8 + i * 2, p ? [1, 1, 1] : null, -1); cell(kind, 9 + i * 2, p ? [0, 0, 0] : null, -1); });
+    const cv = app.renderer.extract.canvas({ target: rt });
+    rt.destroy(true); m.destroy(); shader.destroy();
+    if (_fc.tex) _fc.tex.destroy(true);
+    _fc.tex = Texture.from(/** @type {any} */ (cv));
+    _fc.tex.source.autoGenerateMipmaps = true; _fc.tex.source.style.mipmapFilter = 'linear';
+    _fc.art = carArt; _fc.cols = cols; _fc.cv = cv;
+    if (_fc.shader) _fc.shader.resources.uCard = _fc.tex.source;
+}
+// One card: the car at (x, y) in the layer (ox in), colour column idx, civ = 1 a civilian; a = its alpha, f = the haze's share.
+function _fcPut(x, y, idx, civ, a, f) {
+    const F = _fc;
+    if (a < 0.02 || F.n >= SF_CAR_CAP) return;
+    const kind = civ ? _tmKind(idx, 1) : (idx === 7 ? 'police' : 'racer'), G = _tmGeo[kind] || _tmGeo.sedan;
+    const baked = kind === 'racer', col = baked ? idx : (F.kcol[kind] ?? F.kcol.sedan ?? 8);
+    const p = _tiltFarPtH(x, y, G.h * BASE_CAR.h / G.l / 2, _sfBox[0]), half = p.k * FC_COVER / 2;
+    if (p.y + half < -8 || p.y - half > HEIGHT + 8) return;
+    const deg = p.e * 180 / Math.PI; let ei = 0;
+    for (let i = 1; i < FC_ELEV.length; i++) if (Math.abs(FC_ELEV[i] - deg) < Math.abs(FC_ELEV[ei] - deg)) ei = i;
+    const o = F.n * 8, u0 = col / F.cols, u1 = (col + 1) / F.cols, v0 = ei / FC_ELEV.length, v1 = (ei + 1) / FC_ELEV.length;
+    F.P.set([p.x - half, p.y - half, p.x + half, p.y - half, p.x + half, p.y + half, p.x - half, p.y + half], o);
+    F.U.set([u0, v0, u1, v0, u1, v1, u0, v1], o);
+    const pc = CAR_COLORS[idx] || [107, 112, 118], g = civ ? 0.45 : 0, grey = (pc[0] + pc[1] + pc[2]) / 3, du = baked ? 0 : 1 / F.cols;   // civilians wear the muted set, as their models do
+    for (let v = 0; v < 4; v++) {
+        const k = F.n * 16 + v * 4;
+        F.C[k] = (pc[0] + (grey - pc[0]) * g) / 255; F.C[k + 1] = (pc[1] + (grey - pc[1]) * g) / 255; F.C[k + 2] = (pc[2] + (grey - pc[2]) * g) / 255; F.C[k + 3] = a;
+        F.F[o + v * 2] = f; F.F[o + v * 2 + 1] = du;
+    }
+    F.n++;
+}
+function _fcFlush(parent) {
+    const F = _fc;
+    if (!F.mesh) {
+        if (!F.n || !F.tex) { F.n = 0; return; }
+        const I = new Uint32Array(SF_CAR_CAP * 6);
+        for (let i = 0; i < SF_CAR_CAP; i++) I.set([4 * i, 4 * i + 1, 4 * i + 2, 4 * i, 4 * i + 2, 4 * i + 3], i * 6);
+        const geometry = new MeshGeometry({ positions: F.P, uvs: F.U, indices: I });
+        geometry.addAttribute('aColor', { buffer: F.C, format: 'float32x4' });
+        geometry.addAttribute('aFx', { buffer: F.F, format: 'float32x2' });
+        F.shader = Shader.from({ gl: { vertex: FC_VERT, fragment: FC_FRAG }, resources: { uCard: F.tex.source, fc: { uAmb: { value: F.u.uAmb, type: 'vec4<f32>' }, uHazeC: { value: F.u.uHazeC, type: 'vec4<f32>' } } } });
+        F.u = F.shader.resources.fc.uniforms;
+        F.mesh = new Mesh({ geometry, shader: F.shader }); F.mesh.label = 'tiltFarCarCards';
+    }
+    if (F.mesh.parent !== parent || parent.children[parent.children.length - 1] !== F.mesh) parent.addChild(F.mesh);   // above the far road's mesh
+    if (F.n < F.prevN) F.P.fill(0, F.n * 8, F.prevN * 8);
+    if (F.n || F.prevN) { const g = F.mesh.geometry; g.getBuffer('aPosition').update(); g.getBuffer('aUV').update(); g.getBuffer('aColor').update(); g.getBuffer('aFx').update(); }
+    F.mesh.visible = F.n > 0;
+    F.prevN = F.n; F.n = 0;
+}
 // Amendment 6: the sky's per-frame numbers. Render side only: its clock is the wall clock (clouds are not sim state), the
 // weather is the levels the sky already shows on the road (eased here), the night is how dark the haze has gone.
 let _skyClock = 0, _skyLast = 0, _skyOver = 0;
@@ -42104,7 +45248,7 @@ function _tiltSky(u, r, g, b) {
     const dr = ((t.sky >> 16) & 255) / 255 || 1, dg = ((t.sky >> 8) & 255) / 255 || 1, db = (t.sky & 255) / 255 || 1;
     const ar = r / dr, ag = g / dg, ab = b / db;   // the ambient's share of each channel: 1 by day, low at night
     const f = (HEIGHT / 2) / Math.tan(t.fov * Math.PI / 360);
-    u.uSky[0] = HEIGHT / 2 - f / Math.tan(Math.max(1e-3, t.deg * Math.PI / 180)); u.uSky[1] = 1 / (HEIGHT * 0.6); u.uSky[2] = WIDTH / 2; u.uSky[3] = 1 / WIDTH;
+    u.uSky[0] = _tiltPY() - f / Math.tan(Math.max(1e-3, t.deg * Math.PI / 180)); u.uSky[1] = 1 / (HEIGHT * 0.6); u.uSky[2] = WIDTH / 2; u.uSky[3] = 1 / WIDTH;
     u.uSkyB[0] = _skyClock; u.uSkyB[1] = clamp01((0.6 - (ar + ag + ab) / 3) / 0.3); u.uSkyB[2] = _skyOver; u.uSkyB[3] = (state.carX || 0) * 0.0004;
     u.uZen[0] = ((t.zenith >> 16) & 255) / 255 * ar; u.uZen[1] = ((t.zenith >> 8) & 255) / 255 * ag; u.uZen[2] = (t.zenith & 255) / 255 * ab; u.uZen[3] = t.skyOn ? 1 : 0;
     u.uSkyC[0] = t.hills * HEIGHT;
@@ -42128,6 +45272,7 @@ function _tiltFrame(draw) {
     const n = shown && tiltTune.carH > 0 && tiltTune.deg > 0 ? Math.min(16, Math.max(0, tiltTune.slices | 0)) : 0;
     u.uSlice[0] = tiltTune.carH; u.uSlice[1] = n > 0 ? tiltTune.carH / n : 1; u.uSlice[2] = tiltTune.side; u.uSlice[3] = n;
     _tiltU.update();
+    if (_mhHeld && !_modelHold()) { _mhHeld = false; carShadowLayer.visible = carSprite.visible = trafficLayer.visible = true; _bufFlush = true; }   // ADR 280: the models are in (or 8 s are up): the title's cars show
     _tmLive = shown && tiltTune.models && _tmReady && _cnArt === carArt;   // ADR 238: decided before the heights, which skip a car that has a model
     if (n > 0 && draw) _tiltHeights();
     if (n > 0 && _tiltHEmpty) { u.uSlice[3] = 0; _tiltU.update(); }   // ADR 256: nothing stands up in the height buffer → no march on any pixel
@@ -42164,7 +45309,7 @@ function _tiltHeights() {
     };
     const car = (spr) => { if (spr && !(_tmLive && _cnCells.has(spr.texture))) put(spr, top, tiltTune.cabin ? _thFor.get(spr.texture) : undefined); };   // ADR 238: a car with a model is not extruded   // no cell (the vector fallback, the atlas not landed) → slice 2's slab
     if (carSprite.visible && !state.demoFall) car(playerSprite);
-    if (state.traffic) for (const tc of state.traffic) car(tc.sprite);
+    if (state.traffic && trafficLayer.visible) for (const tc of state.traffic) car(tc.sprite);   // ADR 280: a held title car has no height
     if (state.rivals) for (const rv of state.rivals) if (rv.live) car(rv.sprite);
     if (state.chasers) for (const ch of state.chasers) if (ch.live) car(ch.sprite);
     // SLICE 4 — THE ROADSIDE. Things that are a footprint with a height: the closure's barriers and the pickups. NOT the
@@ -42200,7 +45345,10 @@ function _tiltHeights() {
 // maps each model's body-paint material to one pure-red palette texel; glass, tyres, lamps and trim keep theirs). Picture only; flag off, nothing loads.
 // Model frame = the sprite's: +x right, +y toward the tail, +z up, wheels on z = 0.
 // ============================================================================
-const TM_CAP = 40;
+const TM_CAP = FAR_GROUND ? 64 : 40;
+// The models' depth range, camera units. ADR 253 Amendment 8: a view to the horizon sees cars past 4000 (at 62° a car 900
+// rows ahead is), where the depth clamp put every face on the far plane and the model vanished; the far view takes 16000.
+const TM_FAR = FAR_GROUND ? 16000 : 4000;
 const TM_VERT = `
     in vec2 aPosition;
     in vec2 aUV;
@@ -42219,16 +45367,18 @@ const TM_VERT = `
     uniform vec4 uView;   // x: sin pitch, y: cos pitch, z: WIDTH / 2, w: HEIGHT / 2
     uniform vec4 uCar;    // x, y: the car in the layer, z: cos, w: sin of its heading
     uniform vec4 uSize;   // x: world px a model unit, y: 1 = the sprite is projected on this car's paint
+    uniform vec4 uSunL;   // ?modelsun=1: xyz toward the key light (the layer's x and y, z up), w 1 = use it
+    uniform vec4 uFlash;  // w: ADR 296, how much wider and taller than long this car is scaled (0 = evenly)
     void main() {
-        vec3 l = vec3(aPosition, aZ) * uSize.x;
+        vec3 l = vec3(aPosition.x * (1.0 + uFlash.w), aPosition.y, aZ * (1.0 + uFlash.w)) * uSize.x;
         float wx = uCar.x + l.x * uCar.z - l.y * uCar.w, wy = uCar.y + l.x * uCar.w + l.y * uCar.z;
         float x = wx + uCam.x, s = uCam.y - wy, hc = uCam.z - l.z;
         float d = max(1.0, s * uView.x + hc * uView.y), k = uCam.w / d;
         vec2 p = vec2(uView.z + k * x, uView.w - k * (s * uView.y - hc * uView.x));
         mat3 mvp = uProjectionMatrix * uWorldTransformMatrix * uTransformMatrix;
-        gl_Position = vec4((mvp * vec3(p, 1.0)).xy, clamp(d / 4000.0, 0.0, 1.0) * 2.0 - 1.0, 1.0);   // nearer the camera = smaller depth
+        gl_Position = vec4((mvp * vec3(p, 1.0)).xy, clamp(d / ${TM_FAR.toFixed(1)}, 0.0, 1.0) * 2.0 - 1.0, 1.0);   // nearer the camera = smaller depth
         vec3 n = vec3(aNrm.x * uCar.z - aNrm.y * uCar.w, aNrm.x * uCar.w + aNrm.y * uCar.z, aNrm.z);
-        vLit = 0.58 + 0.42 * max(0.0, dot(n, normalize(vec3(-0.35, 0.45, 0.82))));   // a key light from above, behind the camera's left shoulder
+        vLit = ${tiltTune.modelShade.toFixed(3)} + ${(1.06 - tiltTune.modelShade).toFixed(3)} * max(0.0, dot(n, uSunL.w > 0.5 ? uSunL.xyz : normalize(vec3(-0.35, 0.45, 0.82))));   // a key light from above, behind the camera's left shoulder — or the sun's
         vUV = aUV;
         vLamp = aLamp;
         vTop = vec3(aPosition, aNrm.z);
@@ -42241,13 +45391,14 @@ const TM_FRAG = `precision highp float;
     in vec2 vBack;
     uniform sampler2D uTex;
     uniform sampler2D uSpr;   // the car atlas (ADR 115's albedo): every car's sprite, premultiplied
+    uniform sampler2D uLiv;   // ADR 272 Amendment 7: the designed racers' stripe patterns, seven cells in a row, premultiplied; alpha = stripe
     uniform vec4 uCell;       // xy: this car's cell centre in it (uv), zw: uv a model unit
-    uniform vec4 uSize;       // y: 1 = this car wears its sprite (the racers), 0 = plain paint (the civilians); z: the cruiser's lit lamp (1 red, 2 blue, 0 neither)
+    uniform vec4 uSize;       // y: 1 = this car wears its sprite (the racers), 0 = plain paint (the civilians); z: the cruiser's lit lamp (1 red, 2 blue, 0 neither); w: its cell of uLiv + 1 (0 = no pattern)
     uniform vec4 uTail;       // the sprite's rear band (model y from, to) and the back face's height (z from, to)
     uniform vec4 uTint;    // the light on this car (rgb)
     uniform vec4 uPaint;   // the car's own colour (rgb), a: how much of it the body takes
     in float vLamp;
-    uniform vec4 uLamp;    // ADR 257: x head lamps lit, y tail lamps lit (0..1), w the blinker lit this beat (−1 left, 1 right, 2 both, 0 none)
+    uniform vec4 uLamp;    // ADR 257: x head lamps lit, y tail lamps lit (0..1), w the blinker lit this beat (−1 left, 1 right, 2 both, 3 both and the head lamps, 0 none)
     uniform vec4 uFlash;   // ADR 257: the near-miss flash, added (rgb)
     uniform vec4 uWx;      // ADR 257: the weather over the car: picture × w + rgb (0, 0, 0, 1 = none)
     void main() {
@@ -42267,6 +45418,12 @@ const TM_FRAG = `precision highp float;
         c = mix(c, sb.rgb / max(sb.a, 0.001), body * uSize.y * back * step(0.5, sb.a));
         // behind the sprite's cut the upward paint is the wing: black out to the model's square corners
         c = mix(c, vec3(0.07, 0.07, 0.08), body * uSize.y * smoothstep(0.45, 0.6, vTop.z) * step(uTail.x, vTop.y));
+        // ADR 272 Amendment 7: the designed racer's stripes — its cell of the livery picture, looked up from above by the
+        // model's own x and y (the middle 0.8 of its width, 4 long), on the paint that looks up
+        if (uSize.w > 0.5) {
+            vec4 lv = texture(uLiv, vec2((uSize.w - 1.0 + clamp(vTop.x / 0.8 + 0.5, 0.01, 0.99)) / 7.0, vTop.y / 4.0 + 0.5));
+            c = mix(c, lv.rgb / max(lv.a, 0.001), body * smoothstep(0.2, 0.35, vTop.z) * step(abs(vTop.x), 0.4) * lv.a);
+        }
         // the cruiser's siren: the palette's pure-green texel is its red lamp, the pure-blue its blue one — dim, or lit
         // (and then out of the scene's light: a lamp glows at night)
         vec3 raw = texture(uTex, vUV).rgb;
@@ -42284,25 +45441,40 @@ const TM_FRAG = `precision highp float;
         float blink = step(0.5, abs(uLamp.w)) * max(step(1.5, uLamp.w), 1.0 - step(0.5, abs(uLamp.w - side)));
         lit = mix(lit, mix(vec3(1.0, 0.12, 0.07), vec3(1.0, 0.62, 0.16), blink), tail * max(clamp(uLamp.y, 0.0, 1.0) * (1.0 - blink), blink));
         lit = mix(lit, vec3(1.0, 0.96, 0.86), head * clamp(uLamp.x, 0.0, 1.0));
+        lit = mix(lit, vec3(1.0, 0.62, 0.16), head * step(2.5, uLamp.w));   // a parked car's hazards: the head lamps blink amber with the tail's
         lit = (lit + uFlash.rgb) * uWx.w + uWx.rgb;
         gl_FragColor = vec4(lit, 1.0) * uTint.a;   // a: the distance fade (Amendment 9)
     }`;
 let _tmLive = false, _tmReady = false, _tmLayer = null, _tmTex = null;
+const MODELHOLD = _qsp.get('modelhold') !== '0';   // ADR 280
+let _mhHeld = false;
+const _modelHold = () => MODELHOLD && state.gameState === 'title' && tiltTune.on && tiltTune.models && !(_tmReady && _cnArt === carArt) && performance.now() < 8000;
+let _tmLiv = null;   // ADR 272 Amendment 7 (?newracer=1): the racers' stripe patterns, seven cells in a row (models/racer-livery.png)
+const _tmCheck = () => { _tmReady = !!_tmTex && !!Object.keys(_tmGeo).length && (!tiltTune.newracer || !!_tmLiv); };
 /** @type {Record<string, { geo: any, l: number, w: number, h: number, lamps?: any }>} */
 const _tmGeo = {};
 /** @type {{ m: any, u: any, kind: string }[]} */
 const _tmPool = [];
 const TM_CIV = ['wagon', 'sedan', 'wagon', 'wagon', 'sedan', 'wagon', 'sedan', 'wagon'];   // a civilian's model, by its colour column
-const _tmKind = (col, row) => col === 7 ? 'police' : row !== 1 ? 'racer' : (carArt === 'sport' && col === 2 ? 'pickup' : TM_CIV[col]);
+const TM_NEW = ['sleek-hatch', 'faceted-sedan', 'boxy-suv', 'sleek-crossover', 'faceted-wagon', 'boxy-van', 'faceted-wedge', 'sleek-gt'];   // ADR 270 (?newcars=1): the same, from the cars made in code
+const _tmKind = (col, row) => col === 7 ? 'police' : row !== 1 ? 'racer' : tiltTune.newcars ? (carArt === 'sport' && col === 2 ? 'boxy-pickup' : TM_NEW[col]) : (carArt === 'sport' && col === 2 ? 'pickup' : TM_CIV[col]);
 // The load: once, at boot, only under the flag. Until both the meshes and the texture are in, cars keep the extrusion.
 function _tmLoad() {
     const img = new Image();
-    img.onload = () => { _tmTex = Texture.from(img); _tmTex.source.scaleMode = 'nearest'; _tmReady = !!Object.keys(_tmGeo).length; };
+    img.onload = () => { _tmTex = Texture.from(img); _tmTex.source.scaleMode = 'nearest'; _tmCheck(); };
     img.onerror = () => perfNote('tiltmodels: colormap.png missing');
-    img.src = 'models/colormap.png';
-    fetch('models/cars.json').then(r => r.json()).then((j) => {
-        for (const kind in j.models) {
-            const m = j.models[kind], n = m.p.length / 3, xy = new Float32Array(n * 2), z = new Float32Array(n);
+    // ADR 270 (?newcars=1): newcars.png is colormap.png with the made-in-code cars' colours after its own, so one texture
+    // serves both files; a missing newcars.json leaves the civilians on the sedan (_tmGeo's fallback)
+    const nc = tiltTune.newcars || tiltTune.newracer, get = f => fetch(f).then(r => r.json());
+    img.src = nc ? 'models/newcars.png' : 'models/colormap.png';
+    Promise.all([get('models/cars.json'), nc ? get('models/newcars.json').catch(() => { perfNote('newcars: newcars.json missing'); return null; }) : null]).then(([j, nj]) => {
+        const models = { ...j.models, ...(nj && tiltTune.newcars ? nj.models : null) };
+        if (tiltTune.newracer && nj && nj.models.racer2) models.racer = nj.models.racer2;   // ADR 272: the designed racer takes the racer's place
+        if (tiltTune.newracer && tiltTune.angular && nj && nj.models.racerAng) models.racer = nj.models.racerAng;   // Amendment 9: the angular cut
+        delete models.racer2; delete models.racerAng;
+        if (busTune.on) models.bus = _busModel();   // ADR 265: the bus, built in code, is one more kind
+        for (const kind in models) {
+            const m = models[kind], n = m.p.length / 3, xy = new Float32Array(n * 2), z = new Float32Array(n);
             for (let i = 0; i < n; i++) { xy[i * 2] = m.p[i * 3]; xy[i * 2 + 1] = m.p[i * 3 + 1]; z[i] = m.p[i * 3 + 2]; }
             const geo = new MeshGeometry({ positions: xy, uvs: new Float32Array(m.t), indices: new Uint32Array(m.i) });
             geo.addAttribute('aZ', { buffer: z, format: 'float32' });
@@ -42310,8 +45482,14 @@ function _tmLoad() {
             geo.addAttribute('aLamp', { buffer: new Float32Array(m.L || n), format: 'float32' });   // ADR 257: 1 head, 2 tail (converter tags; none = 0)
             _tmGeo[kind] = { geo, l: m.l, w: m.w, h: m.h, lamps: _tmLampSpots(m, n) };
         }
-        _tmReady = !!_tmTex;
+        _tmCheck();
     }).catch(() => perfNote('tiltmodels: cars.json missing'));
+    if (tiltTune.newracer) {
+        const li = new Image();
+        li.onload = () => { _tmLiv = Texture.from(li); _tmCheck(); };
+        li.onerror = () => { perfNote('newracer: racer-livery.png missing'); _tmLiv = Texture.EMPTY; _tmCheck(); };   // the racers go plain
+        li.src = 'models/racer-livery.png';
+    }
 }
 if (tiltTune.on && tiltTune.models) _tmLoad();
 // ADR 257: where a model's lamps are, in model units — the mean of each side's tagged vertices (the converter's `L`); a
@@ -42391,7 +45569,7 @@ function _mlPush(x, y, r, tint, alpha, d) {
     const a = Math.min(1, alpha), cr = ((tint >> 16) & 255) / 255 * a, cg = ((tint >> 8) & 255) / 255 * a, cb = (tint & 255) / 255 * a;
     const C = B.C, k = B.n * 16;
     for (let v = 0; v < 16; v += 4) { C[k + v] = cr; C[k + v + 1] = cg; C[k + v + 2] = cb; C[k + v + 3] = a; }
-    const z = Math.min(1, Math.max(0, (d - 6) / 4000)) * 2 - 1;
+    const z = Math.min(1, Math.max(0, (d - 6) / TM_FAR)) * 2 - 1;
     B.D[B.n * 4] = B.D[B.n * 4 + 1] = B.D[B.n * 4 + 2] = B.D[B.n * 4 + 3] = z;
     B.n++;
 }
@@ -42422,18 +45600,57 @@ function _mlLampAt(x, y, c, s, S, lx, ly, lz, ny) {
     const q = (a.d - dn) / Math.max(1e-3, a.d - dr);
     return Math.max(0, Math.min(1, (q - 0.1) / 0.4));
 }
+// ADR 265 — THE SCHOOL BUS'S MODEL, built in code in the converter's own shape ({ p, n, t, i, L, l, w, h }; the models'
+// frame: +x right, +y toward the tail, +z up, wheels on z = 0; one unit = one world px here). Boxes: a hood and a body,
+// glass, rub rails, bumpers, lamps (tagged for ADR 257), roof hatches, the folded stop arm, and its wheels at busTune's
+// axles — the front pair under the hood, a dual pair ahead of the long tail. Colours are texels of models/colormap.png
+// (32 × 2): the paint key (repainted to busTune.paint by the model shader), glass, black, white, lamp red, grey.
+function _busModel() {
+    const T = busTune, hw = T.w / 2, hl = T.h / 2, P = [], N = [], U = [], I = [], L = [];
+    const uv = (col, row) => [(col + 0.5) / 32, row ? 0.75 : 0.25];
+    const PAINT = uv(0, 0), GLASS = uv(0, 1), BLACK = uv(1, 1), WHITE = uv(4, 1), RED = uv(5, 1), GREY = uv(8, 1), STOP = uv(12, 1);
+    const box = (x0, x1, y0, y1, z0, z1, t, lamp = 0) => {
+        const F = [
+            [0, 0, 1, x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1], [0, 0, -1, x0, y0, z0, x0, y1, z0, x1, y1, z0, x1, y0, z0],
+            [-1, 0, 0, x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0], [1, 0, 0, x1, y0, z0, x1, y1, z0, x1, y1, z1, x1, y0, z1],
+            [0, -1, 0, x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1], [0, 1, 0, x0, y1, z0, x0, y1, z1, x1, y1, z1, x1, y1, z0]];
+        for (const f of F) {
+            const b = P.length / 3;
+            for (let k = 0; k < 4; k++) { P.push(f[3 + k * 3], f[4 + k * 3], f[5 + k * 3]); N.push(f[0], f[1], f[2]); U.push(t[0], t[1]); L.push(lamp); }
+            I.push(b, b + 1, b + 2, b, b + 2, b + 3);
+        }
+    };
+    const both = (x0, x1, y0, y1, z0, z1, t, lamp) => { box(x0, x1, y0, y1, z0, z1, t, lamp); box(-x1, -x0, y0, y1, z0, z1, t, lamp); };
+    const bw = hw - 1.5, fa = -hl + T.axleF, ra = -hl + T.axleR, tr = T.tireR, cab = -hl + 24, top = 38, floor = 9;
+    both(hw - 6, hw, fa - tr, fa + tr, 0, tr * 2, BLACK);                 // front wheels
+    both(hw - 9.5, hw, ra - tr, ra + tr, 0, tr * 2, BLACK);               // rear wheels, dual
+    box(-bw + 2, bw - 2, -hl + 1, cab, floor, 24, PAINT);                 // the hood
+    box(-bw, bw, cab, hl - 2, floor, top, PAINT);                         // the body
+    box(-bw + 2, bw - 2, cab - 0.5, cab, 25.5, top - 2, GLASS);           // windscreen
+    both(bw, bw + 0.4, cab + 6, hl - 10, 25, 34, GLASS);                  // side windows
+    both(bw, bw + 0.6, cab, hl - 2, 16.5, 18.5, BLACK);                   // rub rails
+    box(-14, 14, hl - 2, hl - 1.6, 25, 34, GLASS);                        // rear glass
+    box(-bw, bw, -hl, -hl + 2, 7, 13, BLACK);                             // front bumper
+    box(-bw, bw, hl - 2, hl, 7, 13, BLACK);                               // rear bumper
+    both(9, 16, -hl + 0.5, -hl + 1, 15, 21, WHITE, 1);                    // head lamps
+    both(11, 18, hl - 2, hl - 1.5, 16, 22, RED, 2);                       // tail lamps
+    box(-6, 6, -hl + 52, -hl + 62, top, top + 1.2, GREY);                 // roof hatches
+    box(-6, 6, -hl + 92, -hl + 102, top, top + 1.2, GREY);
+    box(-bw - 1.6, -bw, cab + 10, cab + 20, 20, 30, STOP);                // the stop arm, folded against the left side
+    return { p: P, n: N, t: U, i: I, L, l: T.h, w: T.w, h: top + 1.2 };
+}
 function _tmSlot(i) {
     let b = _tmPool[i];
     if (b) return b;
     if (!_tmLayer) {
         // ⚠ a viewport child added at runtime: safe only because under ?tilt=1 the buffer is never detached (see _tiltSignsPose)
         _tmLayer = new Container(); _tmLayer.label = 'tiltCarModels';
-        viewport.addChildAt(_tmLayer, viewport.getChildIndex(_gameSprite) + 1);
+        viewport.addChildAt(_tmLayer, viewport.getChildIndex(_tfrLayer || _gameSprite) + 1);   // over the far road too: created after it, the old +1 put the models UNDER it and the ribbon covered them past the ring head (ADR 253 Amendment 8)
     }
     const u = { uCam: { value: new Float32Array(4), type: 'vec4<f32>' }, uView: { value: new Float32Array(4), type: 'vec4<f32>' }, uCar: { value: new Float32Array(4), type: 'vec4<f32>' },
-        uSize: { value: new Float32Array(4), type: 'vec4<f32>' }, uTint: { value: new Float32Array([1, 1, 1, 1]), type: 'vec4<f32>' }, uPaint: { value: new Float32Array(4), type: 'vec4<f32>' }, uCell: { value: new Float32Array(4), type: 'vec4<f32>' }, uTail: { value: new Float32Array(4), type: 'vec4<f32>' },
+        uSize: { value: new Float32Array(4), type: 'vec4<f32>' }, uSunL: { value: new Float32Array(4), type: 'vec4<f32>' }, uTint: { value: new Float32Array([1, 1, 1, 1]), type: 'vec4<f32>' }, uPaint: { value: new Float32Array(4), type: 'vec4<f32>' }, uCell: { value: new Float32Array(4), type: 'vec4<f32>' }, uTail: { value: new Float32Array(4), type: 'vec4<f32>' },
         uLamp: { value: new Float32Array(4), type: 'vec4<f32>' }, uFlash: { value: new Float32Array(4), type: 'vec4<f32>' }, uWx: { value: new Float32Array([0, 0, 0, 1]), type: 'vec4<f32>' } };   // ADR 257 (zeros, ×1 = unchanged)
-    const shader = Shader.from({ gl: { vertex: TM_VERT, fragment: TM_FRAG }, resources: { uTex: _tmTex.source, uSpr: _cnAlb.source, car: u } });
+    const shader = Shader.from({ gl: { vertex: TM_VERT, fragment: TM_FRAG }, resources: { uTex: _tmTex.source, uSpr: _cnAlb.source, uLiv: (_tmLiv || Texture.EMPTY).source, car: u } });
     const m = new Mesh({ geometry: _tmGeo.sedan.geo, shader });
     m.state.depthTest = true;   // the one place the game uses the depth buffer: faces and cars sort themselves
     _tmLayer.addChild(m);
@@ -42450,8 +45667,11 @@ function _tmSlot(i) {
 // painters take it, so a shadow never stands on the road without its car. 1 wherever the models are not drawn.
 function _carFarFade(y) {
     if (!_tmLive) return 1;
-    const room = Math.max(1, Math.min(tiltTune.carFade, simRingTune.feedAhead - _tiltStat.ahead));
-    const fa = clamp01((simRingTune.feedAhead - (carSprite.y - y)) / room);
+    // ADR 253 Amendment 8: with the far view's cards under it the fade keeps its full rows even where the view reaches past the feed
+    const far = FAR_CARD && !!_fc.tex && _farSpan.cam;
+    const room = far ? tiltTune.carFade : Math.max(1, Math.min(tiltTune.carFade, simRingTune.feedAhead - _tiltStat.ahead));
+    const edge = far && FAR_MODEL ? Math.max(FAR_MODEL, simRingTune.feedAhead) : simRingTune.feedAhead;   // Amendment 9: the models reach past the feed
+    const fa = clamp01((edge - (carSprite.y - y)) / room);
     return fa * fa * (3 - 2 * fa);
 }
 // ADR 257: one modelled car's lights — what the night pass left on its sprite (_nlLampPair's stash), the near-miss
@@ -42461,7 +45681,7 @@ function _mlCar(spr, u, G, kind, x, y, rot, S, fa, prev) {
     u.uWx[0] = wx.r; u.uWx[1] = wx.g; u.uWx[2] = wx.b; u.uWx[3] = wx.k;
     if (spr._nmF === prev && spr._nmA > 0) { const c = spr._nmC, a = spr._nmA; u.uFlash[0] = (c >> 16 & 255) / 255 * a; u.uFlash[1] = (c >> 8 & 255) / 255 * a; u.uFlash[2] = (c & 255) / 255 * a; }
     spr._nmA = 0;
-    const c = Math.cos(rot), s = Math.sin(rot), L = G.lamps, T = lampTune;
+    const c = Math.cos(rot), s = Math.sin(rot), L = G.lamps, T = lampTune, wk = 1 + u.uFlash[3];   // wk: ADR 296, the model's width and height against its length
     if (spr._lmF === prev) {
         const hz = _blinkOn ? spr._lmZ : 0;
         u.uLamp[0] = spr._lmH / T.head; u.uLamp[1] = 0.7 * spr._lmT / T.tail * spr._lmB; u.uLamp[3] = hz;
@@ -42469,15 +45689,17 @@ function _mlCar(spr, u, G, kind, x, y, rot, S, fa, prev) {
         for (let side = 0; side < 2; side++) {
             const sd = side ? 1 : -1, haz = hz && (hz === 2 || hz === sd);
             if (spr._lmT > 0.004 || haz) {
-                const p = L.tail[side], f = _mlLampAt(x, y, c, s, S, p[0], p[1], p[2], 1);
+                const p = L.tail[side], f = _mlLampAt(x, y, c, s, S, p[0] * wk, p[1], p[2] * wk, 1);
                 if (f > 0) _mlPush(_mlA.x, _mlA.y, 0.5 * _glowTex.width * T.tailLong * spr._lmB * sc * T.glowScale * dg * _mlA.k, haz ? T.hazCol : T.tailCol, (haz ? Math.max(spr._lmT, T.tail) : spr._lmT) * T.glow * gk * f * fa, _mlA.d);
             }
             if (spr._lmH > 0.004) {
-                const p = L.head[side], f = _mlLampAt(x, y, c, s, S, p[0], p[1], p[2], -1);
+                const p = L.head[side], f = _mlLampAt(x, y, c, s, S, p[0] * wk, p[1], p[2] * wk, -1);
                 if (f > 0) _mlPush(_mlA.x, _mlA.y, 0.5 * _glowTex.width * T.headLong * sc * T.glowScale * dg * _mlA.k, T.warm, spr._lmH * T.headGlow * gk * f * fa, _mlA.d);
             }
         }
     }
+    if (spr._hzF === prev && !u.uLamp[3]) u.uLamp[3] = spr._hzZ;
+    if (spr._fhF === prev && spr._fhA > u.uLamp[0]) u.uLamp[0] = spr._fhA;   // a fan's flash (renderFans)   // the blinker with the lamps off (daylight): renderHazards stamped it on the lit half of the beat
     // the roof bar: the lit siren lamp glows, the other dims (as the flat pair did), at night
     const lit = u.uSize[2], lo = _nl.lightsOn;
     if (kind === 'police' && lit > 0 && lo > 0.001 && L.siren) for (let i = 0; i < 2; i++) {
@@ -42487,6 +45709,89 @@ function _mlCar(spr, u, G, kind, x, y, rot, S, fa, prev) {
     }
 }
 function _tmShow(spr, has) { if (spr && spr.renderable === has) spr.renderable = !has; }
+// ADR 263 slice 3 — WHAT FOLLOWS A CAR ON THE GROUND LEAVES THE BUFFER. Under ?worldhz=30 a kept frame slides the buffer
+// with the road, so a shadow or a grudge's pool painted in it slid back with the road and jumped forward on the next
+// frame (about 12 screen px at 56 mph, measured). Those layers are plain sprites lying on the ground: each visible one is
+// drawn again here as a quad in front of the buffer (under the car models), its four corners through the camera's own
+// projection, every frame; its layer is not rendered into the buffer while this is live. The light a flat thing takes
+// in front is a car cover's (the ambient, lifted by the beams), as the standing signs take it. Costs: the quads lie
+// over the weather's washes instead of under them, and over a car drawn flat (no model: the vector fallback, a fall).
+let _w30Box = null, _w30LiftOn = false;
+// A quad is a small grid, every vertex projected: two triangles would stretch the picture evenly between four corners,
+// and near the camera the ground does not shrink evenly (a pool's centre sat off its car).
+const W30_GV = 4;   // vertices a side
+function _w30GridUV() { const u = new Float32Array(W30_GV * W30_GV * 2); for (let j = 0, k = 0; j < W30_GV; j++) for (let i = 0; i < W30_GV; i++) { u[k++] = i / (W30_GV - 1); u[k++] = j / (W30_GV - 1); } return u; }
+function _w30GridIdx() { const n = W30_GV - 1, I = new Uint32Array(n * n * 6); for (let j = 0, k = 0; j < n; j++) for (let i = 0; i < n; i++) { const a = j * W30_GV + i, b = a + 1, c = a + W30_GV, d = c + 1; I[k++] = a; I[k++] = b; I[k++] = d; I[k++] = a; I[k++] = d; I[k++] = c; } return I; }
+/** @type {any[]} */
+const _w30Quads = [];
+const _w30LiftStat = { quads: 0 };
+function _w30LiftLayers() { return [rivalGroundLayer, carShadowLayer]; }   // back to front, as gameplayLayer orders them
+// The start box round your car is a Graphics, not a sprite: its picture is taken once, and it is lifted as that picture.
+let _w30BoxTex = null;
+function _w30Pic(g) {
+    if (!_w30BoxTex) { const b = g.getLocalBounds(), al = g.alpha; g.alpha = 1; /* the picture at full strength: the quad carries the blink */ _w30BoxTex = { tex: app.renderer.generateTexture({ target: g, resolution: 2, antialias: true }), x: b.minX, y: b.minY, w: b.maxX - b.minX, h: b.maxY - b.minY }; g.alpha = al; }
+    return _w30BoxTex;
+}
+function _w30Lift() {
+    const live = _w30Want() && _tmLive && _tiltLiveNow && tiltTune.deg > 0 && (state.gameState === 'playing' || state.gameState === 'raceEnd');
+    if (live !== _w30LiftOn) { _w30LiftOn = live; for (const L of _w30LiftLayers()) if (L) L.renderable = !live; playerHighlightBox.renderable = !live; }
+    if (!live && !_w30Box) return;
+    if (!_w30Box) {
+        // ⚠ a viewport child added at runtime: safe for the reason _tmSlot gives (under the camera the buffer is never detached)
+        _w30Box = new Container(); _w30Box.label = 'w30GroundLift';
+        viewport.addChildAt(_w30Box, viewport.getChildIndex(_gameSprite) + 1);   // over the picture, under the models and the signs
+    }
+    _w30Box.visible = live;
+    let used = 0;
+    if (live) {
+        const lit = _nl.lightsOn > 0.001, amb = _nl.ambTint == null ? 0xffffff : _nl.ambTint;
+        const emit = (sp, t, x0, y0, w, h, own) => {
+            {
+                sp.updateLocalTransform();
+                const m = sp.localTransform;
+                let q = _w30Quads[used];
+                if (!q) {
+                    const geometry = new MeshGeometry({ positions: new Float32Array(W30_GV * W30_GV * 2), uvs: _w30GridUV(), indices: _w30GridIdx() });   // uvs are 0..1 of the texture's own frame: Pixi maps a mesh's uvs into an atlas itself
+                    const mesh = new Mesh({ geometry, texture: t });
+                    _w30Box.addChild(mesh);
+                    q = _w30Quads[used] = { mesh, pos: geometry.getBuffer('aPosition') };
+                }
+                const P = q.pos.data;
+                let ok = true;
+                for (let j = 0, k = 0; j < W30_GV && ok; j++) for (let i = 0; i < W30_GV; i++) {
+                    const lx = x0 + w * i / (W30_GV - 1), ly = y0 + h * j / (W30_GV - 1);
+                    const a = _tiltProjRaw(m.a * lx + m.c * ly + m.tx, m.b * lx + m.d * ly + m.ty, 0, _tpA);
+                    if (a.d < 24) { ok = false; break; }   // at or behind the camera
+                    P[k++] = a.x; P[k++] = a.y;
+                }
+                if (!ok) return;
+                q.pos.update();
+                const mesh = q.mesh;
+                if (mesh.texture !== t) mesh.texture = t;
+                // own: 1 = no light taken; between = that share of full light (a grudge's pool is lit by its own red light after dark)
+                const lt = lit ? _nlCoverLitBy(m.tx, m.ty) : amb;
+                const tint = own >= 1 ? sp.tint : _w30Mul(sp.tint, own > 0 ? _lerpHex(lt, 0xffffff, own) : lt);
+                if (mesh.tint !== tint) mesh.tint = tint;
+                mesh.alpha = sp.alpha;
+                if (mesh.blendMode !== sp.blendMode) mesh.blendMode = sp.blendMode;
+                mesh.visible = true;
+                used++;
+            }
+        };
+        for (const L of _w30LiftLayers()) {
+            if (!L || !L.visible) continue;
+            for (const sp of /** @type {any[]} */ (L.children)) {
+                if (!sp.visible || !(sp.alpha > 0.002) || !sp.texture) continue;
+                const t = sp.texture, w = t.orig.width, h = t.orig.height;
+                emit(sp, t, -(sp.anchor ? sp.anchor.x : 0) * w, -(sp.anchor ? sp.anchor.y : 0) * h, w, h, L === rivalGroundLayer && lit ? Math.min(0.999, (GROUND_CAR ? groundFx.carNight : groundFx.nightA) * sp.alpha * _nl.lightsOn) : 0);
+            }
+        }
+        if (playerHighlightBox.visible && playerHighlightBox.alpha > 0.002) { const b = _w30Pic(playerHighlightBox); emit(playerHighlightBox, b.tex, b.x, b.y, b.w, b.h, 1); }
+    }
+    for (let i = used; i < _w30Quads.length; i++) _w30Quads[i].mesh.visible = false;
+    _w30LiftStat.quads = used;
+}
+function _w30Mul(a, b) { return b === 0xffffff ? a : a === 0xffffff ? b : ((((a >> 16) & 255) * ((b >> 16) & 255) / 255) << 16) | ((((a >> 8) & 255) * ((b >> 8) & 255) / 255) << 8) | ((a & 255) * (b & 255) / 255); }
 function _tiltModels() {
     if (!tiltTune.models) return;
     const live = _tmLive;
@@ -42498,44 +45803,60 @@ function _tiltModels() {
     // tiltProject's constants: x = layer x + camX, s = camS − layer y (see its first two lines)
     const camX = -gl.pivot.x + gl.position.x / _tiltRest.kx - TILT_BUF.W / 2 - _tiltEyeX, camS = TILT_BUF.carBY + o.sc + gl.pivot.y - gl.position.y / _tiltRest.ky;
     const lit = _nl.lightsOn > 0.001, glow = lit ? nightGlowTune.otherCar * _nl.lightsOn : 0;
-    const add = (spr, x, y, rot, sc, fall, desat) => {
-        const cell = spr ? _cnCells.get(spr.texture) : undefined;
-        const has = live && cell !== undefined && spr.visible && !fall && used < TM_CAP;
+    // ?modelsun=1: this frame's key light — the sun while it is up, easing to the moon's side as it sets. Never lower
+    // than 0.6 rad for the shading, so a roof keeps most of its light at dawn and dusk (the scene's tint does the dark).
+    let sunX = 0, sunY = 0, sunZ = 0, sunOn = 0;
+    if (live && tiltTune.modelSun) {
+        const sn = _sunNow(), ml = hyp2(carNrmTune.moonX, carNrmTune.moonY) || 1, k = sn.up;
+        const dx = carNrmTune.moonX / ml * (1 - k) + sn.x * k, dy = carNrmTune.moonY / ml * (1 - k) + sn.y * k, dl = hyp2(dx, dy) || 1;
+        const e = Math.max(0.6, carNrmTune.moonElev * (1 - k) + sn.elev * k), c = Math.cos(e);
+        sunX = dx / dl * c; sunY = dy / dl * c; sunZ = Math.sin(e); sunOn = 1;
+    }
+    const add = (spr, x, y, rot, sc, fall, desat, sz = undefined) => {   // sz: ADR 296, this car's own size (`sc` is then the size without it)
+        const bus = !!(spr && spr._bus);   // ADR 265: a bus has no cell in the car atlas; its sprite says what it is
+        const cell = !spr ? undefined : bus ? (_tmGeo.bus ? 0 : undefined) : _cnCells.get(spr.texture);
+        const has = live && cell !== undefined && spr.visible && !fall && used < TM_CAP
+            && !(tiltTune.fpv && (camS - y) * o.sn + o.Hc * o.cs < 40);   // Amendment 13: not a car at or behind the eye (your own included)
         _tmShow(spr, has);
+        if (tiltTune.fpv && spr === playerSprite && spr.renderable) spr.renderable = false;   // Amendment 13: nor your own flat sprite, smeared across the road under the eye
         if (!has) return;
         spr._tmOn = _tmStamp;   // ADR 257: wore its model this frame
-        const tp = tiltProject(x, y, 0, _tpA);
+        const tp = FAR_CARD && y < subRowY() ? _tiltFarPtH(x, y, 0, _tpA) : tiltProject(x, y, 0, _tpA);   // past the ring head tiltProject is clamped to it (Amendment 9)
         if (tp.x < (tiltTune.land ? _wideView.l : 0) - 90 * tp.k || tp.x > (tiltTune.land ? _wideView.r : WIDTH) + 90 * tp.k || tp.y < -60 || tp.y > HEIGHT + 90 * tp.k) return;   // off the picture (still not drawn flat)
         // Amendment 9: A CAR FADES IN AT THE FAR END OF WHERE CARS ARE. Traffic exists out to the feed window's far edge;
         // a model is clear by carFade rows inside it and not drawn at or past it (its flat sprite stays hidden too, so
         // nothing stands in mid-air beyond the fade, on the ribbon or over the crest).
         const fa = _carFarFade(y);
         if (fa < 0.0012) return;   // = the old raw 0.02, through the smoothstep
-        const col = cell & 7, kind = _tmKind(col, cell >> 3), G = _tmGeo[kind] || _tmGeo.sedan, b = _tmSlot(used++), u = b.u;
+        const col = cell & 7, kind = bus ? 'bus' : _tmKind(col, cell >> 3), G = _tmGeo[kind] || _tmGeo.sedan, b = _tmSlot(used++), u = b.u;
         if (b.kind !== kind) { b.m.geometry = G.geo; b.kind = kind; }
         u.uCam[0] = camX; u.uCam[1] = camS; u.uCam[2] = o.Hc; u.uCam[3] = o.f;
-        u.uView[0] = o.sn; u.uView[1] = o.cs; u.uView[2] = WIDTH / 2; u.uView[3] = HEIGHT / 2;
+        u.uView[0] = o.sn; u.uView[1] = o.cs; u.uView[2] = WIDTH / 2; u.uView[3] = _tiltPY();
         u.uCar[0] = x; u.uCar[1] = y; u.uCar[2] = Math.cos(rot); u.uCar[3] = Math.sin(rot);
-        u.uSize[0] = BASE_CAR.h / G.l * sc; u.uSize[1] = kind === 'racer' ? 1 : 0;
+        u.uSunL[0] = sunX; u.uSunL[1] = sunY; u.uSunL[2] = sunZ; u.uSunL[3] = sunOn;
+        u.uSize[0] = (bus ? busTune.h : BASE_CAR.h) / G.l * sc * (sz ? sz.l : 1); u.uFlash[3] = sz ? sz.w / sz.l - 1 : 0; u.uSize[1] = kind === 'racer' && !tiltTune.newracer ? 1 : 0;
+        u.uSize[3] = kind === 'racer' && tiltTune.newracer ? col % 7 + 1 : 0;   // ADR 272 Amendment 7: the racer's stripe pattern, its cell of the livery picture (0 = none)
         u.uSize[2] = spr.texture === _copTexRed ? 1 : spr.texture === _copTexBlue ? 2 : 0;   // the cruiser's lit lamp: whichever the sprite is wearing, so the model flashes on the sprite's beat   // only the racers wear their sprite; a civilian is plain paint
         // the light: what a car's cover takes — the ambient, lifted by the floor and by your beams (one tint a car)
-        const t = lit ? _nlCoverLitBy(x, y) : _nl.ambTint;
+        const t = !lit ? _nl.ambTint : spr === playerSprite && !tiltTune.selfLit ? _lerpHex(_nl.ambTint, 0xffffff, Math.min(1, _nl.covFloor)) : _nlCoverLitBy(x, y);
         u.uTint[0] = Math.min(1, (t >> 16 & 255) / 255 + glow); u.uTint[1] = Math.min(1, (t >> 8 & 255) / 255 + glow); u.uTint[2] = Math.min(1, (t & 255) / 255 + glow); u.uTint[3] = fa;
         // the sprite's cell in the car atlas (8 × 3 cells, the car 4 px inside each): model x and y → its uv
         const row = cell >> 3;
         u.uCell[0] = (col + 0.5) / 8; u.uCell[1] = (row + 0.5) / 3;
         u.uCell[2] = BASE_CAR.w / (BASE_CAR.w + 8) / 8 / G.w; u.uCell[3] = BASE_CAR.h / (BASE_CAR.h + 8) / 3 / G.l;
         u.uTail[0] = 0.795 * G.l / 2; u.uTail[1] = 0.965 * G.l / 2; u.uTail[2] = 0.3 * G.h; u.uTail[3] = 0.85 * G.h;   // the sport sheet's rear band: its last tenth
-        const pc = CAR_COLORS[col], g = desat ? 0.45 : 0;   // civilians wear the muted set
-        if (kind === 'police' || !pc) u.uPaint[3] = 0;   // the cruiser's model carries its own black and white (no paint texel, so no sprite on it either)
-        else { const grey = (pc[0] + pc[1] + pc[2]) / 3; u.uPaint[0] = (pc[0] + (grey - pc[0]) * g) / 255; u.uPaint[1] = (pc[1] + (grey - pc[1]) * g) / 255; u.uPaint[2] = (pc[2] + (grey - pc[2]) * g) / 255; u.uPaint[3] = 1; }
+        const pc = CAR_COLORS[col], g = desat ? 0.45 : tiltTune.newracer ? -tiltTune.racerSat : 0;   // civilians wear the muted set; the designed racers are pushed the other way, to full colour
+        if (bus) { const bp = busTune.paint; u.uPaint[0] = bp[0] / 255; u.uPaint[1] = bp[1] / 255; u.uPaint[2] = bp[2] / 255; u.uPaint[3] = 1; }
+        else if (kind === 'police' || !pc) u.uPaint[3] = 0;   // the cruiser's model carries its own black and white (no paint texel, so no sprite on it either)
+        else { const grey = (pc[0] + pc[1] + pc[2]) / 3; u.uPaint[0] = Math.min(1, Math.max(0, (pc[0] + (grey - pc[0]) * g) / 255)); u.uPaint[1] = Math.min(1, Math.max(0, (pc[1] + (grey - pc[1]) * g) / 255)); u.uPaint[2] = Math.min(1, Math.max(0, (pc[2] + (grey - pc[2]) * g) / 255)); u.uPaint[3] = 1; }
         u.uLamp[0] = u.uLamp[1] = u.uLamp[3] = 0; u.uFlash[0] = u.uFlash[1] = u.uFlash[2] = 0; u.uWx[0] = u.uWx[1] = u.uWx[2] = 0; u.uWx[3] = 1;   // a pooled slot changes cars
-        if (ml) _mlCar(spr, u, G, kind, x, y, rot, BASE_CAR.h / G.l * sc, fa, prev);
+        if (ml) _mlCar(spr, u, G, kind, x, y, rot, u.uSize[0], fa, prev);
         b.m.visible = true;
     };
-    if (state.traffic) for (const tc of state.traffic) if (tc.sprite) add(tc.sprite, tc.sprite.x, tc.sprite.y, tc.sprite.rotation, tc.sprite.scale.x, tc._fall, true);
+    if (state.traffic) for (const tc of state.traffic) if (tc.sprite) add(tc.sprite, tc.sprite.x, tc.sprite.y, tc.sprite.rotation, tc.sz ? tc.sprite.scale.x / tc.sz.w : tc.sprite.scale.x, tc._fall, true, tc.sz);
     if (state.rivals) for (const rv of state.rivals) if (rv.sprite) add(rv.sprite, rv.sprite.x, rv.sprite.y, rv.sprite.rotation, rv.sprite.scale.x, rv._fall || !rv.live, false);
     if (state.chasers) for (const ch of state.chasers) if (ch.sprite) add(ch.sprite, ch.sprite.x, ch.sprite.y, ch.sprite.rotation, ch.sprite.scale.x, ch._fall || !ch.live, false);
+    if (state.bus && state.bus.sprite) { const bs = state.bus.sprite; add(bs, bs.x, bs.y, bs.rotation, bs.scale.x, state.bus._fall || !state.bus.live, false); }   // ADR 265: the Rivals race's bus
     add(playerSprite, carSprite.x, carSprite.y, carSprite.rotation, carSprite.scale.x * playerSprite.scale.x, !!state.demoFall || !carSprite.visible, false);
     if (_cnMesh && _cnMesh.renderable === live) _cnMesh.renderable = !live;   // ADR 115's lit copy of every car lies flat in the picture: not under a model
     for (let i = used; i < _tmPool.length; i++) _tmPool[i].m.visible = false;
@@ -42553,7 +45874,7 @@ function _tiltModels() {
 // drawn under it (signs stand off the road), and fog and the weather washes sit behind it.
 const TILT_SIGN_POST = 46, TILT_SIGN_TOP = 74, TILT_SIGN_TEXT = 54;   // world px above the post's foot: the bake's centre line, the board's top edge, the writing (drawPitSign)
 let _tiltBB = null;
-/** @type {{ c: any, spr: any, txt: any }[]} */
+/** @type {{ c: any, spr: any, txt: any, gl: any }[]} */
 const _tiltBBPool = [];
 function _tiltSignsPose(on) {
     const list = on ? _tiltSigns : null, n = list ? list.length : 0;
@@ -42561,13 +45882,13 @@ function _tiltSignsPose(on) {
         if (!n || !_gameSprite) return;
         // ⚠ a viewport child added at runtime: safe only because under ?tilt=1 the buffer is never detached, so the
         // _worldOrder snapshot is never replayed (see _setBufferAttached).
-        _tiltBB = new Container(); _tiltBB.label = 'tiltBillboards'; _tiltBB.sortableChildren = true;
+        _tiltBB = new Container(); _tiltBB.label = 'tiltBillboards'; _tiltBB.sortableChildren = !BB_SORT;
         viewport.addChildAt(_tiltBB, viewport.getChildIndex(_tmLayer || _gameSprite) + 1);   // above the car models (ADR 238), when they exist
     }
     _tiltBB.visible = n > 0;
     const lit = _nl.lightsOn > 0.001, glow = lit ? Math.min(1, _nl.lightsOn * 2.2) * nightGlowTune.sign : 0;
     const amb = _nl.ambTint == null ? 0xffffff : _nl.ambTint;
-    let used = 0;
+    let used = 0, m = 0;
     for (let i = 0; i < n; i++) {
         // A sign's foot is its post's, TILT_SIGN_POST below the bake's centre; a pickup (sg.item) has no post — the picture
         // stands on the ground where it lies, as tall as it is drawn.
@@ -42577,27 +45898,49 @@ function _tiltSignsPose(on) {
         const top = _tiltProjRaw(sg.x, fy, topH, _tpB).y;
         const ky = Math.max(0, (by - top) / topH) * (sg.item ? 1 : tiltTune.signH);
         if (!(k > 0) || bx < -_tiltLandPad - 80 * k || bx > WIDTH + _tiltLandPad + 80 * k || by < -4 || by - TILT_SIGN_TOP * ky > HEIGHT) continue;   // off the picture
+        if (BB_SORT) {   // #239: into the scratch list, far to near (an insertion: a handful a frame, and equal rows keep the list's order)
+            const q = _bbQ[m] || { sg: null, bx: 0, by: 0, k: 0, ky: 0 };
+            let j = m++;
+            while (j > 0 && _bbQ[j - 1].by > by) { _bbQ[j] = _bbQ[j - 1]; j--; }
+            _bbQ[j] = q; q.sg = sg; q.bx = bx; q.by = by; q.k = k; q.ky = ky;
+        } else used = _tiltBBPut(used, sg, bx, by, k, ky, lit, amb, glow);
+    }
+    for (let j = 0; j < m; j++) { const q = _bbQ[j]; used = _tiltBBPut(used, q.sg, q.bx, q.by, q.k, q.ky, lit, amb, glow); q.sg = null; }
+    for (let i = used; i < _tiltBBPool.length; i++) _tiltBBPool[i].c.visible = false;
+    _tiltStat.signs = used;
+}
+// #239 (default on, `?bbsort=0` = old): THE STANDING SIGNS ARE ORDERED HERE, NOT BY zIndex. A billboard's zIndex was its
+// screen row, which moves every frame, and each zIndex write marks the stage's draw list changed: one stage rebuild and
+// one child sort on every 3D frame with a sign or a pickup in view. Now the frame's billboards are put in order first
+// and pool slot i takes the i-th: no zIndex, no sort by Pixi. Not the same on one case: two billboards on exactly the
+// same screen row kept whichever order earlier frames left them in; here they take the list's order.
+const BB_SORT = _qsp.get('bbsort') !== '0';
+/** @type {{ sg: any, bx: number, by: number, k: number, ky: number }[]} */
+const _bbQ = [];
+function _tiltBBPut(used, sg, bx, by, k, ky, lit, amb, glow) {
+    {
         let b = _tiltBBPool[used];
         if (!b) {
             const c = new Container(), spr = new Sprite(sg.tex);
             spr.anchor.set(0.5, 0.5 + TILT_SIGN_POST / spr.texture.height);   // the foot of the post (the art is centred on the bake)
             const txt = new BitmapText({ text: 'PIT', style: { fontFamily: 'sans-serif', fontSize: 24, fill: 0xFFFFFF, fontWeight: 'bold' } });
             txt.anchor.set(0.5); txt.y = -TILT_SIGN_TEXT;
-            c.addChild(spr, txt); _tiltBB.addChild(c);
-            b = { c, spr, txt }; _tiltBBPool.push(b);
+            const gl = new Sprite(_glimNone); gl.anchor.set(0.5, 1); gl.visible = glimTune.on;
+            c.addChild(spr, txt, gl); _tiltBB.addChild(c);
+            b = { c, spr, txt, gl }; _tiltBBPool.push(b);
         }
         if (b.spr.texture !== sg.tex) b.spr.texture = sg.tex;
         if (sg.item) b.spr.anchor.set(0.5, 1); else b.spr.anchor.set(0.5, 0.5 + TILT_SIGN_POST / b.spr.texture.height);   // a pickup stands on its own foot
         b.txt.visible = !!sg.label;
         if (sg.label && b.txt.text !== sg.label) b.txt.text = sg.label;
-        b.c.position.set(bx, by); b.c.scale.set(k, ky); b.c.zIndex = by;   // nearer = lower on the screen = drawn later
-        b.spr.tint = lit ? _nlCoverLitBy(sg.x, sg.y) : amb;
+        b.c.position.set(bx, by); b.c.scale.set(k, ky); if (!BB_SORT) b.c.zIndex = by;   // nearer = lower on the screen = drawn later
+        const cover = lit ? _nlCoverLitBy(sg.x, sg.y) : amb;
+        b.spr.tint = sg.item && glimTune.on && state.dark > 0 ? _lerpHex(cover, 0xffffff, glimTune.night * state.dark) : cover;
+        if (glimTune.on) { const f = sg.item ? _glimFrame(sg.tex, sg.x) : _glimNone; if (b.gl.texture !== f) b.gl.texture = f; }
         b.txt.tint = glow > 0.004 ? _lerpHex(amb, 0xffffff, glow) : amb;
         b.c.visible = true;
-        used++;
+        return used + 1;
     }
-    for (let i = used; i < _tiltBBPool.length; i++) _tiltBBPool[i].c.visible = false;
-    _tiltStat.signs = used;
 }
 
 // World ↔ screen through the LIVE camera transform — the one formula every manual projection
@@ -42630,7 +45973,7 @@ function projectWorldX(wx) {
 function _tiltProjRaw(wx, wy, h, out) {
     const o = _tiltCam, x = projectWorldX(wx) / _tiltRest.kx - TILT_BUF.W / 2 - _tiltEyeX, s = TILT_BUF.carBY + o.sc - projectWorldY(wy) / _tiltRest.ky;
     const hc = o.Hc - h, d = s * o.sn + hc * o.cs, k = o.f / Math.max(1, d);
-    out.k = k; out.d = d; out.x = WIDTH / 2 + k * x; out.y = HEIGHT / 2 - k * (s * o.cs - hc * o.sn);
+    out.k = k; out.d = d; out.x = WIDTH / 2 + k * x; out.y = _tiltPY() - k * (s * o.cs - hc * o.sn);
     return out;
 }
 function tiltProject(wx, wy, h, out) {
@@ -42645,7 +45988,7 @@ function tiltProject(wx, wy, h, out) {
     const hc = o.Hc - h, d = Math.max(1, s * o.sn + hc * o.cs), k = o.f / d;
     out.k = k;
     out.x = WIDTH / 2 + k * x;
-    out.y = HEIGHT / 2 - k * (s * o.cs - hc * o.sn) - (s0 - s) * k * hc / d;
+    out.y = _tiltPY() - k * (s * o.cs - hc * o.sn) - (s0 - s) * k * hc / d;
     return out;
 }
 // The inverse — for render-side objects that want a fixed SCREEN spot while living inside the
@@ -42688,7 +46031,9 @@ const _makeLowResRT = (s) => {
     // ADR 237: under the flag the buffer is the ground the camera sees (TILT_BUF), not the screen
     const rt = tiltTune.on ? RenderTexture.create({ width: TILT_BUF.W, height: TILT_BUF.H, resolution: _tiltRes(s) })
         : RenderTexture.create({ width: WIDTH, height: HEIGHT, resolution: s });
-    rt.source.scaleMode = 'linear'; return rt;
+    rt.source.scaleMode = 'linear';
+    _w30.has = false;   // #291: a fresh buffer is empty, so the half-rate world (ADR 263) must draw it on its first frame, never hold it
+    return rt;
 };
 let _tiltRTScale = NaN;   // the PIXEL_SCALE the tilt buffers were made at
 function setPixelScale(s) {
@@ -42713,6 +46058,7 @@ function setNightmapScale(s) {
     const w = WIDTH, h = HEIGHT + NIGHT_PAD;
     nightLightSprite.geometry.positions = new Float32Array([0, 0, w, 0, w, h, 0, h]);
     if (_scatterSprite) _scatterSprite.texture = _nightRT;
+    if (W30_LIGHT && _tiltShader && _tiltShader.resources.uLight === old.source) _tiltShader.resources.uLight = _nightRT.source;   // ADR 263 slice 4: the camera's shader reads the map too, and the old one is destroyed below
     old.destroy(true);
     _lastNightmapTint = -1; // fresh RT is empty — defeat the static-content skip so the next stride frame bakes it
 }
@@ -43051,13 +46397,17 @@ applySceneVisibility();
     // to civilian traffic, but racing a rival for position is untouched) — the rest are tagged so later plan
     // waves can key on them without re-plumbing the snapshot.
     const OBS_CIV = 0, OBS_RIVAL = 1, OBS_COP = 2, OBS_PLAYER = 3;
-    function _obsPut(x, y, spd, ref, cls) { const s = _obs[_obsN] || (_obs[_obsN] = { x: 0, y: 0, spd: 0, ref: null, cls: 0 }); s.x = x; s.y = y; s.spd = spd; s.ref = ref; s.cls = cls; _obsN++; }
+    function _obsPut(x, y, spd, ref, cls) {
+        const s = _obs[_obsN] || (_obs[_obsN] = { x: 0, y: 0, spd: 0, ref: null, cls: 0, cx: 0, m: 0 }); s.x = x; s.y = y; s.spd = spd; s.ref = ref; s.cls = cls; _obsN++;
+        if (planTune.frame) { const g = _roadSegAt(Math.round(y)), m = g.m || 0; s.cx = g.cx; s.m = m / Math.sqrt(1 + m * m); }   // ADR 285 step 2b: the road's centre at this car's own row, and the share of its speed that is the road carrying it across (the slope's sine); once a frame for the whole field
+    }
     function rebuildObstacles() {
         _obsN = 0;
         for (const t of state.traffic) _obsPut(t.x, t.y, t.speed, t, OBS_CIV);
         if (state.rivals) for (const rv of state.rivals) if (rv.live || (offTrafficTune.on && !rv.dnf)) _obsPut(rv.carX, rv.y, rv.speed, rv, OBS_RIVAL);   // ADR 179: ...and sees the rivals around it
         if (state.chasers) for (const ch of state.chasers) if (ch.live && ch.mode) _obsPut(ch.carX, ch.y, ch.speed, ch, OBS_COP); // cop swell: the field SEES the cops (rivals/bot dodge them; the flyby weave is mutual). Keyed on ch.mode — swell cops carry one, ?pursuit cops don't, so ?pursuit+?bot behavior is untouched.
         const _dOff = _driveOff();   // ADR 201: past the line YOU are the drive-off row — a car the field sees where it is (as a rival: it is out of the race, so no grudge or sting keys on it), not a ghost parked on the line
+        if (state.bus && state.bus.live) _obsPut(state.bus.carX, state.bus.y, state.bus.speed, state.bus, OBS_RIVAL);   // ADR 265: the field sees the bus
         if (_dOff) _obsPut(_dOff.carX, _dOff.y, _dOff.speed, _dOff, OBS_RIVAL);
         else if (!_qo.gone) _obsPut(state.carX, carY(), _playerFwdUnits(), _PLAYER, OBS_PLAYER);   // reversing: signed, so every rival/bot headway calc reads a reversing player honestly   // ADR 235: after GO TO GARAGE there is no car of yours to see
     }
@@ -43255,6 +46605,7 @@ applySceneVisibility();
     // seeded measurement opened on however many title frames happened to run before it: the impatience clock,
     // a pass commitment, the corner cache's refresh phase. Found by scripts/ai-lab-chances.mjs (2026-09-21) as
     // the reason a cold first page raced differently from a warm one; seeded A/B rigs call it to start clean.
+    cfg.memRaw = () => playerMem;   // ADR 285: the player-bot's driver memory, for a rig (its aim while the hit log is on)
     cfg.resetMem = () => { for (const k of Object.keys(playerMem)) delete playerMem[k]; Object.assign(playerMem, { side: 0, hold: 0, wait: 0 }); cfg._pursueHold = false; };
 
     cfg.drive = function (self, dt = 1 / 60) {
@@ -43267,7 +46618,9 @@ applySceneVisibility();
         // Per-branch gate: a real rival and the ace always get every layer; the demo driver gets the ones its profile
         // names (BOT_DEMO.layers), plus any the lab lifts singly for a decomposition run (aiLabTune).
         const rvB = (k) => rivalAI || BOT_DEMO.layers[k] === true || aiLabTune[k] === true;   // the demo profile's layers (ADR 210), or one lifted by the lab
-        const rankStr = self ? (self.rankStr ?? self.aggro ?? 1) : (ace ? 1 : aiLabTune.aggro);   // craft input: 1 = ace
+        const _nav = navTune.on && !!self && !(self.ref && self.ref.isCop);   // ADR 277 slice A: a rival row or a runner; rank is sight and reaction, nothing else
+        const rankStr = self ? (self.rankStr ?? self.aggro ?? 1) : (ace ? 1 : aiLabTune.aggro);
+        const _navK = _nav ? clamp01((rankStr - navTune.from) / Math.max(0.01, 1 - navTune.from)) : 0;   // …on the flag's own 0..1 (navTune.from)   // craft input: 1 = ace
         const persona = self ? _personaOf(self.ref) : (ace ? BOT_ACE_PERSONA : PERSONA_NEUTRAL); // THE CAST's style lean (rivals, and the ace bot; chasers/perps/the plain player-bot ride neutral)
         const selfRank = (self && self.ref && self.ref.rank) || 0;                    // grid rank (line-layer stagger)
         const cy = isPlayer ? carY() : self.cy;
@@ -43380,6 +46733,8 @@ applySceneVisibility();
         // wheel: an errand, the start lockout, a stop it is heading for.
         const _plan = planTune.on && (!isPlayer || planTune.bot) && rvB('throttle') && !!mem && !goal && !(self && (self.laneHold != null || (self.ref && (self.ref.isCop || self.ref.seeking))));
         let _planLift = false;   // the planner found nothing open: this frame's follow contract stands even for a driver that has shed its manners
+        let _thrPl = false, _thrX0 = 0, _thrStep = 0, _thrCur = 0, _thrXs = 0, _thrH = 0, _thrN = 0;   // ADR 285 step 2f (?threadhold=1): the planner ran this frame, and its slots, for the lane thread below
+        let _planStop = false, _stopCiv = false;   // ADR 285 step 2a (?planstop=1): that contract is a speed by distance, and the car it is for is a civilian
         // THE CHARGE LADDER (ADR 078): this driver sheds every avoidance rung at or below its appetite. Appetite
         // 1 — cops, runners, the neutral persona — sheds all four, which is ADR 044's charge exactly. The
         // player-bot's own throttle branch (!rvB('throttle')) never charges, so its layers all stay.
@@ -43411,18 +46766,30 @@ applySceneVisibility();
             // would REACH it, when it would be CLEAR of it, and its pace. A slot is then a row of gaps in time, and the plan
             // is which gap to take: one open now, or one that opens once a car level with us there has been passed.
             const _pd = planTune.byDiff[state.difficulty] || planTune.byDiff.hard;
-            const H = Math.max(0.3, profLerp(planTune.horizon, rankStr) * _pd.h);
-            const seen = Math.max(0.2, 1 - profLerp(planTune.err, rankStr) - _pd.err);
+            const H = _nav ? profLerp(navTune.horizon, _navK) : Math.max(0.3, profLerp(planTune.horizon, rankStr) * _pd.h);
+            const seen = _nav ? 1 : Math.max(0.2, 1 - profLerp(planTune.err, rankStr) - _pd.err);
             const K = PLAN_MAXC, step = LANE_WIDTH / planTune.div, tSlot = planTune.laneT / planTune.div;
             const pLo = aim.left + cfg.edgeMargin, pHi = aim.right - cfg.edgeMargin;
             const nS = Math.max(1, Math.min(PLAN_MAXL, Math.floor((pHi - pLo) / step) + 1));
             const x0 = (pLo + pHi) / 2 - (nS - 1) * step / 2;         // slots centred on the usable road
             const idxOf = (x) => Math.max(0, Math.min(nS - 1, Math.round((x - x0) / step)));
-            const cur = idxOf(selfX);
-            const blockW = sameLaneW - 6 + planTune.side;             // half-widths of the two bodies, plus the room it wants beside it
+            // ADR 285 step 2b (default; ?planframe=0 off): the slots stand on the AIM row, so this car and every car ahead are laid onto
+            // them by their offset from the road's centre at their OWN rows. World x across rows misfiles them wherever the
+            // centre moves across between rows (a slanted or bending stretch).
+            const _pf = planTune.frame, _pfX = _pf ? aim.cx - _roadSegAt(cyr).cx : 0;
+            const cur = idxOf(selfX + _pfX);
+            const _pm = planTune.move, _xs = selfX + _pfX;            // ADR 285 step 2d (?planmove=1, see _planHold): where it is across the aim row's slots
+            if (planTune.thr) { _thrPl = true; _thrX0 = x0; _thrStep = step; _thrCur = cur; _thrXs = _xs; _thrH = H; _thrN = nS; }
+            let _room = planTune.side;                                // the room it wants beside it…
+            if (_nav && navTune.squeeze && self.ref.mood) {           // …which an upset driver gives up (ADR 277 slice B)
+                const _rest = restOf(self.ref), _up = _m2() ? clamp01(-(self.ref.mood.temper ?? 0)) : _rest < 1 ? clamp01((appetiteOf(self.ref) - _rest) / (1 - _rest)) : 0;   // ADR 283: under ?mood2=1 the squeeze reads the temper, the same scale for every driver
+                _room += (navTune.room - _room) * _up;
+                if (_room < 0 && self.ref._moodN) self.ref._moodN.tightT += dt;
+            }
+            const blockW = sameLaneW - 6 + _room;                     // half-widths of the two bodies, plus that room
             const vMe = Math.max(speed, maxSpeed * planTune.minV);   // plan at the pace it means to hold, not the pace it was slowed to
             let any = false;
-            for (let L = 0; L < nS; L++) { _plN[L] = 0; _plNear[L] = 0; _plX[L] = H; }
+            for (let L = 0; L < nS; L++) { _plN[L] = 0; _plNear[L] = 0; _plX[L] = H; _plXa[L] = H; }
             for (let oi = 0; oi < _obsN; oi++) {
                 const o = _obs[oi];
                 if (o.ref === skipRef || o.ref === pursue) continue;
@@ -43435,17 +46802,20 @@ applySceneVisibility();
                 if (tR >= H) continue;
                 const tC = closing > 0 ? (gap + cfg.mergeBack + planTune.pad) / closing : H;   // fully past it
                 const lv = o.cls === OBS_CIV ? (o.ref.latVel || 0) : o.cls === OBS_PLAYER ? 0 : (o.ref.lateralVel || 0);
-                const xb = o.x + lv * Math.min(tR, planTune.latT);    // where its drift has it when we get there
-                const i0 = Math.max(0, Math.ceil((Math.min(o.x, xb) - blockW - x0) / step)), i1 = Math.min(nS - 1, Math.floor((Math.max(o.x, xb) + blockW - x0) / step));
+                const oX = _pf ? o.x + aim.cx - o.cx : o.x;            // the road's frame (?planframe=0 off): where it sits on the aim row's slots; its drift less the road's own (slope × its speed)
+                const xb = oX + (_pf ? lv - o.m * Math.max(0, o.spd) * SCROLL_MULTIPLIER : lv) * Math.min(tR, planTune.latT);    // where its drift has it when we get there
+                const i0 = Math.max(0, Math.ceil((Math.min(oX, xb) - blockW - x0) / step)), i1 = Math.min(nS - 1, Math.floor((Math.max(oX, xb) + blockW - x0) / step));
                 // LEVEL with us (bodies overlap along the road) shuts a slot outright. A car just AHEAD does not: we can slide
                 // across behind it, so what shuts a slot we are only crossing is how soon we would actually touch it at the
                 // pace we are doing now (tX) — matched to its pace behind it, that is never.
-                const level = gap < cfg.mergeBack * planTune.over, cl2 = (speed - o.spd) * SCROLL_MULTIPLIER;
-                const tX = level ? 0 : cl2 > 1 ? Math.max(0, gap - cfg.mergeBack) / cl2 : H;
+                const level = gap < cfg.mergeBack * planTune.over && !(planTune.press && gap >= cfg.mergeBack * planTune.ahead && Math.abs(oX - _xs) < sameLaneW - 6), cl2 = (speed - o.spd) * SCROLL_MULTIPLIER;   // ?planpress=1 (amended 2026-12-10): a car AHEAD whose body overlaps ours across cannot be beside us; pressed on its bumper it read as level (measured: 85% of what shut the way out) and shut every slot it covers
+                const tX = level ? 0 : planTune.press && gap - cfg.mergeBack < planTune.pad ? H : cl2 > 1 ? Math.max(0, gap - cfg.mergeBack) / cl2 : H;   // ?planpress=1: already on its bumper, crossing behind it costs no touch it has not had
+                const tA = (_pm || _thrPl) && cl2 > 1 && gap >= cfg.mergeBack * planTune.ahead ? Math.max(0, gap - cfg.mergeBack) / cl2 : H;   // ?planmove=1: the same for a car AHEAD only (one level with us is steered away from, never slowed for)
                 for (let L = i0; L <= i1; L++) {
                     any = true;
                     if (level) _plNear[L] = 1;
                     if (tX < _plX[L]) _plX[L] = tX;
+                    if (tA < _plXa[L]) { _plXa[L] = tA; _plXg[L] = gap; _plXv[L] = Math.max(0, o.spd); _plXc[L] = o.cls; }
                     let n = _plN[L];
                     if (n === K) { if (tR >= _plR[L * K + K - 1]) continue; n = K - 1; }   // full: keep the K nearest
                     let k = n;                                         // insertion sort by reach time
@@ -43460,45 +46830,77 @@ applySceneVisibility();
                 const tCur = _plN[cur] ? _plR[cur * K] : H, vCur = _plN[cur] ? _plS[cur * K] : maxSpeed;
                 const gain = (t, v) => maxSpeed * Math.min(H, t) + v * Math.max(0, H - t);
                 const keepI = mem.planOff != null ? idxOf(aim.cx + mem.planOff) : cur;
-                let best = cur, bestS = gain(tCur, vCur) + (cur === keepI ? planTune.keep : 0), bestWait = false, keepOK = cur === keepI, keepWait = false;
+                let best = cur, bestS = gain(tCur, vCur) + (cur === keepI ? planTune.keep : 0), bestWait = false, keepOK = cur === keepI, keepWait = false, _reach = 0;
+                const _ixL = !!ixStat.log; let _oS = -Infinity, _oN = 0, _oW = false, _oC = 0, _pnA = 0;   // ADR 285 telemetry, only while a rig's hit log is on: the best-scoring OTHER slot (its score, cars inside the horizon, whether it needs a wait first, what the speed its move must hold cost it)
                 for (let L = 0; L < nS; L++) {
                     if (L === cur) continue;
                     const steps = Math.abs(L - cur), d = L > cur ? 1 : -1, n = _plN[L];
                     let S = -Infinity, wait = false;
                     // (a) GO NOW: nothing level with us in it, and every slot on the way clear as we cross
-                    let ok = !_plNear[L];
-                    for (let m = cur + d; ok && m !== L; m += d) if (_plNear[m] || _plX[m] < Math.abs(m - cur) * tSlot) ok = false;
-                    if (ok) S = gain(n ? _plR[L * K] : H, n ? _plS[L * K] : maxSpeed);
+                    let ok = !_plNear[L], vH = Infinity;
+                    if (_pm) { if (ok) { vH = _planHold(L, cur, x0, step, _xs, H, cfg.mergeBack); if (vH < 0) ok = false; } }   // ADR 285 step 2d: any move not shut by a level car can be started, at the speed that gets it out in time
+                    else for (let m = cur + d; ok && m !== L; m += d) if (_plNear[m] || _plX[m] < Math.abs(m - cur) * tSlot) ok = false;
+                    // ADR 285 telemetry (rig only): the slots within a lane of ours, counted by what shuts a move to each NOW. Four
+                    // counts of 0..8, 4 bits each: a car level with us in it · a car level with us on the way · we would touch a car
+                    // on the way before we are across · open.
+                    if (_ixL && !_pm && steps <= planTune.div) { let r = 4096; if (_plNear[L]) r = 1; else for (let m = cur + d; m !== L; m += d) { if (_plNear[m]) { r = 16; break; } if (_plX[m] < Math.abs(m - cur) * tSlot) { r = 256; break; } } _pnA += r; }
+                    const tMv = _pm ? _planMoveT(x0 + L * step, _xs, step) : steps * tSlot;   // s the move takes
+                    if (ok) { S = gain(n ? _plR[L * K] : H, n ? _plS[L * K] : maxSpeed); if (vH < vMe) S -= (vMe - vH) * Math.min(H, tMv); }   // …less the ground that hold costs
                     // (b) WAIT, THEN GO (within a lane's width): pass its first k cars from where we are, then take the gap behind
                     // them — if we are past them with the move to spare before our own slot shuts, and the gap is long enough
                     if (steps <= planTune.div) for (let k = 1, tE = 0; k <= n; k++) {
                         tE = Math.max(tE, _plC[L * K + k - 1]);
-                        if (tE + steps * tSlot > tCur) break;          // not past them before our own slot shuts
+                        if (tE + tMv > tCur) break;                    // not past them before our own slot shuts
                         const tN = k < n ? _plR[L * K + k] : H;
-                        if (tN - tE < steps * tSlot) continue;         // the gap behind them is too short to take
+                        if (tN - tE < tMv) continue;                   // the gap behind them is too short to take
                         const Sw = gain(tN, k < n ? _plS[L * K + k] : maxSpeed);
                         if (Sw > S) { S = Sw; wait = true; }
                     }
                     if (S === -Infinity) continue;
+                    _reach++;
                     if (L === keepI) { keepOK = true; keepWait = wait; }
                     S += (L === keepI ? planTune.keep : 0) - planTune.lanePen * steps / planTune.div;
+                    if (_ixL && S > _oS) { _oS = S; _oN = n; _oW = wait; _oC = !wait && vH < vMe ? (vMe - vH) * Math.min(H, tMv) : 0; }
                     if (S > bestS) { bestS = S; best = L; bestWait = wait; }
                 }
                 mem.planT = (mem.planT || 0) - dt;
+                const _b0 = best;                                      // the choice by score, before the replan delay (telemetry below)
                 if (mem.planT > 0 && keepOK && (keepI !== cur || tCur >= planTune.liftT)) { best = keepI; bestWait = keepWait; }   // inside its replan delay, and the choice has not shut on it
-                if (best !== keepI) mem.planT = profLerp(planTune.replan, rankStr) + _pd.replan;
+                if (best !== keepI) mem.planT = _nav ? profLerp(navTune.react, _navK) : profLerp(planTune.replan, rankStr) + _pd.replan;
                 const go = best !== cur && !bestWait;                  // moving over this frame (a waiting plan holds its place until the gap arrives)
+                if (ixStat.log) { mem._ps = go ? 3 : best !== cur ? 4 : _reach ? 1 : 2; mem._pw = x0 + best * step - aim.cx; mem._pn = _pnA; }   // ADR 285 telemetry, only while a rig's hit log is on: 1 staying with another slot it could take, 2 staying with none, 3 moving out, 4 waiting on a gap; _pw the slot it chose, as a road-frame offset
                 // Staying put with nothing ahead in our own slot (planTune.own): the cars in view are other slots' business, so the
                 // lane and the racing line keep the wheel, as on an open road. Without this any car anywhere in view cost the line.
                 const own = planTune.own && best === cur && !_plN[cur];
                 if (!own) { targetX = x0 + (go ? best : cur) * step; tgtSrc = 'slot'; dodging = go; }
+                if (planTune.lead && go && !own) { const _ld = targetX - _xs; targetX += Math.sign(_ld) * Math.min(planTune.leadPx, planTune.leadK * Math.abs(_ld)); }   // ADR 285 step 2n (?planlead=1): lead the slot while still short of it; the side guard and the road-edge clamp below still cap the aim, and the plan (mem.planOff, the slot scores) is the slot itself
                 mem.planOff = own ? null : x0 + best * step - aim.cx;               // the choice, as a road-frame offset (what `keep` and the replan delay hold on to)
                 // LIFT only for a car AHEAD with no way out: our slot shuts inside liftT and the plan is to stay in it — or we are
                 // moving out and would still reach it inside escT. A car level with us is steered away from, never slowed for (it
                 // would pin us beside it), and a waiting plan does not lift: it has already timed its gap.
                 let kA = 0;
                 while (kA < _plN[cur] && _plGp[cur * K + kA] < cfg.mergeBack * planTune.ahead) kA++;
-                if (kA < _plN[cur]) {
+                if (_pm && go) {
+                    // ADR 285 step 2d (?planmove=1): MOVING OUT, it holds the speed at which it is out of each slot before the
+                    // car in it is reached, and no less. escT and bump are not read for a move.
+                    const vH = _planHold(best, cur, x0, step, _xs, H, cfg.mergeBack);
+                    if (vH >= 0 && vH < speed + planTune.stopHold) {
+                        following = true; followSpd = vH; leadGap = _plHG; _planLift = true; _planStop = true; _stopCiv = _plHC === OBS_CIV; mem._pl = 1 + _plHC;
+                    }
+                } else if (kA < _plN[cur] && planTune.stop) {
+                    // ADR 285 step 2a (?planstop=1): BRAKE BY DISTANCE. The speed it may hold is the blocker's pace plus what
+                    // stopK of its brakes can shed over the clear road left before the bumpers meet, so it brakes as late as
+                    // it can and arrives matched. Staying or moving out alike: while that car is still in its slot it cannot
+                    // count on being clear in time. A waiting plan is left alone, as below.
+                    const vA = _plS[cur * K + kA], gA = _plGp[cur * K + kA];
+                    const _sg = planTune.stopGrip ? _ngBrake(surfaceGripAt(_roadSegAt(cyr))) : 1;   // ?stopgrip=1: on a slick road its brakes shed less (stepAiEngine), so the curve starts further back
+                    const vS = vA + Math.sqrt(2 * rivalTune.brake * planTune.stopK * _sg * Math.max(0, gA - cfg.mergeBack - planTune.pad) / SCROLL_MULTIPLIER);
+                    if (vS < speed + planTune.stopHold && (best === cur || go)) {
+                        following = true; followSpd = vS; leadGap = gA; _planLift = true; _planStop = true; _stopCiv = _plCl[cur * K + kA] === OBS_CIV; mem._pl = 1 + _plCl[cur * K + kA];
+                        // ADR 285 telemetry (rig only): STAYING and braking, why not another slot. 1 none reachable · 2 another scored higher, the replan delay kept it here · the best other slot: 3 needs a wait first · 4 holds a car inside the horizon · 5 empty, and the speed its move must hold cost it · 6 empty, no such cost. _pbm: how far it scored under staying, _pbc: that hold cost, both as a share of a clear horizon (maxSpeed × H)
+                        if (_ixL && best === cur) { mem._pb = !_reach ? 1 : _b0 !== cur ? 2 : _oW ? 3 : _oN ? 4 : _oC > 0 ? 5 : 6; mem._pbm = _reach ? (bestS - _oS) / (maxSpeed * H) : 0; mem._pbc = _oC / (maxSpeed * H); }
+                    }
+                } else if (kA < _plN[cur]) {
                     const tA = _plR[cur * K + kA], vA = _plS[cur * K + kA];
                     const vT = vA + planTune.bump * maxSpeed;          // the pace it eases to: the blocker's, plus the closing speed it will take a touch at
                     if (vT < speed && ((best === cur && tA < planTune.liftT) || (go && tA < planTune.escT))) {
@@ -43702,7 +47104,7 @@ applySceneVisibility();
                     mem.splitT = 0; mem.splitCd = splitTune.cd;    // a flanker closed the door — abort to a FIXED slot, never a steering-feedback dodge
                 } else splitting = true;
             } else if ((mem._splitBoxed = ((capLo > capHi) ? 2 : (following ? 1 : 0))) && !(mem.splitCd > 0)
-                       && (mem.wait || 0) > splitTune.patience / persona.split) { // !(x>0), not x<=0 — the player-bot's memory has no split fields and `undefined <= 0` is false. THE CAST divides the patience: the opportunist threads almost at once, the rookie all but never
+                       && !(_nav && navTune.squeeze && !navTune.split) && (mem.wait || 0) > (_nav ? profLerp(navTune.react, _navK) : splitTune.patience / persona.split)) { // !(x>0), not x<=0 — the player-bot's memory has no split fields and `undefined <= 0` is false. THE CAST divides the patience: the opportunist threads almost at once, the rookie all but never
                 // ── boxed: either flanked with no lane (the caps crossed) or sat behind a car we can't
                 // pass. Audit every painted divider and take the roomiest one that genuinely fits.
                 const half = (laneCount - 1) / 2;
@@ -43719,14 +47121,21 @@ applySceneVisibility();
                 }
             }
             if (splitting) {
-                targetX = splitX; tgtSrc = 'slot';
+                targetX = splitX; tgtSrc = 'thread';             // its own name for the rigs (ADR 285): a thread drops the follow contract below, a planner slot does not
                 dodging = true;                 // ⇒ stepRivals floors the accel taper at passThrust: a committed thread reaches cruise instead of starving in the seam
                 // AND drop the follow contract. The lead block above already set following/followSpd from the
                 // car we're about to thread PAST, and stepRivals obeys followSpd regardless of the accel flag
                 // (tgt = followSpd + approachK·remaining gap) — which pinned a threading rival to the
                 // civilians' pace (~62) even while it held the seam perfectly. A thread is an overtake, not
                 // a queue: hand back no pace-match at all and let it drive.
-                following = false; followSpd = -1;
+                // ADR 285 step 2f (?threadhold=1): with a brake-by-distance contract that hands the car full throttle while the
+                // car ahead is still dead ahead and the seam is seconds across. So the thread is held as a planner move is
+                // (_planHold): the speed at which it is out of each slot on the way before the car ahead in it is reached. In
+                // the seam's slot nothing holds it. A car level with it on the way (-1): the planner's contract stays as it is.
+                const _th = _thrPl ? _planHold(Math.max(0, Math.min(_thrN - 1, Math.round((splitX - _thrX0) / _thrStep))), _thrCur, _thrX0, _thrStep, _thrXs, _thrH, cfg.mergeBack) : NaN;
+                if (_th >= 0 && _th < speed + planTune.stopHold) {
+                    following = true; followSpd = _th; leadGap = _plHG; _planLift = true; _planStop = true; _stopCiv = _plHC === OBS_CIV; mem._pl = 1 + _plHC;
+                } else if (!(_th < 0)) { following = false; followSpd = -1; }
             }
         }
 
@@ -43741,6 +47150,7 @@ applySceneVisibility();
         // INTO the right-hand car. There's no safe lane in that instant — aim the seam
         // midpoint (equal margin both sides) and lift, instead of committing to a swipe.
         let capBoxed = false;
+        const _tWant = targetX;                                    // ADR 285 telemetry: the aim before the side guard and the road-edge clamp
         if (shedSide) {
             // The alongside rung, shed: the side guard is pure avoidance — dropping it is what lets a rival hold its line
             // through a car that's alongside instead of yielding the gap. The hitbox and the contact law
@@ -43751,6 +47161,7 @@ applySceneVisibility();
             // the resolver both do their jobs) — this only suspends the politeness margin for the duration.
         } else if (capLo > capHi) { targetX = (capLo + capHi) / 2; capBoxed = true; tgtSrc = 'seam'; }
         else targetX = Math.max(capLo, Math.min(capHi, targetX)); // a CAP on an existing target — source unchanged
+        const _tSide = targetX;
 
         // Clamp onto the asphalt — unless we're heading for a side bay, which sits
         // just off the road edge (stepCar's ROAD_CLAMP_MARGIN lets the car reach it).
@@ -43768,6 +47179,7 @@ applySceneVisibility();
         if (mem) {
             mem._tgt = targetX;                                          // WORLD x — sampled per tick by the headless correlation harness (which detrends the centerline itself)
             mem._tgtSrc = tgtSrc;
+            if (ixStat.log) { mem._pa = targetX - aim.cx; mem._pc = capBoxed ? 2 : _tSide !== _tWant ? 1 : targetX !== _tSide ? 3 : 0; }   // ADR 285 telemetry: the aim the steering gets, as a road-frame offset, and what cut it (1 the side guard, 2 boxed between two cars, 3 the road's edge)
             if (lineTune.stats) {
                 // Commitment/retargeting is measured in the ROAD FRAME (offset from aim.cx), not world x:
                 // a perfectly committed line still sweeps sideways in world space as the road bends, which
@@ -43866,11 +47278,10 @@ applySceneVisibility();
         // exact trap that left brake/follow at 0 in the decel audit). Every engine min()s it into its own target.
         let cornerSpd = Infinity;
         if (cornerTune.on && mem) {
-            mem._cornerN = (mem._cornerN | 0) + 1;
-            if (mem._cornerSpd == null || mem._cornerN % cornerTune.everyN === 0) {
+            if (_lookDue(mem, '_cornerN', mem._cornerSpd == null, cornerTune.everyN, dt)) {
                 // ADR 210: the planner prices the car this driver is in — a rival's body, a cop's, or YOURS (the bot on PRO)
                 _planBody = isPlayer ? (playerBodyTune.on ? carBodyTune.player : null) : aiDynTune.on ? (self.ref && self.ref.isCop ? carBodyTune.cop : carBodyTune.rival) : null;
-                mem._cornerSpd = cornerSpeedAhead(cyr, isPlayer ? playerTireLevel() : (self.ref && self.ref.isCop ? copSwellTune.tires : (self.ref && self.ref.upgrades ? self.ref.upgrades.grip | 0 : 0)), surfaceGripAt(_roadSegAt(cyr)), profLerp(cornerTune.carry, Math.max(0, Math.min(1, rankStr + persona.carry))) * (!isPlayer && !(self.ref && self.ref.isCop) ? rivalTune.carryMul : 1), maxSpeed, (persona.sight || 1) * (self && (_planOf(self.ref) || _blowOf(self.ref)) ? moodTune.grudge.plan.sight : 1), _roadLock ? roadLockHold() : 0); // THE CAST's carry lean rides the same clamp — only shows when the surface binds (slick/snow). `sight` is how far ahead this driver reads (see the cast); a raging driver, or one blowing off steam, reads it shorter, so it runs wide (TUNNEL VISION, ADR 079 rounds 18 and 20)
+                mem._cornerSpd = cornerSpeedAhead(cyr, isPlayer ? playerTireLevel() : (self.ref && self.ref.isCop ? copSwellTune.tires : (self.ref && self.ref.upgrades ? self.ref.upgrades.grip | 0 : 0)), surfaceGripAt(_roadSegAt(cyr)), profLerp(cornerTune.carry, Math.max(0, Math.min(1, rankStr + persona.carry))) * (!isPlayer && !(self.ref && self.ref.isCop) ? rivalTune.carryMul : 1), maxSpeed, (persona.sight || 1) * (self && (_planOf(self.ref) || _blowOf(self.ref)) ? moodTune.grudge.plan.sight : 1), _roadLock ? roadLockHold() : 0, cornerTune.late && !isPlayer && self.ref && self.ref.upgrades && !self.ref.isCop ? rivalTune.brake * cornerTune.lateK : 0); if (ixStat.log) { mem._ck = _csK; mem._cd = _csD; mem._cv = _csV; }   // (telemetry: what bound the corner speed) // THE CAST's carry lean rides the same clamp — only shows when the surface binds (slick/snow). `sight` is how far ahead this driver reads (see the cast); a raging driver, or one blowing off steam, reads it shorter, so it runs wide (TUNNEL VISION, ADR 079 rounds 18 and 20)
                 _planBody = null;
             }
             cornerSpd = mem._cornerSpd;
@@ -44020,11 +47431,12 @@ applySceneVisibility();
             // the player-bot) is byte-identical. Cops and runners drive at rank strength 1 (cap 0.75, gate 1.0), so
             // they were locked out too and can thread a seam now as well — one law, not a cast-only patch. Past
             // floor-saturation the extra bank can't narrow gw any further, so the gap acceptance is unchanged.
-            const splitGate = persona.split > 0 ? splitTune.patience / persona.split : 0;
+            const splitGate = persona.split > 0 ? (_nav ? profLerp(navTune.react, _navK) : splitTune.patience / persona.split) : 0;
             if (waitCap <= splitGate) waitCap = splitGate + 0.5;
             if (mem.wait > waitCap) mem.wait = waitCap;
         }
 
+        if (mem && ixStat.log) { mem._pv = followSpd; mem._pg = (following || restraint) ? leadGap : -1; }   // ADR 285 telemetry, only while a rig's hit log is on: the speed contract handed out (-1 none) and the gap it is for
         if (isPlayer) {
             cfg._dbg.mph = state.speed * SPEED_TO_MPH;
             cfg._dbg.dmg = state.damage;
@@ -44033,8 +47445,8 @@ applySceneVisibility();
             syncBadge();
         }
         return { steer, accel, brake, dodging, followSpd, followGap: (following || restraint) ? leadGap : -1,
-                 followDist: rivalTune.followDist * (1 - moodTune.press.follow * _press),   // ADR 078: a boiling follower settles CLOSER — the tailgate is the tell (followTarget reads it) // followSpd/followGap −1 = none; only stepRivals consumes them (dodging → pass-surge taper floor). The restraint zone reports its gap so it eases in on the P-controller instead of slamming to brakeMatch
-                 leadCiv: !!(lead && lead.cls === OBS_CIV),                                    // A1: the lead is a CIVILIAN → stepRivals may drop the brake floor to rivalTune.floorCiv (a rival lead keeps the 0.45 launch floor)
+                 followDist: _planStop ? Infinity : rivalTune.followDist * (1 - moodTune.press.follow * _press),   // ADR 285 step 2a: followSpd is already the whole target (followTarget adds nothing for the gap) // ADR 078: a boiling follower settles CLOSER — the tailgate is the tell (followTarget reads it) // followSpd/followGap −1 = none; only stepRivals consumes them (dodging → pass-surge taper floor). The restraint zone reports its gap so it eases in on the P-controller instead of slamming to brakeMatch
+                 leadCiv: _planStop ? _stopCiv : !!(lead && lead.cls === OBS_CIV),                                  // A1: the lead is a CIVILIAN → stepRivals may drop the brake floor to rivalTune.floorCiv (a rival lead keeps the 0.45 launch floor)
                  cornerSpd,                                                                    // the corner-speed target (Infinity = none) — a channel of its own, so charge's followSpd = −1 can't swallow it; every engine min()s it into its target
                  stopSpd: isPlayer ? botStopSpd(cy) : Infinity,                               // ADR 131: the bot's speed through a stop it is filling at (Infinity = none); rivals take theirs in stepRivals
                  steerFF: _ff };                                                               // the road's share of `steer` (ADR 093): a caller that re-blends the steer keeps it whole
@@ -44319,6 +47731,42 @@ const MAX_SIM_DT = 1 / 30;
 // rather than the thing holding the harnesses up. It stays: harnesses must own their own pacing.
 if (_qsp.get('fpscap') !== '0' && !_qsp.has('bot')) app.ticker.maxFPS = 65;
 
+// ⚑ STEADY 30 (ADR 271, #276) — `?hz=30`: an even 30 for a device that cannot hold 60, where the rate otherwise wanders
+// between 35 and 55 and the uneven frames read as stutter. It SKIPS THE WORK, NOT THE TICK (the mechanism the note above
+// asks for): `update` is wrapped, and a refresh that is not drawn returns before Pixi sees it, so its time rolls into the
+// next drawn frame's deltaMS. The refresh period is read from the times the browser hands in (the middle gap of the last
+// 24), and a frame is drawn when the nearest whole number of refreshes to
+// 33.3 ms has passed: 2 at 60 Hz, 3 at 90, 4 at 120. Judged on TIME, not a count of callbacks, so a frame whose work ran
+// past a refresh does not push the next one out to 50 ms. Only while Pixi's own ticker is running: a harness or the
+// headset (xr.js) stops it and calls `update` itself, and those calls pass straight through. Never under ?bot.
+// The sim keeps its 60 Hz character at this rate: see the frame clamp and the two half steps in the tick below.
+// Amendment 1: the wrapper is always in place (S30, declared beside WORLD30) and passes straight through until the link or
+// AUTO asks for 30 (_s30Want).
+const _s30 = { last: 0, prevT: 0, gaps: new Float32Array(24), sort: new Float32Array(24), gi: 0, period: 1000 / 60, every: 2, drawn: 0, held: 0 };
+if (S30) {
+    const _s30Update = app.ticker.update;
+    app.ticker.update = (t = performance.now()) => {
+        const s = _s30;
+        if (!app.ticker.started || !_s30Want()) { s.prevT = 0; _s30Update.call(app.ticker, t); return; }
+        if (s.prevT) {
+            const g = t - s.prevT;
+            if (g > 3 && g < 100) {
+                s.gaps[s.gi] = g;
+                // the MIDDLE gap of a full ring, not the smallest: a browser whose times are not the refresh's own (± 2 ms)
+                // gives a smallest gap of ~12.7 at 60 Hz, which reads as 90 Hz and paces 33/50 (simulated, 2026-12-02)
+                if (++s.gi === s.gaps.length) {
+                    s.gi = 0; s.sort.set(s.gaps); s.sort.sort();
+                    s.period = s.sort[s.gaps.length >> 1]; s.every = Math.max(1, Math.round((1000 / 30) / s.period));
+                }
+            }
+        }
+        s.prevT = t;
+        if (s.last && t - s.last < (s.every - 0.5) * s.period) { s.held++; return; }
+        s.last = t; s.drawn++;
+        _s30Update.call(app.ticker, t);
+    };
+}
+
 // ?xr=1 — ENTER VR on a headset (ADR 259, #268): the game as a screen, the Touch controllers as the pad.
 // All of it lives in xr.js, fetched only under the flag; ?xremu=1 fakes a Quest 3 in a desktop browser.
 if (_qsp.get('xr') === '1') {
@@ -44466,6 +47914,29 @@ app.stage.addChild(settingsLayer);
 // and drew over it, owner 2026-11-20), the primer and the tutorial — all but the settings panel, which stays on top.
 const _qoStage = new Container(); _qoStage.addChild(_qoLayer);
 app.stage.addChildAt(_qoStage, app.stage.getChildIndex(settingsLayer));
+// ADR 197 slice 3e: the loading bar's layer, over the docks, the pad, the primer and the tutorial; under the quick-out bar
+// and the settings panel (the gear stays up, so a load can be left). Authored in column px: it rides the viewport.
+const loadLayer = new Container(); loadLayer.visible = false;
+app.stage.addChildAt(loadLayer, app.stage.getChildIndex(_qoStage));
+const loadGfx = new Graphics(); loadLayer.addChild(loadGfx);
+const loadLabel = bmText('LOADING', 18, 0x9a9a9a, 0.5); loadLayer.addChild(loadLabel);
+function _loadDraw() {
+    if ((_load.on || _load.cover > 0) && state.gameState !== 'playing') { _loadCancel(); _load.cover = 0; }   // the race went away under the bar
+    if (_load.pre && state.gameState !== 'title') _load.pre = null;
+    const up = (_load.on && _load.show) || _load.cover > 0 || !!_load.pre;
+    if (!up) { if (loadLayer.visible) { loadLayer.visible = false; _clearDrawn(loadGfx); } return; }
+    if (!_load.on) _load.cover--;
+    if (_load.hush) { _load.hush = false; hushSustained(); }   // no race sound under the bar; the first race frame writes fresh gains
+    loadLayer.visible = true;
+    loadLayer.position.copyFrom(viewport.position);
+    loadLayer.scale.copyFrom(viewport.scale);
+    const w = Math.round(WIDTH * 0.6), h = 10, x = (WIDTH - w) / 2, y = Math.round(HEIGHT * 0.5);
+    loadGfx.clear();
+    loadGfx.rect(-4000, -4000, WIDTH + 8000, HEIGHT + 8000).fill({ color: 0x0e0e0e });   // the boot loader's plate and green (index.html)
+    loadGfx.roundRect(x, y, w, h, h / 2).fill({ color: 0x2a2a2a });
+    loadGfx.roundRect(x, y, Math.max(h, w * (_load.on ? _load.frac : _load.pre ? 0 : 1)), h, h / 2).fill({ color: 0x3e9923 });
+    loadLabel.position.set(WIDTH / 2, y - 22);
+}
 const tutBlackGfx = new Graphics();  tutorialLayer.addChild(tutBlackGfx);   // ADR 192's fade to black — FIRST child, so END DEMO (drawn after) stays up through it
 const tutDimGfx = new Graphics();    tutorialLayer.addChild(tutDimGfx);
 const tutBoxGfx = new Graphics();    tutorialLayer.addChild(tutBoxGfx);
@@ -44544,7 +48015,7 @@ function tutMapRect(from, r) {
 function tutHudRect(kind) {
     if (kind === 'radar') {
         if (!progressRadar.visible || !progressRadar.parent) return null;
-        const b = progressRadar.getBounds();
+        const b = (RADAR_SPR ? radarMarks : progressRadar).getBounds();
         if (!(b.width > 1 && b.height > 1)) return null;
         const a = tutorialLayer.toLocal({ x: b.x, y: b.y });
         const c = tutorialLayer.toLocal({ x: b.x + b.width, y: b.y + b.height });
@@ -45238,12 +48709,66 @@ function tutDraw() {
 // temporal dead zone up there. Authoring shortcut; pair it with __pixi.tutorialGoto(n) for one beat.
 if (_qsp.get('tut') === '1' && !GALLERY) startTutorial();
 
+// ADR 282 (#287): THE SIM'S OBJECTS HAVE THEIR SHAPE BEFORE THE RACE, NOT DURING IT (default on, `?shapewarm=0` = as before).
+// Measured 2026-12-06 in a desktop race: the engine threw optimised code out 2,300 times in 70 s, and the sim's big steps
+// spent about half their time in unoptimised code, where every number made is garbage. Two causes, both about layout:
+//   1. A FIELD ADDED AFTER BIRTH. A rival gained 51 fields as things happened to it, `state` 33, a rival's bot memory 16,
+//      a cop 17. Each first add makes a new layout and throws out the code that relied on the old one. So every such
+//      field is DECLARED here, as undefined (which reads exactly as a missing field does), in one order, when the object
+//      is first seen. ⚠ A NEW LATE FIELD GOES IN THESE LISTS (a traffic car's go in mkTrafficCar, ADR 217).
+//      `scratch/_tmp-287-latekeys.mjs` is the rig that lists them.
+//   2. A NUMBER FIELD THAT STARTS AS THE INTEGER 0 is stored as a small integer; its first fractional value changes the
+//      field's storage and retires every layout sharing it (about 140 for `state`). So each number field is written once
+//      with a fraction and put back; a null or undefined field gets the same, so a number arriving later changes nothing.
+// No value changes: the check is the seeded race hashed frame by frame, on against off.
+const SHAPEWARM = _qsp.get('shapewarm') !== '0';
+const _SW_LATE = {
+    state: 'endless cruisePsy cruiseWeird cruiseHue lawBriefHold copSwell upgToastT slickWarm slickCold draftF draftLeadX draftLeadY _rubPrev _rubA _markGrip _physAngVel _physAng _fwdBody _beta _gripUse _skid waterDepth nmEv nmEnd raceTips _isle _rubFxT _markHeld _markGap touchT _lampHit raceEndZoom lawSeen'.split(' '),
+    rival: '_tgtV _c0 _cH _cR _cD _cF _tw _wr _prevSpeed _markHeld _markAcc _markGap _nmDy _isle _tmLast touchT _lampHit fillTo _filled grassPad _moodNewK _moodNewAt _moodNewV _bubCD _tSwellK _tLastA _tLastC _tPool _tGA _tGT _tOt _tGK _tPulse _tagRace _gLvl _moodOn _moodNew _tState _tSwellT _tFlashT _tOutT _tAtkPh _spKey _spUntil _rubPrev _rubA _cornerSpd _spdTgt _markGrip _B _physAngVel _physAng _slip _gripUse _skid _beta _grass _smokeAcc lawTouched'.split(' '),
+    mem: '_lookK planT _pl _ps _pw _pa _pc _pv _pg _pb _pbm _pbc _pn _ck _cd _cv lineOff lineT _splitBest atkRe atkOff atkSide planOff _splitBoxed _tgt _tgtSrc _lookClk _cornerSpd _bumpYou'.split(' '),
+    chaser: '_prevSpeed _markHeld _markAcc _markGap offEngT touchT _lampHit _tmLast aheadT _lookClk _cornerSpd seqDur _lookK _isle homeRun gaveUp finishRun'.split(' '),
+};
+let _swState = '', _swRiv = -1, _swCh = -1, _swTraf = false;
+function _shapeDeclare(o, list) { if (o) for (let i = 0; i < list.length; i++) if (!(list[i] in o)) o[list[i]] = undefined; }
+function _shapeWarm(o, deep) {
+    if (!o || typeof o !== 'object' || Array.isArray(o) || Object.getPrototypeOf(o) !== Object.prototype || Object.isFrozen(o)) return;
+    const ks = Object.keys(o);
+    for (let i = 0; i < ks.length; i++) {
+        const k = ks[i], d = Object.getOwnPropertyDescriptor(o, k);
+        if (!d || !d.writable || !('value' in d)) continue;
+        const v = d.value;
+        if (typeof v === 'number' || v == null) { o[k] = 1.5; o[k] = v; }
+        else if (deep > 0 && typeof v === 'object') _shapeWarm(v, deep - 1);
+    }
+}
+// Once at the title, and again whenever the scene or the number of rivals or cops changes: cheap (a few hundred writes).
+function _shapeTick() {
+    const gs = state.gameState, nr = state.rivals ? state.rivals.length : 0, nc = state.chasers ? state.chasers.length : 0;
+    if (gs === _swState && nr === _swRiv && nc === _swCh) return;
+    _swState = gs; _swRiv = nr; _swCh = nc;
+    _shapeDeclare(state, _SW_LATE.state); _shapeWarm(state, 0);
+    if (!_swTraf) { _swTraf = true; _shapeWarm(mkTrafficCar(0.5, 0.5, 0.5, 0.5, 1, 0.5), 0); }   // one car settles the layout every traffic car shares (ADR 217)
+    if (state.traffic) for (const tc of state.traffic) _shapeWarm(tc, 0);
+    if (state.rivals) for (const rv of state.rivals) { _shapeDeclare(rv, _SW_LATE.rival); _shapeDeclare(rv.botMem, _SW_LATE.mem); _shapeWarm(rv, 1); }
+    if (state.chasers) for (const ch of state.chasers) { _shapeDeclare(ch, _SW_LATE.chaser); _shapeDeclare(ch.botMem, _SW_LATE.mem); _shapeWarm(ch, 1); }
+}
 app.ticker.add((ticker) => {
     _guardTick(ticker.deltaMS);
+    if (SHAPEWARM) _shapeTick();
+    if (_load.pre) { const go = _load.pre; _load.pre = null; if (state.gameState === 'title') go(); }   // the title's start, one frame after its press: the plate is up
     let _tpF = _tpT(); if (_tp.on) _tpFrame(_tpF);   // ?trafprobe=1: the frame's phases, each marker billing everything since the last (#128)
     _titlePrewarm();
-    let dt = Math.min(ticker.deltaMS / 1000, MAX_SIM_DT);
+    if (GC_PACE) _gcPace();
+    _tickNo++;   // ADR 288: the crossing roll's key is rechecked once a tick
+    // ADR 271: at a steady 30 a frame is two refreshes, so the clamp is two of them too (one dropped frame is still simulated
+    // in full, as at 60) and the race runs it as two half steps. Not the tutorial: its seek owns the step count.
+    const _s30Sub = S30 && _s30Live() && !tut.on;
+    let dt = Math.min(ticker.deltaMS / 1000, _s30Sub ? MAX_SIM_DT * 2 : MAX_SIM_DT);
     _lastDt = dt;      // the render pass needs a frame delta too (see the crop-field ease in renderRoad)
+    // ADR 263: every second frame of a live race under the pitched camera with the models on keeps the last world buffer (the
+    // shell's own counter: presentation, not sim). Decided here, before the road's draw (slice 2); it can be withdrawn until
+    // the camera's matrix is built (applyZoom). Not while a frame runs several sim steps: the road would jump a chunk.
+    if (WORLD30) { _w30.held = false; _w30.prev = _w30.skip; _w30.skip = _w30Want() && _tmLive && tiltTune.deg > 0 && _w30.has && (state.gameState === 'playing' || state.gameState === 'raceEnd') && !state.raceFfwd && !state.raceRush && !tut.on && driveRec.mode !== 'play' && !_s30Sub && (++_w30.n & 1) === 1; }   // not at a steady 30 (ADR 271): half of that is 15
     const rawDt = dt;  // kept before the settings-pause clamp below — overlays still animate while paused
     _physLive = false; // ?phys island: OFF unless this frame's sim block re-arms it (countdown, pause, tally and every non-playing scene must probe-and-resolve the legacy way)
     // ROAD TRIP: which STAGE this day is running, and how present it is. UNCONDITIONAL and outside
@@ -45273,7 +48798,7 @@ app.ticker.add((ticker) => {
     // ANIMATED TUTORIAL — runs on rawDt so it keeps ticking through its own freeze, and BEFORE the
     // clamp below so tut.freezing is this frame's answer. Input lands after globalSettingsTap above,
     // so the gear still wins a contested tap.
-    if (tut.on) { tutHandleInput(); tutStepMachine(rawDt); }
+    if (tut.on && !_load.on) { tutHandleInput(); tutStepMachine(rawDt); }   // not under the loading bar (ADR 197 slice 3e): the lesson has not opened yet
     // While open mid-race the sim is paused (dt = 0) but rendering continues, so ZOOM previews live.
     // The tutorial's callout freeze borrows the very same lever — same guarantees, no second mechanism.
     // A phone held sideways holds the race behind ADR 124's turn-upright card — the same lever again.
@@ -45282,7 +48807,9 @@ app.ticker.add((ticker) => {
     if (_rxJumpPending && state.gameState === 'playing') { _rxJumpPending = false; if (_rxPlan) _devJumpTo(_rxPlan[0].wy - 900); }   // ADR 229 `?rxjump=1` (dev)
     if (_dwJumpPending && state.gameState === 'playing') { _dwJumpPending = false; if (_dwPlan) _devJumpTo(_dwPlan[0].wy - 900); }   // ADR 230 `?dwjump=1` (dev)
 
-    if (state.gameState === 'playing') {
+    if (_load.on && state.gameState === 'playing' && _loadStep()) {
+        // ADR 197 slice 3e: the loading bar owns this frame; the queue ran its slice above and the plate is drawn by _loadDraw
+    } else if (state.gameState === 'playing') {
         // Race-start light: while state.countdown > 0 the grid is FROZEN (no sim,
         // no scroll) and the red→yellow→green light counts down; rivals are still
         // positioned (stepRivals at dt=0) so the field shows on the line. At 0 the
@@ -45417,8 +48944,9 @@ app.ticker.add((ticker) => {
             // driveRecSteps returns tutSimSteps() unless a replay is playing, in which case it spends
             // banked real time against the tape's own per-step dt (see its header). It can legitimately
             // return 0 — watching a 60 Hz recording on a 144 Hz screen means most frames advance no sim.
-            const _simSteps = driveRecSteps(dt);
+            let _simSteps = driveRecSteps(dt);
             const _dtFrame = dt;   // the loop reassigns dt per step during playback; restored after it
+            if (_s30Sub && driveRec.mode !== 'play' && _simSteps === 1 && dt > 0) { _simSteps = 2; dt = _dtFrame / 2; }   // ADR 271: two half steps a drawn frame
             driveRec.frameSimDt = 0;   // sim seconds this FRAME actually advanced (see updateNightLighting)
             if (tut.on) setAudioFfwd(_simSteps > 1 ? _simSteps : 1); // pitch the mix by the factor the world is running at, and drop it the moment the seek ends
             for (let _k = 0; _k < _simSteps; _k++) {
@@ -45452,6 +48980,7 @@ app.ticker.add((ticker) => {
                 _tpF = _tpAdd('fRivals', _tpF);
                 _stepOtherTrails(dt);   // ?trails=all: rubber from rivals + cops, AFTER they moved
                 _tpF = _tpAdd('fTrails', _tpF);
+                traceSample(dt);     // ADR 286, ?trace=1 only: the drive as events. Before craftRecSample, so the race's first step has turned that recorder on
                 craftRecSample(dt);  // dev traffic-craft telemetry (off unless craftRecStart() was called) — after the world moved, so gaps are this frame's
                 if (state.copSwell) stepCopSwell(dt); // cop swell (default-on, settings COPS toggle): the season's police-escalation director (telegraph → spawn → retire); self-keyed — armed per race in startNextRace, so a toggle-off's cleanup stops it dead
                 if (state.lawShift) stepLaw(dt);      // THE LAW: this shift's dispatch director (call → chase → arrest/escape). Runs AFTER stepRivals so a perp resolved this frame is judged on its final pose
@@ -45494,7 +49023,7 @@ app.ticker.add((ticker) => {
 
                 advanceRoadRows();
                 _tpF = _tpAdd('fMarksRows', _tpF);
-                if (_simSteps > 1 && tutSeekSatisfied()) break; // target just came into frame — stop here rather than over-running it
+                if (tut.on && _simSteps > 1 && tutSeekSatisfied()) break;   // tut.on: ADR 271 runs two steps outside the tutorial, where a beat's find() answers for a tutorial that is not running // target just came into frame — stop here rather than over-running it
             }
             dt = _dtFrame;   // playback reassigns dt per sim step; everything below renders on the FRAME's dt
             // ?replay: the tape ran dry. A replay has no finish line of its own — it ends when the
@@ -45502,7 +49031,7 @@ app.ticker.add((ticker) => {
             // with nobody driving.
             if (_replayDone) { _replayDone = false; resetGame(); }
         }
-        renderRoad();
+        _renderRoadPaced(false);
         _tpF = _tpAdd('rRoad', _tpF);
         renderItems();
         renderFans(dt);   // ADR 132: the fans parked around the finish
@@ -45566,13 +49095,15 @@ app.ticker.add((ticker) => {
         // rushBudgetMs, at the same real dt, so the field still drives every metre and the picture keeps moving.
         const rush = watch && state.raceRush;
         const ffwd = watch && (state.raceFfwd || rush);
-        const steps = rush ? ffwdTune.rushMaxSteps : ffwd ? Math.min(ffwdTune.maxSteps, Math.max(1, Math.round(ffwdTune.mul))) : 1;
+        let steps = rush ? ffwdTune.rushMaxSteps : ffwd ? Math.min(ffwdTune.maxSteps, Math.max(1, Math.round(ffwdTune.mul))) : 1;
         const budgetMs = rush ? ffwdTune.rushBudgetMs : ffwdTune.budgetMs;
         // Pitch the whole mix up by the same factor the world is running at — reality sped up, not a fast
         // picture over normal sound. Reset to 1 whenever we are not fast-forwarding (incl. after it ends).
         setAudioFfwd(ffwd ? Math.min(steps, ffwdTune.maxSteps) : 1);   // END's step count is a ceiling, not a rate — pitch tops out at FFWD's
         const _ffT0 = ffwd ? performance.now() : 0;
         const dnfCar = watch && !!state.raceEndDnf;      // a DNF's car is still a car: it rolls on (no input) and can be hit
+        const _dtEnd = dt;
+        if (_s30Sub) { steps *= 2; dt = _dtEnd / 2; }   // ADR 271: twice the steps at half the dt, so the watch and FFWD run at the same pace as at 60 (after the audio pitch above: that is the multiplier, not the count)
         for (let k = 0; k < steps; k++) {
             stepConditions(dt);   // moved out of updateNightLighting with the playing branch's copy: the FFWD
                                   // runs `steps` sims per frame, so the dark/slick ease belongs per STEP here too
@@ -45622,7 +49153,8 @@ app.ticker.add((ticker) => {
                 break;
             }
         }
-        renderRoad();
+        dt = _dtEnd;   // everything below renders on the FRAME's dt
+        _renderRoadPaced(false);
         renderItems();
         renderFans(dt);                                     // ADR 132: the fans answer your crossing through the watch
         if (watch) renderTraffic();                         // civilians keep driving through the watch (ADR 111)
@@ -45721,9 +49253,6 @@ app.ticker.add((ticker) => {
 
     stepDynamicZoom(dt);
     if (tiltTune.on) _stepTiltFov(dt);   // ADR 237 Amendment 2: the zoom picker picks the camera's lens
-    // ADR 263: decided before the camera's matrix is built. Every second frame of a live race under the pitched camera with
-    // the models on keeps the last world buffer (the shell's own counter: presentation, not sim).
-    if (WORLD30) _w30.skip = _tmLive && tiltTune.deg > 0 && _w30.has && (state.gameState === 'playing' || state.gameState === 'raceEnd') && (++_w30.n & 1) === 1;
     applyZoom();
     _tpF = _tpAdd('sZoom', _tpF);
     // Screen shake — render-only camera kick on the world layer (HUD/touch are siblings, so they
@@ -45762,6 +49291,7 @@ app.ticker.add((ticker) => {
     // exactly on the car it is pointing at (the shake now decays on rawDt through a freeze, but a box
     // drawn from the pre-shake transform would still float off its target).
     tutDraw();
+    _loadDraw();   // ADR 197 slice 3e: the loading bar's plate, over everything but the settings panel
     _demoFallVisuals(); // falls shrink the sprites BEFORE the shadow pass copies their scale
     renderCarShadows(); // AFTER applySceneVisibility — the gates read this frame's visibility flags, not last frame's (a mid-frame scene change must not strand one frame of orphan shadows)
     _tpF = _tpAdd('sShadows', _tpF);
@@ -45779,10 +49309,12 @@ app.ticker.add((ticker) => {
         const worldLive = state.gameState === 'playing' || state.gameState === 'raceEnd' ||
             state.gameState === 'gallery' || // genome lab / road catalog: the road changes as you tune, so re-bake every frame
             (state.gameState === 'title' && _titleDemo); // attract mode renders the live world too
-        if (_w30.skip && (_bufFlush || !_tiltLiveNow)) { _w30.skip = false; if (_tiltLiveNow) _tiltApply(_appliedCamX, carY(), _appliedCamY); }   // ADR 263: a scene change draws, and the matrix goes back to "drawn now"
+        if (_w30.skip && (_bufFlush || !_tiltLiveNow)) { _w30.skip = false; if (_w30.held && (state.gameState === 'playing' || state.gameState === 'raceEnd')) _renderRoadPaced(true); if (_tiltLiveNow) _tiltApply(_appliedCamX, carY(), _appliedCamY); }   // ADR 263: a scene change draws, and the matrix goes back to "drawn now"
         if (_w30.skip) _w30.skips++;
-        if (tiltTune.on) _tiltFrame((worldLive || _bufFlush) && !_w30.skip);   // ADR 237: the camera's per-frame uniforms + the car heights
-        if ((worldLive || _bufFlush) && !_w30.skip) {
+        const _ldUp = _load.on && _load.show;   // ADR 197 slice 3e: nothing of the world is drawn under the loading bar
+        if (tiltTune.on) _tiltFrame((worldLive || _bufFlush) && !_w30.skip && !_ldUp);   // ADR 237: the camera's per-frame uniforms + the car heights
+        if (W30_LIFT) _w30Lift();   // ADR 263 slice 3: after the models are decided (_tmLive), before the buffer is drawn
+        if ((worldLive || _bufFlush) && !_w30.skip && !_ldUp) {
             const sc = _solidScissor(_solidCut());   // ADR 246 Amendment 2: the rows under a solid deck are never drawn
             if (_tiltLiveNow) app.renderer.render({ container: _gameRoot, target: _lowResRT, clear: true, transform: _tiltMat });
             else app.renderer.render({ container: _gameRoot, target: _lowResRT, clear: true });
@@ -45855,10 +49387,14 @@ window.__pixi = {
     demoNoGroundAt: _demoNoGroundAt,             // debug: is a thing `out` px from the road edge, on `side`, at this wy, standing over nothing? (the crossing half of trailHasGround)
     trailTune,                                   // live tire-mark dials (slipFull / brakeFull / rubFull / gate / pitch) — console tuning only; no script reads it yet
     tierFns: () => ({ stepTraffic, stepRivals, stepCar, stepPhysIsland, stepItems, scrollItemsByPx, renderRoad, renderProgressRadar, updateNightLighting, _buildRoadMesh, stepChaser, stepNearMiss }),   // #128 dev: the hot functions themselves, for a %GetOptimizationStatus probe (Chrome --js-flags=--allow-natives-syntax)
+    farCards: () => ({ ready: !!_fc.tex, cols: _fc.cols, shown: _fc.prevN, png: _fc.cv ? _fc.cv.toDataURL() : null, span: { ..._farSpan }, H: HEIGHT, traf: state.traffic ? state.traffic.length : 0, far: state.traffic ? state.traffic.filter(t => t._far).length : 0, farthest: state.traffic && state.traffic.length ? Math.round(carSprite.y - Math.min(...state.traffic.map(t => t.y))) : 0, models: _tiltStat.models, kAt: (dy) => _tiltFarPtH(carSprite.x, carSprite.y - dy, 8, { x: 0, y: 0, k: 0, e: 0 }) }),   // ADR 253 Amendment 8: the far cars' card atlas (rigs)
+    tiltFitZ: () => _tiltFitZ(),                 // #287: the fit zoom at the dials as they stand (the old-vs-new sweep reads it)
     tiltTune,                                    // ADR 237 (?tilt=1): { deg, fov, carH, slices, haze, side, sky, … } — live; the buffer was sized at load
-    tilt: () => ({ on: tiltTune.on, live: _tiltStat.live, direct: _directOn, world30: WORLD30 ? _w30.skips : null, buf: { ...TILT_BUF }, res: _lowResRT ? _lowResRT.source.resolution : null,
+    steady: () => S30 ? { live: _s30Live(), pin: S30_PIN, gov: _s30Gov, periodMs: +_s30.period.toFixed(2), every: _s30.every, drawn: _s30.drawn, held: _s30.held } : null,   // ADR 271 `?hz=30`
+    titleCar: () => ({ row: _titleCarRow, headY: _titleCarO.headY, z: _tiltZ(), deg: tiltTune.deg, fov: tiltTune.fov, base: CAR_Y_SLOW }),   // ADR 273 Amendment 3
+    tilt: () => ({ on: tiltTune.on, live: _tiltStat.live, direct: _directOn, world30: WORLD30 ? _w30.skips : null, w30on: WORLD30 && _w30Want(), w30road: W30_ROAD ? _w30.roadHeld : null, w30lift: W30_LIFT ? _w30LiftStat.quads : null, buf: { ...TILT_BUF }, res: _lowResRT ? _lowResRT.source.resolution : null,
         fov: +tiltTune.fov.toFixed(1), picker: state.zoomLevel, zoom: +_tiltZ().toFixed(3), camH: +_tiltStat.Hc.toFixed(1), sc: +_tiltStat.sc.toFixed(1), ahead: Math.round(_tiltStat.ahead), behind: Math.round(_tiltStat.behind),
-        horizonY: Math.round(HEIGHT / 2 - ((HEIGHT / 2) / Math.tan(tiltTune.fov * Math.PI / 360)) / Math.tan(Math.max(1e-6, tiltTune.deg * Math.PI / 180))),
+        horizonY: Math.round(_tiltPY() - ((HEIGHT / 2) / Math.tan(tiltTune.fov * Math.PI / 360)) / Math.tan(Math.max(1e-6, tiltTune.deg * Math.PI / 180))),
         cars: _tiltStat.cars, signs: _tiltStat.signs, models: _tiltStat.models, air: TILT_AIR, cabinCells: _thFor.size }),   // ADR 237 debug: the solved camera, the buffer and how many cars got height this frame
     tiltProject: (wx, wy, h = 0) => ({ ...tiltProject(wx, wy, h, { x: 0, y: 0, k: 1 }) }),   // slice 3: a layer point (and a height) → the screen, through the live camera
     radarRateTune,                               // ADR 216 (default 20, ?radarhz=0 old): { hz } — live; the radar's marks redrawn at most hz times a second, 0 = every frame
@@ -46040,7 +49576,7 @@ window.__pixi = {
     nightGlowTune,                              // live night self-illumination intensities: { playerCar, otherCar, sign, signBoard, itemSelf }
     beamHazeTune,                               // live headlight crisp↔fog-bloom: { fogBlur (strength at full haze), precipW (rain→haze weight), clearBlurPx/softBlurPx (baked, rebake to change) }
     sunTune, setSun: (p) => { _dbgSunP = p == null ? null : +p; },   // ADR 115/116: pin the sun's day progress (0 sunrise … 1 sunset; null = the clock)
-    shTune, shadowStat: () => ({ ..._shStat, baked: _shArt }),   // ADR 116 (CAR SHADOWS; ?carshadows=0 = the old blob): contact/cast layers, dusk length, gloom, skyMix (D4: 0), beam shadows — see the shTune comment
+    shTune, shadowStat: () => ({ ..._shStat, baked: _shArt }), shadowPool: () => _shadowPool.filter(s => s.visible).map(s => [s.x, s.y, s.rotation, s.skew.x, s.skew.y, s.scale.x, s.scale.y, s.alpha]),   // ADR 116 (CAR SHADOWS; ?carshadows=0 = the old blob): contact/cast layers, dusk length, gloom, skyMix (D4: 0), beam shadows — see the shTune comment
     carNrmTune,                                 // ADR 115 (CAR LIGHTING; ?carnormals=1/0 overrides): { beam/moon N·L shaping 0..1, beamElev/moonElev radians, moonX/moonY sky-light direction }
     tailBarTune,                                // #102: your tail/brake ellipse, the traffic bar's shape { w, h, alpha, brakeAlpha, brakeGrow }
     beamTune,                                   // live beam intensity + car-lighting: { coneClear/coneFog (beam visibility clear→fog), carGain/carReach/carWidth/carSpread (your beam brightening cars ahead) }
@@ -46048,7 +49584,9 @@ window.__pixi = {
     uiDimTune,                                   // live HUD night-dim (issue #3): { floor (whole-HUD alpha at FULL dark; 1 = no dim), onset (darkness^onset ramp; <1 = dims earlier in twilight) } — dims readout bar + gear + mini-map
     lampTune,                                    // live on-car light SOURCES — SHAPED (headlight wedge / taillight bar) solid + soft-glow, above the covers: { head, tail, brake, headLong/headShort/headSweep/headSide/headGlow, tailLong/tailShort/tailSweep, glow (tail), glowScale, fwd, back, side (tail spread), warm, tailCol, hazCol (blink light-orange) }
     reflectTune,                                // live retroreflective materials: { edge, dashFresh, dashWorn, reflector, announce } (relative tiers, rebuild to change) + gain (LIVE master, held just below the self-lit items)
-    rebuildReflective: () => { _reflClear(); }, // drop the cached glow chunks so the next frame re-bakes with the current reflectTune (live tuning)
+    // ADR 294 (?bakeglow=0 = off): the baked night glow. bakeGlow({ live: true | false }) = draw it by the treadmill / the bake, for an A/B on one frame.
+    bakeGlow: (o) => { if (o && 'live' in o) glowBakeStat.forceLive = !!o.live; return { on: GLOW_BAKE, baked: !!(_roadBake && _roadBake.glow), lights: +_roadLightsOn.toFixed(3), ...glowBakeStat }; },
+    rebuildReflective: () => { _reflClear(); if (_roadBake && _roadBake.glow) _roadBake.glow.dead = 'retune'; }, // drop the cached glow chunks so the next frame re-bakes with the current reflectTune (live tuning)
     reflCullTune,                               // live glow-treadmill spread/cull dials: { on (the beam-cone cull, ?reflcull=0), doubleBuffer, margin (rows of slack around the beam's reach), bakeBudget, retireBudget, rampAlpha } + the live readouts culled/live/lazy
     // Force a rebuild WITHOUT dropping the live chunks — i.e. the MID-RACE case (a tier change, a look
     // switch, a row-count move), which is the one the double buffer exists for. `rebuildReflective()`
@@ -46073,8 +49611,26 @@ window.__pixi = {
     thunderTune,                                  // { vol: [–, lvl1, lvl2, lvl3], cut, lp2, hp, dur, rolls, pan } — live; vol[level] is the loudness at the closest strike
     cutShade: (on) => { if (on !== undefined) CUT_SHADE = !!on; return CUT_SHADE; },   // ADR 086 A/B: the floor cut by the shader (true) or by the per-frame masks + rim rects (false)
     crossOnScreen: () => !!(_demoLow && _demoLow.visible),
+    // ADR 295 (?cuttab=0 = off): the race's crossing table. cutTab({ live: true | false }) = draw this race by the per-frame fill / the
+    // table, for an A/B on one frame. lip(wy) = the table's two lips at a row beside what the physics' own functions say.
+    cutTab: (o) => {
+        const T = _cutTab;
+        if (o && o.live !== undefined && T) T.force = !!o.live;
+        return { on: CUT_TAB, live: !!T && _cutTabOn(0), stale: T ? T.stale : null, ms: T ? +T.ms.toFixed(2) : 0, used: T ? T.used : 0,
+            list: T ? T.list.map(e => ({ a: e.a, b: e.b, kind: e.kind, side: e.side, n: e.n, span: +e.span.toFixed(1) })) : [],
+            lip: (wy) => {
+                const e = T && T.list.find(e => wy >= e.a && wy <= e.b), band = _demoBandAt(wy);
+                if (!e || !band) return null;
+                const s = (wy - e.a) / DEMO_EDGE_STRIDE, i = Math.min(Math.floor(s), e.n - 2), f = s - i, seg = _raceRowAt(wy, null, _raceGenome);
+                const at = (k, c) => e.x0 + (e.data[k * 4 + c] * 256 + e.data[k * 4 + c + 1]) / 65535 * e.span, mid = (c) => at(i, c) + (at(i + 1, c) - at(i, c)) * f;
+                return { L: mid(0), R: mid(2), wantL: seg.left - band.near, wantR: seg.right + band.near };
+            } };
+    },
     crossParts: () => ({ plane: _demoLow, rock: _demoLowTexR, water: _demoWaterWrap, ripple: _demoWaterB, edge: _demoLowEdge, road: _demoLowRoad, maskR: _demoLowMaskR, maskW: _demoLowMaskW }),   // bench.html's crossing breakdown: the lower plane's parts, to hide one at a time (`renderable`)   // is a crossing's lower plane showing? (bench.html — with the low-res buffer on, _demoLow lives in the DETACHED _gameRoot, so a stage search can't find it)
     crossingPrewarm: () => _prewarmCrossing(),
+    textKeep: () => ({ on: TEXT_KEEP, held: _tkKeys.length, glyphWarm: GLYPH_WARM }),   // #298
+    physWarm: () => ({ on: PHYS_WARM, done: _physWarm }),   // #298
+    gcPace: () => ({ on: GC_PACE, ..._gcPaceS, enabled: !!(/** @type {any} */ (app.renderer).gc || {}).enabled }),   // #298
     meshSamples: () => { const out = []; for (let k = 0; k < _meshLastS; k++) { const p = k * MESH_COLS * 2, y = _meshPos[p + 1]; out.push([roadAt(Math.round(y)).wy, +_meshPos[p].toFixed(4)]); } return out; },   // #249: [wy, fringe outer-left x] per live sample
     msaa: () => ({ on: !NO_AA, gpu: _gpuName, auto: AA_AUTO, forced: _noaaQ }),   // #253
     warmAll: () => ({ on: WARM_ALL, jobs: _warmJob, of: _warmJobs.length, ms: _warmCost.slice(), verge: _vergeWarmed.size }),   // #247
@@ -46477,7 +50033,9 @@ window.__pixi = {
         if (live) { const w = visibleRowWindow(); _buildRoadMesh(_oxDraw(), w.top, w.end); }
         return Array.from(_meshFarRGB);
     },
-    roadBake: (o) => { if (o && 'live' in o) roadBakeStat.forceLive = !!o.live; return { on: ROADBAKE, baked: !!_roadBake, job: !!_bakeJob, wait: _bakeWait, ...roadBakeStat }; },   // ADR 197 (?roadbake=1): the bake's cost + hit/miss counts; {live: true} draws the live road over the bake (the A/B)
+    grainSum: () => { if (!_grainBuf) return null; let h = 2166136261; for (let i = 0; i < _grainBuf.length; i++) { h ^= _grainBuf[i]; h = Math.imul(h, 16777619); } return (h >>> 0).toString(16) + ':' + _grainSeed; },   // rigs: the grain tile's bytes, hashed (the stepped bake must equal the one-call bake)
+    lookAhead: () => ({ fix: LOOKFIX, cheapSkip: LOOKSKIP, ..._lookStat }),   // ADR 276: the corner look-ahead's probes taken and skipped
+    roadBake: (o) => { if (o && 'live' in o) roadBakeStat.forceLive = !!o.live; return { on: ROADBAKE, baked: !!_roadBake, job: !!_bakeJob, wait: _bakeWait, loadbar: LOADBAR, load: _load.on, prog: +_load.frac.toFixed(3), ...roadBakeStat, groundFrames: _gBandStat.frames, groundDraws: _gBandStat.draws, cxtab: CXTAB ? { ...cxTabStat, armed: !!(_raceGenome && _raceGenome._cxTab) } : null }; },   // ADR 197 (?roadbake=1): the bake's cost + hit/miss counts; {live: true} draws the live road over the bake (the A/B)
     bakeSurfaceSpike: (opts = {}) => {
         if (!_raceGenome) return { error: 'no race genome (ROAD TRIP or title?)' };
         if (!roadSurfaceMesh || !_meshGeo) return { error: 'no surface mesh on this tier' };
@@ -46764,7 +50322,9 @@ window.__pixi = {
     pedalTune,                                  // live PEDAL FEEL: { taperK (punch), spinGate/spinUnder/spinSlip (launch wheelspin), slamSqueal/slamLoose (full-brake drama) } — analog throttle itself is force-scaling + rolling drag, no dial (see stepCar's coast block)
     hudTune,                                    // THE TOP BAR's dials (ADR 063, folded in): { band, rowH, r2Y, timePx, zTime, zPlace, zMph, placeK, mphK, lowAt }. Row 1 is PLACE . TIME . SPEED with the clock centred and biggest and stage + difficulty as its caption; TIME EXTENDED, the upgrade toast, +$ and the LOW pops go through hudSay. `band` changes the fit - call fitViewport() after moving it
     hudSay,                                     // hudSay(text, col?, hold?) - push a line onto the message channel
+    glimTune,                                   // ADR 237 Amendment 12: the pickups' shadow, shine and (3D) night light
     nearTune, tipTune,                          // ADR 203: live near-miss + tip tuning (gap px, chainWin/threadWin s, tip chance/amt/cap)
+    tipNow: (grade = 'fall', n = 1) => { _tipQueue(grade, n); },   // ADR 203: queue one tip as if just earned
     nearInfo: () => ({ ev: state.nmEv, chain: _nm.n, tipsQueued: _nm.tips.map(q => ({ ...q })), paid: _nm.paid, cap: _tipCap(), raceTips: state.raceTips || 0 }),   // ADR 203 debug
     windowTune, windowInfo: () => ({ on: windowOn(), timer: +state.raceTimer.toFixed(1), gone: !!state.windowGone, hunt: state.copSwell ? state.copSwell.hunt : null, added: state.copSwell ? state.copSwell.added : 0, live: (state.chasers || []).filter(c => c.live).length, onYou: copsOnYouNow() }),   // (ADR 127/128, default on): the countdown until the cops
     trailMeshTune,                              // ADR 139 (default on, ?trailmesh=0): { on } — live; the tire trails as one mesh over preallocated arrays
@@ -46785,6 +50345,14 @@ window.__pixi = {
     textsInfo: () => ({ queued: _textQ.length, shown: _textLive.map(m => ({ from: m.from, line: m.line, typing: m.t < m.typing, y: +m.y.toFixed(1), h: m.b ? +m.b._h.toFixed(1) : 0, x: m.b ? +m.b.x.toFixed(1) : 0, a: m.b ? +m.b.alpha.toFixed(2) : 0 })) }),   // debug: the queue and the bubbles on screen
     hudMsgQ: () => ({ live: _hudCur && { text: _hudCur.text, t: +_hudT.toFixed(2) }, pending: _hudQ.map(m => m.text) }),   // what the channel is showing and what is queued
     uTune,                                      // ?u ONE LAYOUT (ADR 061 as amended + 062, default OFF - the verdict decides): { on, gutter }. Forces the TOP dock (both rows, tanks in row 2) and leaves the RADAR and the GEAR on the playfield, on opposite edges off the saved hudSide. `on` is in the radar's bgKey and changes the fit, so flipping it live needs a fitViewport() - the ?debug row does that for you. It turns radarTune.on on unless ?radar=0 says otherwise
+    // ADR 290: the one message line. msgLine() reads it; msgLine('top' | 'over' | 'under' | 'classic') switches the place live, unsaved
+    // (the MESSAGES row is the player's switch); msgLine(undefined, 'words', spoken, urgent) says a line through the
+    // game's own two ways in (hudSay, or the spotter's textSay when `spoken`).
+    msgLine: (m, say, spoken, urgent) => {
+        if (MSG_MODES.includes(m)) setMsgMode(m);
+        if (say) { if (spoken) textSay('spotter', say, !!urgent); else hudSay(say, C_WHITE, 1.4, !!urgent); }
+        return { mode: msgLineTune.mode, top: _mslTop, text: _mslCur ? _mslCur.text : '', waiting: _mslQ.length, viewY: viewport.y, k: viewport.scale.x };
+    },
     uFrame: () => ({ portrait: _uFrame(), dock: hudDock(), savedSide: hudSide, hand: handSide(), gear: gearX() < 270 ? 'left' : 'right', band: topBandH() }),   // the orientation, the dock it implies, and which corner the gear took
     solidDeck: (peek) => { if (peek != null) padLayer.alpha = peek ? 0 : 1; const c = _solidCut(); return { cut: c === Infinity ? null : c, masked: viewport.mask === viewportMask, buffered: !!_gameRoot, tilt: _tiltLiveNow, peek: padLayer.alpha === 0 }; },   // ADR 246 Amendment 2: where the deck cuts the picture; solidDeck(true) hides the controls to show what is (not) drawn under them
     fit: () => ({ k: viewport.scale.x, x: viewport.x, y: viewport.y, sw: app.screen.width, sh: app.screen.height }),   // the column fit: CSS px per column px and the column's screen offset (ADR 246 — controls measured in real units)
@@ -46793,7 +50361,9 @@ window.__pixi = {
     radarPuff: () => { const h = _radarPuffHist.get(state); return h && { newest: +h.x[h.i].toFixed(2), oldest: +_radarPuffAt(h, 1).toFixed(2), spread: +(Math.max(...h.x) - Math.min(...h.x)).toFixed(2), n: RADAR_PUFF_N, gridS: RADAR_PUFF_DT }; },   // the player's radar SMOKE TRAIL history - `spread` > 0 while weaving proves the plume is anchored where it was emitted rather than riding the marker
     radarBaked: () => _radarBgKey,                // the radar's live bake key - assert the flip actually invalidated instead of eyeballing it (as __pixi.joypad().disk.baked does)
     botAceTune,                                 // ADR 130 + 210: { on } — DEFAULT ON: the ?bot harness's player-bot is the ace (every rival layer at ace craft, see _botAceNow); ?botace=0 = the demo driver
-    planTune,                                   // ADR 211 (default, ?plan=0 off): the traffic planner — { on, horizon, err, replan (each [backmarker, ace]), laneT, pad, lanePen, keep, liftT, escT, minV, div, side, latT, ahead, over, byDiff }
+    mood2Tune,                                  // ADR 283 (?mood2=1): the temper — { on, neutral (a driver with no cast row; the cast's own are persona.t2), the rates and steps down, pass / settle / fade up, hurtFrom / hurtCap }
+    navTune,                                    // ADR 277 slice A (?navrank=1): rank is the planner's sight and reaction — { on, horizon, react (each [backmarker, ace]) }
+    planTune,                                   // ADR 211 (default, ?plan=0 off): the traffic planner — { on, horizon, err, replan (each [backmarker, ace]), laneT, pad, lanePen, keep, liftT, escT, minV, div, side, latT, ahead, over, byDiff; stop, stopK, stopHold: ADR 285 step 2a, ?planstop=1; stopGrip: step 2e, ?stopgrip=1; thr: step 2f, ?threadhold=1; bot: step 2g, ?planbot=1; frame: ADR 285 step 2b, default, ?planframe=0 off; move, moveTau: ADR 285 step 2d, ?planmove=1 }
     botDemo: BOT_DEMO,                          // ADR 210: { layers } — the rival layers the demo driver (title demo, Road Trip auto-pilot, tutorial) takes; today { split: true }
     fansInfo: () => { const fs = state.fanSim, cars = state.traffic.filter(t => t.fan); return { built: fs ? fs.list.length : 0, sea: fs ? fs.sea : 0, released: !!(fs && fs.released), moving: fs ? fs.moving : 0,
         cheer: _fanCheer ? { t: +_fanCheer.t.toFixed(2), g: +_fanCheer.g.toFixed(3), fired: _fanCheer.fired } : null,
@@ -46953,6 +50523,11 @@ window.__pixi = {
     markVocabTune, goreTune,
     groundTune,        // whole-ground tint drift: { base (everywhere), fields (extra in a fields biome) } — 0 = one flat verge colour per race
     groundTint: () => ({ r: +_gR.toFixed(4), g: +_gG.toFixed(4), b: +_gB.toFixed(4), fields: +_fieldsAmt.toFixed(3) }),
+    // ADR 293 (?groundbake=0 = off): the race's ground table. live = it belongs to this race; used = frames it drew the ground; depth(wy) / rgb(wy) = its values at a row
+    groundBake: () => { const T = _gTab; return { on: GROUND_BAKE, live: _gTabOn(), n: T ? T.n : 0, chunks: T ? T.chunks.length : 0, ms: T ? +T.ms.toFixed(2) : 0, used: T ? T.used : 0, gain: T ? T.gain : null,
+        depth: (wy) => T ? +_gTabDepth(wy).toFixed(4) : null, rgb: (wy) => { if (!T) return null; const s = Math.max(0, Math.min(T.n - 1, Math.round(wy / MESH_V))); return [0, 1, 2].map(i => +T.rgb[s * 3 + i].toFixed(1)); } }; },
+    // ADR 297: the ground's strips. No arg = read; false / true = draw this race without / with them (the A/B on one frame)
+    groundCols: (on) => { const T = _gTab; if (T && T.cols.length && on !== undefined) { T.colOn = !!on; for (const c of T.cols) c.mesh.visible = false; } return { take: GROUND_COLS, amt: groundStripTune.amt, on: !!(T && T.colOn), chunks: T ? T.cols.length : 0, ms: T ? +T.colMs.toFixed(1) : 0 }; },
     propTune,          // roadside posts: { on, density } — they BAKE, so density is not a per-frame cost
     // ADR 081 (default on; `?verge=0` = off): the looks being drawn and the run's plan. No arg = read; a number pins one look everywhere
     // (0 = today's verge, -1 = hand it back to the plan). `drawn` is the mesh's visibility, NOT proof it drew — a
@@ -47064,7 +50639,7 @@ window.__pixi = {
             peakHeading: g.peakSlope != null ? +(Math.atan(g.peakSlope) * 180 / Math.PI).toFixed(1) : null }; }, // ROAD LAB: cornerMph is the LEGACY sizing readout; `absolute` marks the retired-doctrine-free path
     driveFeel, // ROAD LAB: live flow tuning { flowFrac, refSpeedFrac } — re-roll to apply
     sirenTune,                                  // live cop-siren tuning (alternating wail↔yelp, PURE twin-triangle tone): { range, max, base, sweep, wailHz/yelpHz, slowDur/fastDur, q/filterHz (lowpass body), detune (chorus cents), echoSec/echoFb/echoMix (slap-back), panScale, doppler, smooth }
-    soundPass: { audioIn, rain: rainVoiceTune, burn: burnVoiceTune, draft: draftVoiceTune, engine: engineVoiceTune, ground: groundVoiceTune, pass: passTune, crash: crashTune, pop: popTune, engineInfo: engineVoiceInfo, park: parkTune, parkInfo, latencyInfo },   // park: ADR 191 (?audiopark=1); latencyInfo: #139 fix 2 (?audiolat=)   // ADR 103: each part's live switch (`.on`) and dials; the URL flags are ?enginevoice=1 ?groundvoice=1 ?squealvoice=1 ?passvoice=1 ?crashvoice=1 ?popvoice=1
+    soundPass: { audioIn, tires: tireVoiceTune, rain: rainVoiceTune, burn: burnVoiceTune, draft: draftVoiceTune, engine: engineVoiceTune, ground: groundVoiceTune, pass: passTune, crash: crashTune, pop: popTune, engineInfo: engineVoiceInfo, park: parkTune, parkInfo, latencyInfo },   // park: ADR 191 (?audiopark=1); latencyInfo: #139 fix 2 (?audiolat=)   // ADR 103: each part's live switch (`.on`) and dials; the URL flags are ?enginevoice=1 ?groundvoice=1 ?squealvoice=1 ?passvoice=1 ?crashvoice=1 ?popvoice=1
     sfxTune,                                    // live SFX voicing dials — { cueLP (one-shot lowpass), cueEchoSec/cueEchoFb/cueEchoMix (cue slap-back), engDetune/engSubMix (engine chorus) }
     // Is anything ACTUALLY audible right now? `ctx` is the whole answer for a class of bug that is
     // otherwise invisible from code: a SUSPENDED context freezes the WebAudio clock, so every
@@ -47104,9 +50679,23 @@ window.__pixi = {
             rubDmgSec: +rubWear(p._rubPrev || 0, 1, _rivalDmgMul(p), lawTune.rubMul).toFixed(4),
             paceLost: +(damageWearOf(p.dmg || 0, lawTune.perpDmgFree, lawTune.perpWearPow) * lawTune.perpWearMul).toFixed(3),
             escP: +(p.escP || 0).toFixed(2), top: Math.round(p.perpTop || 0) } : null; })() } : null), // live LAW readout
+    busTune,                                     // ADR 265: the school bus's numbers (live)
+    copTeamTune,                                 // ADR 266: cops as a team (live)
+    bus: () => { const b = state.bus || (state.rivals || []).find(r => r.bus); return b ? { where: b === state.bus ? 'rivals' : 'law', gap: Math.round(b.distance - state.distance), speed: +b.speed.toFixed(1), top: +(b.perpTop || 0).toFixed(1), dmg: +(b.dmg || 0).toFixed(3), live: !!b.live, cops: (state.chasers || []).filter(ch => ch.busCop).length, x: Math.round(b.carX), y: Math.round(b.y), model: !!(b.sprite && b.sprite._tmOn === _tmStamp), grass: !!(b._grass && b._grass.hard) } : { next: state.busT == null ? null : +state.busT.toFixed(1) }; },
+    busRaw: () => state.bus || (state.rivals || []).find(r => r.bus) || null,
+    forceBus: () => { if (!state.bus) state.busT = 0; return true; },   // Rivals: send one now
+    testRivals: (n = 1) => {   // jump straight into race N of a Rivals season (testShift's twin)
+        selectedGameType = 'rivals'; saveGameType();
+        if (!(state.rivalCount >= 1)) state.rivalCount = 5;
+        state.raceNumber = Math.max(0, (n | 0) - 1);
+        startNextRace();
+        return { race: state.raceNumber, rivals: (state.rivals || []).length };
+    },
     perpsRaw: () => (state.rivals || []).filter(r => r.fleeing && !r._lawGone),   // live perp refs (mutable — stage a spin-out / gap). Excludes LINGERING rows (released on-screen, driving out of view — see _releasePerp): they are scenery now, and a probe that picks [0] must never grab one over the real call
     forceDispatch: () => { const sh = state.lawShift; if (!sh || sh.row.type !== 'catch') return null; if (sh.perp) { _releasePerp(sh.perp); sh.perp = null; } sh.pursuit = false; sh.phase = 'idle'; sh.t = 0; sh.idx = Math.min(sh.idx, Math.max(0, (sh.row.calls | 0) - 1)); return sh.phase; }, // skip the wait — send the next speeder NOW (drops any live one first, and never exhausts the shift's quota). Speeder shifts only: a race-stop has no call sheet to advance
     forcePass: () => { const sh = state.lawShift; const p = sh && sh.perp; if (!p) return null; p.distance = state.distance + lawTune.passMargin + 40; return { phase: sh.phase, gap: Math.round(p.distance - state.distance) }; }, // THE CATCH: teleport the run-up speeder past you to arm the pursuit without waiting for it to drive up
+    busSeasonRace: () => busSeasonRace(),   // which race of this season has the bus (0 = none)
+    lawShiftRaw: () => state.lawShift,   // the live director state (mutable: stage a phase or a clock)
     lawTopMul: () => _lawTopMul(),   // live top-speed multiplier: cruiserTop × patrolFrac on patrol, cruiserTop in pursuit
     lawReport: () => lawArrestReport(),   // the end-of-shift ARREST REPORT rows, exactly as the tally board builds them (collars + escapes + whoever is still on the road)
     continueSeason: () => { continueSeason(); return state.gameState; },   // dev: the title's CONTINUE for a parked rivals season (resume tests: grudges, standings, carry-overs)
@@ -47141,6 +50730,7 @@ window.__pixi = {
     bumpTune,                                   // live bump SFX/damage cadence + cop-pin: { cd, soundRange, minClose, drag, knock }
     collideTune,                                // live front/back solidity: { bumperInset, cornerR } — bumperInset px/end the rear-end pin sinks in (0 = bumpers touch); cornerR rounds the collision corners (0 = square AABB)
     contactTune,                                // live unified contact law: { restitution, beta, muLat, muLong, massCiv, massRival, massPlayer } — the mass-split near-inelastic resolver dials
+    carSizes: (k) => { if (k !== undefined) { carSizeTune.k = +k || 0; _carSizesFill(); } return carSizes.map((z, i) => z && { slot: i, l: z.l, w: z.w }).filter(Boolean); }, _ownBox,   // ADR 296: read, or refill at another strength (cars already on the road keep theirs)
     _isleDist, _isleShape,                      // ADR 243: the island's signed collider distance at two poses (whichever shape is live) + the rounded-ends hull (null = box) — the crash lab measures with these
     physTune,                                   // THE RAPIER ISLAND's dials (phys.js; the default since ADR 051, ?phys=0 is the escape): { on, range, friction, spinDamp, alignK, maxSpinVel, sim:{...} }; on=false reverts to the legacy resolver live; sim.on (on with the default engine; ?phys=2 forces it) = the SIM PACK (mechanical spin, honest clamps, true fenders, no juice) — each lever separately dialable
     spinFxTune,                                 // SPIKE HARVEST (default ON, flag-free): contact-torque spin juice — { on, k (torque scale), damp, alignK (decay/straighten 1/s), max (rad/s cap) }; visual channel only, handling untouched
@@ -47230,16 +50820,22 @@ window.__pixi = {
     tireTune,                                   // tire-track skid-mark lateral half-width (logical px): { half } — live-dial the streak spacing
     speechInfo: () => (state.rivals || []).map(r => ({ name: r.name, key: r._spKey || null, line: r._sp && (r._spUntil || 0) > performance.now() ? r._sp._t.text : null, up: !!(r._sp && r._sp.visible) })),   // ADR 114: what each rival is saying
     speak: (i, key) => { const r = (state.rivals || [])[i]; if (!r || !SPEECH[key]) return null; r._spKey = null; r._spNext = 0; r._spUntil = 0; _spLastAt = 0; _speechWant(r, key, performance.now()); return r._spUntil > 0 ? r._sp._t.text : "off screen"; },   // ADR 114: make rival i say a line of state key (ANNOYED…NERVOUS) now, if it is on screen
+    armsTune, armsInfo: (race = state.raceNumber) => ({ on: armsOn(), race, motor: _armsTier(race), unit: _armsCopTier(race), thin: _armsThin(race), copNew: _armsCopNew(race), copTopMul: _copTopMul(), lawTopMul: _lawCruiserTopMul() }),   // ADR 287 (?armsrace=1)
+    fieldSyncTune,                              // ADR 284 (?fieldsync=1): every car, yours too, on one motor timetable — { on, due }
     rivalPathTune, rivalEcon: () => ({ on: rivalPathOn(), race: state.raceNumber, you: { cash: state.cash, upg: { ...state.carUpgrades } }, field: (state.rivals || []).map(r => ({ slot: r.slot, rank: r.rank, upg: { ...r.upgrades }, motor: aiEngineTier(r), top: Math.round(aiEngineTop(r, car()) * SPEED_TO_MPH) })) }),   // ADR 168: each car's motor as raced
     botShop: () => { buyService('fuel'); buyService('repair'); state.cash = shopForMotor(state.carUpgrades, state.cash); return { cash: state.cash, upg: { ...state.carUpgrades } }; },   // ADR 168's rig: an ACE's visit
     rivalInfo: () => (state.rivals || []).map(r => ({ slot: r.slot, rank: r.rank, name: r.name, tier: r.tier, skill: +r.skill.toFixed(2), aggro: +(r.aggro ?? 1).toFixed(2), aggroEff: +(r.aggroEff ?? r.aggro ?? 1).toFixed(2), // slot/rank FIRST: the canonical handles (the name is a display string). tier: R4 personality ('R'/'S'/'C'; null under the tiers=false fallback)
         pts: +r.seasonPoints.toFixed(1), dev: +r.upgrades.grip.toFixed(2), // schedule-driven trim level (grip==armor==fuel; speed is the spec engine, not developed here)
         dist: Math.round(r.distance), spd: Math.round(r.speed), mph: Math.round(r.speed * SPEED_TO_MPH),
-        y: Math.round(r.y), live: r.live, contact: r.contact, fin: r.finished, stuck: +r._stuckT.toFixed(1), app: +appetiteOf(r).toFixed(2), // app = ADR 078 appetite: where this driver sits on the CHARGE ladder right now
+        y: Math.round(r.y), live: r.live, contact: r.contact, fin: r.finished, stuck: +r._stuckT.toFixed(1), app: +appetiteOf(r).toFixed(2), rest: +restOf(r).toFixed(2),// app = ADR 078 appetite: where this driver sits on the CHARGE ladder right now
+        temper: (_m2() && r.mood && r.mood.temper != null) ? +r.mood.temper.toFixed(2) : null,   // ADR 283 (?mood2=1)
         frus: r.mood ? +r.mood.frus.toFixed(2) : 0, desp: r.mood ? +r.mood.desp.toFixed(2) : 0, nerves: r.mood ? +(r.mood.nerves || 0).toFixed(2) : 0, pull: _pullTok === r, // ADR 078 moods (+ ADR 079's sting), and whether it holds #7's token
         grudge: (r.grudge && r.grudge.heat > 0) ? { heat: +r.grudge.heat.toFixed(2), lvl: _grudgeLvlOf(r), feud: (r.grudge.until || 0) >= state.raceNumber ? r.grudge.until : 0, plan: _planOf(r) } : null, // ADR 079 grudge levels: its grudge against YOU (the only enemy), the level, and the last race of a FEUD
         rattle: +(r.rattle || 0).toFixed(2), braking: !!r._braking })),                        // wave-1 restraint telemetry: composure loss from contact + the active-decel brake-light state
-    rivalsRaw: () => state.rivals,                       // live array (debug: poke a rival to force a collision)
+    ixLog: () => ixStat.log || (ixStat.log = []),      // ADR 285: the live hit log (a, b, closing px/s per hit), created on the first call; the rig that asks for it empties it every frame (scripts/ai-lab-interact.mjs)
+    interact: () => ({ min: ixTune.min, kinds: ['you', 'rival', 'civ', 'cop'], hits: Array.from(ixStat.hits), close: Array.from(ixStat.close, v => Math.round(v)) }),   // ADR 278: hits and summed closing speed by pairing, index low kind × 4 + high kind; reset with the race
+    ixTune,
+    rivalsRaw: () => state.rivals,                      // live array (debug: poke a rival to force a collision)
     trafficRaw: () => state.traffic,                     // live array (debug: poke a civilian, e.g. shove it toward the shoulder)
     stateRaw: () => state,                               // dev: the WHOLE live state object. `state()` above is a curated snapshot and cannot answer "what differs between two runs that should be identical" — scripts/test-determinism.mjs diffs this pre-tick to hunt cross-race leaks. Read-only by convention; mutate at your peril.
     spawnRaw: () => ({ gasCanSpawn, wrenchSpawn, cashSpawn, pitSpawn, gasStopSpawn, trafficSpawn }), // dev: the five rollDist schedules — module-scope, so they survive resetGame and are prime suspects in a determinism hunt
@@ -47282,7 +50878,8 @@ window.__pixi = {
     spinBodyTune,                               // ADR 185 (default; ?spinfix=0 off): brake split, lock ramp/hold, track, AI panic dials
     spinTrace: () => { const T = _spinTrace, i = T._i ?? -1; return [...T.slice(i + 1), ...T.slice(0, i + 1)]; },   // DEV (?rearend=1): the last 8 s of your body, oldest first: [t, u, v, r, h, delta, ax, x]
     parkCenter: () => _parkCenter(),   // DEV: stop dead in the middle of the road (the rear-end repro, ?rearend=1)
-    playerBody: () => state._B ? { u: state._B.u, v: state._B.v, r: state._B.r, h: state._B.h, x: state.carX, d: state.distance, spd: state.speed, fwd: state.fwdSpeed } : null,   // DEV: the body's own frame (u along the nose, v across it, r yaw rate)
+    carY: () => carY(),   // DEV: the player's screen row (world px), for staging a car beside it
+    playerBody: () => state._B ?{ u: state._B.u, v: state._B.v, r: state._B.r, h: state._B.h, x: state.carX, d: state.distance, spd: state.speed, fwd: state.fwdSpeed } : null,   // DEV: the body's own frame (u along the nose, v across it, r yaw rate)
     civCornerAt: (wy, g = 0.8) => civCornerSpeed(wy, g),   // ADR 184: a civilian's baked corner speed (units) at a world-y, planning on grip g
     gripAt: (wy) => { const T = _gripTabNow(); if (!T) return null; const i = _gtIdx(T, wy), sl = (state.slickWarm || 0) + ((state.slickCold || 0) - (state.slickWarm || 0)) * T.cold[i]; return { dry: T.dry[i], wet: T.wet[i], cold: T.cold[i], slick: sl, traction: tractionSurf(T.dry[i], 1, T.wet[i], sl) }; },   // ADR 184: the baked race grip at a world-y, under the weather there
     surfAt: (wy) => { const T = _gripTabNow(); if (!T || !T.soak) return null; const i = _gtIdx(T, wy), rain = Math.min(1, (state.slickWarm || 0) / 0.85) * (1 - T.cold[i]); return { soak: T.soak[i], rain, mud: T.soak[i] * rain, drawn: _mudU ? Array.from(_mudU.uniforms.uMud) : null }; },   // ADR 232 (?surfstate=1): the baked soak at a world-y, the rain-form slick there, the mud; `drawn` = the shader uniform now
@@ -47292,6 +50889,7 @@ window.__pixi = {
     splitInfo: () => (state.rivals || []).filter(r => r.live).map(r => ({ name: r.name, splitT: +((r.botMem && r.botMem.splitT) || 0).toFixed(2), off: Math.round((r.botMem && r.botMem.splitOff) || 0), boxed: (r.botMem && r.botMem._splitBoxed) | 0, bestClear: Math.round((r.botMem && r.botMem._splitBest) || 0), cd: +((r.botMem && r.botMem.splitCd) || 0).toFixed(1) })), // live thread state + WHY (boxed: 0 none / 1 following / 2 caps crossed; bestClear vs splitTune.clear)
     craftRecStart, craftRecDump,                // dev: traffic-craft recorder — how a driver negotiates traffic (human vs bot on one seed). See craftRec.
     craftRec: () => craftRec,
+    traceTune, traceLast: () => traceRec.last, traceNow: () => traceRec,   // ADR 286 (?trace=1): the drive as events; the last race's file as posted, and the live recorder
     // dev: DRIVE RECORDER — capture a run's resolved per-sim-step input and play it back. driveRecDump()
     // returns { head, steps, frames } where head is everything needed to rebuild the initial condition;
     // driveRecPlay(that) re-drives it. Check driveRecStatus().desync after playback: nonzero means the
@@ -47871,6 +51469,7 @@ if (DEBUG) {
         // each step "gaining" on a burst that happened to end. So the bar sits above the bursts (0.2) and a gain must be
         // decisive — half the slow frames, or a fifth off the mean — not a swing the noise makes by itself.
         slowMs: 25, slowFrac: 0.2, slowCalmFrac: 0.04, gainFrac: 0.8, slowGainFrac: 0.5, gapClampMs: 100,
+        s30Retries: 2,      // ADR 271 Amendment 1: races in a row that may try 60 again and fall back to 30 before 30 stays for the session
         cooldownMs: 10000,  // after any move, hold still this long before considering another
         settleFrames: 180,  // frames of grace after a race starts / the tier changes
         tier: null, ceiling: 0, moves: 0, bad: 0, slow: 0, clean: 0, calm: 0, log: [],
@@ -47879,15 +51478,21 @@ if (DEBUG) {
     // step that sheds a feature (LOW's switches, at the floor). Built from the presets, so a tuned preset tunes its rung.
     // The two extra rungs exist only here: the governor never saves (rule 3), so no profile can hold one.
     const _aqQ = (id) => QUALITY_LEVELS.find(q => q.id === id);
+    const _aqW30 = WORLD30 && !W30_PIN;   // pinned on by the link, there is no step to take
+    /** @type {(typeof QUALITY_LEVELS[number] & { gid: string, w30?: boolean })[]} */
     const GOV_LADDER = [
-        { ..._aqQ('max'), gid: 'max' }, { ..._aqQ('high'), gid: 'high' }, { ..._aqQ('medium'), gid: 'medium' },
-        { ..._aqQ('medium'), res: 0.6, gid: 'medium@0.6' }, { ..._aqQ('medium'), res: 0.5, gid: 'medium@0.5' },
-        { ..._aqQ('low'), res: 0.5, gid: 'low@0.5' },
+        { ..._aqQ('max'), gid: 'max' }, { ..._aqQ('high'), gid: 'high' },
+        // ADR 263 Amendment 1: in 3D, the world buffer at half rate comes before any drop in resolution, and stays on below
+        ...(_aqW30 ? [{ ..._aqQ('high'), w30: true, gid: 'high+30' }] : []),
+        { ..._aqQ('medium'), w30: _aqW30, gid: 'medium' },
+        { ..._aqQ('medium'), w30: _aqW30, res: 0.6, gid: 'medium@0.6' }, { ..._aqQ('medium'), w30: _aqW30, res: 0.5, gid: 'medium@0.5' },
+        { ..._aqQ('low'), w30: _aqW30, res: 0.5, gid: 'low@0.5' },
     ];
     // Where AUTO stands, DERIVED from the live tier + scale rather than kept (a player switching presets, or AUTO coming
     // back on, can never leave it stale): the exact rung, else the first rung of that tier.
     const _aqRungNow = () => {
-        let k = GOV_LADDER.findIndex(r => r.id === _qTierId && Math.abs(r.res - _bufScale) < 1e-6);
+        let k = GOV_LADDER.findIndex(r => r.id === _qTierId && Math.abs(r.res - _bufScale) < 1e-6 && !!r.w30 === _w30Gov);
+        if (k < 0) k = GOV_LADDER.findIndex(r => r.id === _qTierId && Math.abs(r.res - _bufScale) < 1e-6);
         if (k < 0) k = GOV_LADDER.findIndex(r => r.id === _qTierId);
         return Math.max(0, k);
     };
@@ -47896,11 +51501,12 @@ if (DEBUG) {
     let _aqPixCheck = -1, _aqPixSlow = 0, _aqPixFrom = 0, _aqPixDead = false;   // the gap sum + slow count a half-rate step must beat (-1 = none pending) · the rung it left · that evidence given up
     // ADR 247 Amendment 3: a phone's AUTO stops at HIGH. MAX (the direct draw at native DPR) is the player's own pick: the bench's
     // ~2 % in night + rain is fine, but the heat and battery of ~14× the world's pixels over a session are not the game's to choose.
-    let _aqNextOkAt = 0, _aqSettle = 0, _aqLastPromoteAt = -1e9, _aqCeil = isMobile ? Math.max(0, GOV_LADDER.findIndex(r => r.gid === 'high')) : 0, _aqLastState = '';
+    let _aqNextOkAt = 0, _aqSettle = 0, _aqLastPromoteAt = -1e9, _aqCeil = isMobile ? Math.max(0, GOV_LADDER.findIndex(r => r.gid === 'high')) : 0, _aqLastState = /** @type {any} */ ('');   // a text, or under GCREUSE a count (#287)
     // The resolution a rung actually draws the road at. Under the camera the buffer is capped (WING_RES_CAP, 0.8), so in 3D
     // MAX and HIGH draw the same road, and only the direct draw (ADR 247) gets MAX's full 1.0.
     const _aqEff = (r) => tiltTune.on && !(DIRECT2D && r.res >= 1) ? _tiltRes(r.res) : r.res;
-    const _aqSame = (a, b) => Math.abs(_aqEff(a) - _aqEff(b)) < 1e-6 && a.detail === b.detail && a.roadlight === b.roadlight;
+    // half rate changes a frame only under a pitched camera with the models live (2D, the tutorial's flat cars: no step)
+    const _aqSame = (a, b) => Math.abs(_aqEff(a) - _aqEff(b)) < 1e-6 && a.detail === b.detail && a.roadlight === b.roadlight && (!!a.w30 === !!b.w30 || !(_tmLive && tiltTune.deg > 0 && !tut.on));
     function _aqStep(dir, why, to) {
         const i = _aqRungNow(), n = GOV_LADDER.length;
         let want = Math.min(n - 1, Math.max(_aqCeil, to != null ? to : i + dir));
@@ -47917,7 +51523,8 @@ if (DEBUG) {
         // scripts/test-tutorial.mjs ("localStorage changed: pavement_pursuit_gfxmode") the first time a
         // tier moved during the tutorial's throwaway race, which must leave storage byte-identical.
         const _gmPrev = lsGet('pavement_pursuit_gfxmode');
-        applyGfxPreset(lvl, 'auto');
+        applyGfxPreset(lvl, 'auto', true);
+        _w30Gov = !!lvl.w30;
         lsDel('pavement_pursuit_quality'); lsDel('pavement_pursuit_res');
         lsDel('pavement_pursuit_shadows'); lsDel('pavement_pursuit_nightglow'); lsDel('pavement_pursuit_carlight'); lsDel('pavement_pursuit_roadlight'); lsDel(DETAIL_KEY);
         if (_gmPrev == null) lsDel('pavement_pursuit_gfxmode'); else lsSet('pavement_pursuit_gfxmode', _gmPrev);
@@ -47934,14 +51541,46 @@ if (DEBUG) {
         _aqNextOkAt = performance.now() + autoQTune.cooldownMs;
         return true;
     }
+    // ── STEADY 30, AUTO's last resort (ADR 271 Amendment 1) ──────────────────────
+    // Not a rung: it changes no tier and no resolution, so it rides beside the ladder as a flag (_s30Gov) and the ladder
+    // holds still while it is on. DOWN IN A RACE, UP ONLY BETWEEN RACES: at 30 every frame is on time, so nothing measured
+    // there says 60 would hold, and a change of rate mid-race is visible. So a new race starts at 60 as a TRIAL; falling
+    // back to 30 in that race is a failure, and after s30Retries failures in a row 30 stays for the session.
+    let _s30Trial = false, _s30Fails = 0;
+    const _aqReset = () => {
+        _aqPixCheck = -1;
+        _aqRing.fill(0); _aqSlowRing.fill(0); _aqGapRing.fill(0); _aqBad = 0; _aqSlow = 0; _aqGapSum = 0; _aqClean = 0; _aqCalm = 0; _aqRi = 0; _aqSeen = 0;
+        _aqSettle = autoQTune.settleFrames;
+        _aqNextOkAt = performance.now() + autoQTune.cooldownMs;
+    };
+    const _aqNote = (s) => { autoQTune.log.push(`${(performance.now() / 1000).toFixed(1)}s ${s}`); if (autoQTune.log.length > 24) autoQTune.log.shift(); };
+    // Only where nothing else is left: the last rung, or resolution shown not to be the lever (pixDead).
+    function _s30Enter(why, force) {
+        if (!S30 || S30_PIN || _s30Gov) return false;
+        if (!force && !_aqPixDead && _aqRungNow() < GOV_LADDER.length - 1) return false;
+        _s30Gov = true;
+        if (_s30Trial) { _s30Trial = false; _s30Fails++; }
+        _aqNote(`▼ 30 Hz at ${GOV_LADDER[_aqRungNow()].gid} (${why}, ${_aqBad}/${_aqSeen} bad, ${_aqSlow}/${_aqSeen} slow${_s30Fails ? `, failed trial ${_s30Fails}` : ''})`);
+        autoQTune.moves++; _aqReset();
+        return true;
+    }
+    function _s30RaceStart() {
+        if (_s30Trial && !_s30Gov) _s30Fails = 0;   // the last race tried 60 and held it
+        _s30Trial = false;
+        if (!_s30Gov || _s30Fails >= autoQTune.s30Retries) return;
+        _s30Gov = false; _s30Trial = true;
+        _aqNote(`▲ 60 Hz (new race, trial ${_s30Fails + 1})`);
+        autoQTune.moves++; _aqReset();
+    }
+    const _aqK = [];
     app.ticker.add(() => {
         if (!autoQTune.on || _gfxMode !== 'auto' || RES_OVERRIDE != null) return;
         autoQTune.tier = _qTierId;
         // Only LIVE PLAY counts. A menu, a paused panel (dt is 0 there) or a race-end watch is not the
         // frame budget we are trying to protect, and each has its own one-off costs.
-        const live = state.gameState === 'playing' && !settingsOpen;
-        const st = state.gameState + '|' + state.raceNumber;
-        if (st !== _aqLastState) { _aqLastState = st; _aqSettle = autoQTune.settleFrames; }
+        const live = state.gameState === 'playing' && !settingsOpen && !_load.on;   // not the loading bar's frames (ADR 197 slice 3e)
+        const st = GCREUSE ? ((_keyPut(_aqK, 0, state.gameState) | _keyPut(_aqK, 1, state.raceNumber)) ? (_aqLastState | 0) + 1 : _aqLastState) : state.gameState + '|' + state.raceNumber;   // (#287: a count stands in for the text)
+        if (st !== _aqLastState) { _aqLastState = st; _aqSettle = autoQTune.settleFrames; if (state.gameState === 'playing') _s30RaceStart(); }
         if (!live) { _aqSettle = autoQTune.settleFrames; return; }
         if (_aqSettle > 0) { _aqSettle--; return; }
         const gap = frameMs;
@@ -47953,8 +51592,9 @@ if (DEBUG) {
         // ⚠ BOTH TERMS, ALWAYS. `gap` says the frame was late; `cpuMs` says WE are what made it late.
         // Drop the second and the governor demotes on stalls no tier can fix — see cpuFrac. cpuMs is
         // this frame's value: the perf monitor's -100 tail writes it, and this ticker is -101.
-        const bad = !tagged && gap > autoQTune.badMs && cpuMs > autoQTune.badMs * autoQTune.cpuFrac ? 1 : 0;
-        const slow = !tagged && gap > autoQTune.slowMs ? 1 : 0;   // missed a 60 Hz refresh, whoever spent it (Amendment 2)
+        const _bar = S30 && _s30Live() ? 2 : 1;   // ADR 271: at a steady 30 an on-time frame is 33 ms, so both bars are the 30 Hz ones
+        const bad = !tagged && gap > autoQTune.badMs * _bar && cpuMs > autoQTune.badMs * _bar * autoQTune.cpuFrac ? 1 : 0;
+        const slow = !tagged && gap > autoQTune.slowMs * _bar ? 1 : 0;   // missed a 60 Hz refresh, whoever spent it (Amendment 2)
         _aqBad += bad - _aqRing[_aqRi]; _aqRing[_aqRi] = bad;
         _aqSlow += slow - _aqSlowRing[_aqRi]; _aqSlowRing[_aqRi] = slow;
         const g = tagged ? 1000 / 60 : Math.min(gap, autoQTune.gapClampMs);   // a known-heavy frame is no evidence either way
@@ -47984,22 +51624,29 @@ if (DEBUG) {
             // A demote hard on the heels of a promote means the promote was wrong: pin the floor here
             // so the pair cannot oscillate for the rest of the session.
             if (now - _aqLastPromoteAt < 60000) _aqCeil = Math.max(_aqCeil, _aqRungNow());
-            _aqStep(+1, urgent && !full ? 'urgent' : 'slow');
-        } else if (!_aqPixDead && _aqSeen >= autoQTune.window && _aqSlow >= autoQTune.window * autoQTune.slowFrac) {
+            if (_s30Gov) return;   // already at 30: nothing is left to shed
+            const why = urgent && !full ? 'urgent' : 'slow';
+            if (!_aqStep(+1, why)) _s30Enter(why);   // the last rung and still slow: an even 30 (ADR 271 Amendment 1)
+        } else if (!_s30Gov && (!_aqPixDead || (S30 && !S30_PIN)) && _aqSeen >= autoQTune.window && _aqSlow >= autoQTune.window * autoQTune.slowFrac) {
+            if (_aqPixDead) { _s30Enter('slow frames, no step gains'); return; }   // resolution is not the lever, and the frames are still late
             if (now - _aqLastPromoteAt < 60000) _aqCeil = Math.max(_aqCeil, _aqRungNow());
             const was = _aqGapSum, wasSlow = _aqSlow, from = _aqRungNow();
             if (_aqStep(+1, 'half rate')) { _aqPixCheck = was; _aqPixSlow = wasSlow; _aqPixFrom = from; }
-        } else if (_aqCalm >= autoQTune.promoteHold && _aqRungNow() > _aqCeil) {
+            else _s30Enter('slow frames');
+        } else if (!_s30Gov && _aqCalm >= autoQTune.promoteHold && _aqRungNow() > _aqCeil) {   // at 30 the ladder holds still: calm there is calm against the 30 Hz bar
             if (_aqStep(-1, 'headroom')) _aqLastPromoteAt = now;
         }
     }, null, -101);
     window.__autoQ = () => ({ mode: _gfxMode, tier: _qTierId, on: autoQTune.on,
-        rung: GOV_LADDER[_aqRungNow()].gid, res: _bufScale, ladder: GOV_LADDER.map(r => r.gid),
+        rung: GOV_LADDER[_aqRungNow()].gid, res: _bufScale, w30: _w30Gov, s30: _s30Gov, s30Trial: _s30Trial, s30Fails: _s30Fails, ladder: GOV_LADDER.map(r => r.gid),
         bad: _aqBad, seen: _aqSeen, badPct: _aqSeen ? +(_aqBad / _aqSeen * 100).toFixed(1) : 0,
         meanMs: _aqSeen ? +(_aqGapSum / _aqSeen).toFixed(1) : 0, slow: _aqSlow, slowPct: _aqSeen ? +(_aqSlow / _aqSeen * 100).toFixed(1) : 0, pixDead: _aqPixDead, pixCheck: _aqPixCheck,
         clean: _aqClean, calm: _aqCalm,   // clean = consecutive clean frames (diagnostic); calm = frames the windowed rate has stayed low (the promote gate)
         ceiling: GOV_LADDER[_aqCeil] && GOV_LADDER[_aqCeil].gid,
         moves: autoQTune.moves, settle: _aqSettle, log: autoQTune.log.slice(), tune: autoQTune });
+
+    window.__autoQStep = (dir) => _aqStep(dir > 0 ? 1 : -1, 'forced');   // a rig's way to walk the ladder (+1 = down a step)
+    window.__autoQ30 = (on) => { if (on) return _s30Enter('forced', true); if (!_s30Gov) return false; _s30Gov = false; _aqNote('▲ 60 Hz (forced)'); _aqReset(); return true; };   // ADR 271 Amendment 1: a rig's way on and off the steady 30
 
     function drawText() {
         if (count === 0) { elFps.style.color = '#8b949e'; elFps.textContent = '— FPS'; elLine.textContent = 'frame — · cpu —'; elWorst.textContent = 'paused (no frames)'; return; }

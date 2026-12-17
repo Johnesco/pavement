@@ -44,7 +44,8 @@ export async function offerXR({ app, setPad, pointerOn, eye, emulate }) {
         dev.position.set(0, 1.6, 0);
         /** @type {any} */ (window).__xrDevice = dev;     // console handle: __xrDevice.controllers.right.updateButtonValue(...)
     }
-    if (!navigator.xr || !(await navigator.xr.isSessionSupported('immersive-vr').catch(() => false))) {
+    const xr = /** @type {any} */ (navigator).xr;   // read here: the emulator above may have replaced it
+    if (!xr || !(await xr.isSessionSupported('immersive-vr').catch(() => false))) {
         console.info('[xr] immersive-vr not supported here; no ENTER VR button');
         return;
     }
@@ -58,13 +59,13 @@ export async function offerXR({ app, setPad, pointerOn, eye, emulate }) {
 }
 
 async function enterXR(app, setPad, pointerOn, eye) {
-    const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local'] });
+    const session = await /** @type {any} */ (navigator).xr.requestSession('immersive-vr', { optionalFeatures: ['local'] });
     _btn.style.display = 'none';
 
     const cv = document.createElement('canvas');
     const gl = cv.getContext('webgl2', { xrCompatible: true, antialias: false, alpha: false, depth: false });
     if (!gl) throw new Error('no WebGL2');
-    session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
+    session.updateRenderState({ baseLayer: new (/** @type {any} */ (window).XRWebGLLayer)(session, gl) });
     const space = await session.requestReferenceSpace('local').catch(() => session.requestReferenceSpace('viewer'));
     const draw = makeScreen(gl);
     const laser = makeLaser(gl);
@@ -178,7 +179,7 @@ function makePointer(app, session, pointerOn) {
         const pressed = held.has(lead);
         mouse(app.canvas, 'mousemove', c);
         if (pressed && !down) {
-            const el = document.elementFromPoint(c.x, c.y);
+            const el = /** @type {HTMLElement | null} */ (document.elementFromPoint(c.x, c.y));
             // An HTML overlay above the canvas (the rotate card) takes a plain click. A canvas never does: the game's
             // own, or one an emulator lays over the page.
             if (el && el.tagName !== 'CANVAS' && el.click) el.click();

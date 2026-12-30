@@ -23,7 +23,7 @@ import {
     LANE_WIDTH, CAR_HIT_INSET, CAR_HIT_INSET_X, MIN_SPEED, SCROLL_MULTIPLIER,
     INTENSITY_DRIFT, INTENSITY_DECAY,
     CP_ROWS, CP_STRIPE_SZ, CHECKER_SZ, FINISH_INTERVAL, FINISH_ROWS,
-    CASH_PER_SECOND,
+    CASH_PER_SECOND, PART_LADDER, LEVEL4_PRICE, LEVEL4_PRICE_MERGED, PURSE_FOLD, PURSE_DIFF_MULT, TIP_CAP_FRAC,
     ROAD_THEMES, THEME_HOLD_MIN, THEME_HOLD_MAX, THEME_TRANSITION_RATE, THEME_KEYS, isAridFamily, coldAt, // biome rows carry their own family/dirt/bareOk — nothing keys on a theme INDEX or display name; coldAt = family × SEASON (is precip frozen here, now)
     ROAD_PATTERNS, PATTERN_NAMES, PATTERN_HOLD_MIN, PATTERN_HOLD_MAX,
     patternHw, car, raceLength,
@@ -156,14 +156,14 @@ function lsDel(k) { try { localStorage.removeItem(k); } catch (e) {} }
 // release is this". Bumped automatically by scripts/release.ps1 (npm run release) and
 // stamped faintly on the title screen, so a bug-report screenshot reveals the exact build.
 // Don't edit by hand; the release script rewrites this line by regex.
-const BUILD = 71;
+const BUILD = 72;
 
 // Semver — DERIVED, not authored here (ADR 054). The source of truth is package.json's
 // "version"; release.ps1 stamps it onto this line by regex at cut time, so editing it by
 // hand only creates a copy that goes stale. BUILD counts artifacts; VERSION is a decision:
 // MAJOR = a different game or saves break, MINOR = new player-visible content, PATCH =
 // fixes and tuning. Set package.json BEFORE cutting, not this.
-const VERSION = '0.63.1';
+const VERSION = '0.64.0';
 
 // Graphics quality (player-picked in the settings panel; buffered tiers apply LIVE).
 // Mobile is FILLRATE-bound, so the heavy WORLD renders into a low-res buffer that's
@@ -339,6 +339,36 @@ const newgripTune = { on: _qsp.get('newgrip') !== '0',   // DEFAULT since 2026-1
     dryRain: 0.025, drySnow: 0.012, drySand: 0.05,
     driveNeed: 0.85, brakeNeed: 0.9, vergeSlick: 0.5, vergeMin: 0.5, civSlow: 0.6, civCaution: 0.8, civCarry: 0.85, civEveryN: 8 };
 const _NG_DIRT = { grip: 0.82, wet: 1.25 };   // ?newroads=0 has no surface plan: its `dirt` channel reads as packed dirt
+// ⭐ ADR 300 (#303; the default since 2026-12-17, the owner's call after his drive; ?level4=0 = three levels): A LEVEL 4 FOR EVERY PART. Each of the five shop parts gets a fourth level at one
+// price (`price`), buyable once that part is at level 3. Each is its ladder step plus one effect levels 1 to 3 do not have:
+//   Tires         the ladder's step, and the weather's slick counts `slickK` in this car's grip (_tireSlickK)
+//   Handling      a double step (partSteps)
+//   Acceleration  a double step, and the pull reaches the top motor's (playerAccelTier is min(motor, level))
+//   Fuel Economy  the ladder's step only
+//   Armor         `armor` × damage taken, no pace lost until `dmgFree` damage (damageWear), `massMul` × the mass in a hit (massOf)
+// The season and its try-out grid only: THE LAW and endless keep three levels (level4On). Level 3 still covers the top
+// motor (motorShort). Rivals and cruisers read none of this. Live-tunable: __pixi.level4Tune.
+const PART_LEVELS = 3;   // the ladder every part has had since ADR 166
+const level4Tune = { on: _qsp.get('level4') !== '0', price: LEVEL4_PRICE, slickK: 0.5, armor: 0.07, dmgFree: 0.6, massMul: 1.3, double: { handling: 1, accel: 1 } };
+const PART_LOAD_MAX = level4Tune.on ? PART_LEVELS + 1 : PART_LEVELS;   // the most a saved level may be, and the try-out grid's ladder: fixed at load
+function level4On() { return level4Tune.on && !state.law && !state.endless; }
+function partMax() { return level4On() ? PART_LEVELS + 1 : PART_LEVELS; }
+function partSteps(k, lvl) { return lvl > PART_LEVELS && level4Tune.double[k] ? lvl + 1 : lvl; }   // the ladder steps a level is worth: 4 counts as 5 on a doubled part
+function _tireSlickK() { return (state.carUpgrades.grip | 0) > PART_LEVELS ? level4Tune.slickK : 1; }   // the player's tires alone
+// ⭐ ADR 301 (the default since 2026-12-18; ?onetires=0 is the old five-part shop): HANDLING FOLDS INTO TIRES. Owner, 2026-12-17, after driving
+// each alone: the two feel different, but the difference is not clear to a player — "it should be just 'turns better'", and
+// the part is named Tires. One level (`grip`) feeds both: the grip law as ever, and the steering terms Handling fed
+// (playerSteerLevel). Four parts in the shop, the board and the try-out grid; the motor asks for Tires and Acceleration
+// only; a save resumes with Tires at the higher of its two levels (mergeTires; its `handling` field is left as it was).
+// And a level 4 is a rare buy: one flat price (`price`, `?l4price=1800` tries another), set so a perfect season buys one or
+// two, three at the very most, and the player has to choose (game-logic's bestSeasonCash; the gate checks it). The first
+// plan, a price that rose with each level 4 bought, was dropped the same day: the owner found it unclear in the shop.
+const oneTiresTune = { on: _qsp.get('onetires') !== '0', price: Math.max(0, parseInt(_qsp.get('l4price'), 10)) || LEVEL4_PRICE_MERGED };
+const PART_KEYS = oneTiresTune.on ? ['grip', 'armor', 'fuel', 'accel'] : ['grip', 'handling', 'armor', 'fuel', 'accel'];   // the shop's parts, in the old shop's order
+function playerSteerLevel() { return (oneTiresTune.on ? state.carUpgrades.grip : state.carUpgrades.handling) | 0; }   // the level the steering terms read
+function mergeTires(u) { if (oneTiresTune.on && (u.handling | 0) > (u.grip | 0)) u.grip = u.handling | 0; return u; }   // a save from before: nothing bought is lost
+function level4Price() { return oneTiresTune.on ? oneTiresTune.price : level4Tune.price; }   // one price for every part's level 4
+function capParts(u, max = PART_LOAD_MAX) { for (const k of ['grip', 'handling', 'armor', 'fuel', 'accel']) if (u[k] > max) u[k] = max; return u; }   // a saved level 4, loaded under ?level4=0
 // ADR 232 slice 1 (DEFAULT ON since 2026-11-18, the owner's fold; ?surfstate=0 off): SURFACE STATE = SITE × SKY. The grip table gains a baked `soak` column (each
 // row's surface mix: how much of the rain slick turns it to mud), and the road shader draws the mud: an unpaved row darkens
 // toward wet soil and loses its grain and relief as the rain slick builds, and dries back exactly as the slick does. Mud's
@@ -1014,7 +1044,13 @@ const _deskHud = () => DESK_WINGS && _wingPx() > 0;   // Amendment 6: desktop wi
 // because the car models' default hangs off it.
 const _tiltDegPin = Number.isFinite(parseFloat(_qsp.get('tiltdeg'))) ? _tiltNum('tiltdeg', 35, 0, 89.5) : (_oneView && _qsp.get('view') !== '3d' && !VIEW3D ? 0 : null);
 // ADR 237 Amendment 9 (a trial, ?horizon=1): FAR looks at the horizon, so the sky and the far road are in a real view.
-const HORIZON = _qsp.get('horizon') === '1';
+// ADR 253 Amendment 19 (owner, 2026-12-28): ONE switch. `?farground=1` is the horizon view whole: the low camera that shows
+// the horizon AND everything drawn past the loaded road. `?horizon=1` is kept as another spelling of it.
+const FAR_GROUND = _qsp.get('farground') === '1' || _qsp.get('horizon') === '1';
+const HORIZON = FAR_GROUND;
+// ADR 253 Amendment 16 (#226): the horizon's hills are shaded by height (haze at the foot, a blue-grey at the crest) with soft
+// edges, so the far ground, the hills and the sky run into one another. `?softhz=0` = the two flat grey ridges, as before.
+const HZ_SOFT = _qsp.get('softhz') !== '0', HZ_LAND = 0.3;
 // #227, ADR 237 Amendment 10 (owner, 2026-11-23): NO HORIZON. "Cut off the view before we get to the far view we have not completed (and do not
 // yet want to render at all)." Every view - CLOSE, MEDIUM, FAR and DYNAMIC's sweep - ends at the loaded road: the lens is
 // capped so the pitch plus half the lens stays NOHZ_MARGIN short of the horizon (else no zoom can put the ring head at the
@@ -1027,7 +1063,7 @@ const _tiltFovCap = (fov, deg) => (NO_HORIZON && deg > 0 ? Math.min(fov, 2 * Mat
 // The buffer below is then sized for the sliders' whole range, so it costs more pixels than the shipped camera — a tuning tool.
 const UI3D = _qsp.get('3dui') === '1', UI3D_LO = 20, UI3D_HI = 60;
 // ADR 253 (a trial, ?farground=1): past the buffer the far ground wears the verge look in view, world-anchored and mipmapped.
-const FAR_GROUND = _qsp.get('farground') === '1';
+const FAR_FETCH = FAR_GROUND || _qsp.get('farfetch') === '1';   // ADR 253 Amendment 15 (#328): the camera's shader reads the far ground's look only when there is one (`?farfetch=1` = it reads it regardless, as before)
 const FAR_SEA = FAR_GROUND && _qsp.get('farsea') !== '0';   // ADR 253 Amendment 7: the sea carries on past the loaded road (`?farsea=0` = it stops there, as before)
 const FAR_SEA_OUT = 60000;   // world px the far sea runs out from its waterline: past any view's edge
 const _farModelQ = parseInt(_qsp.get('farmodel') || '', 10);
@@ -1035,7 +1071,24 @@ const FAR_MODEL = Number.isFinite(_farModelQ) ? Math.max(0, Math.min(6000, _farM
 const FAR_CARD = FAR_GROUND && _qsp.get('farcar') !== 'box';   // ADR 253 Amendment 8: a far car is a card of its model's rear (`?farcar=box` = Amendment 3's boxes)
 // #226 (docs/far-view-plan.md): the far view's three zones. Row heights on screen, logical px per world row, where the far
 // zone's haze starts (a quarter device px is about 0.15 logical) and is whole (1/100 device px is about 0.006; 0.03 at detail level 1).
-const FAR_Q = 0.15, FAR_H = 0.006, FAR_H_LOW = 0.03;
+// ADR 253 Amendment 17: past the loaded road the far road keeps its dirt fringe (fading out by FAR_EDGE_ROWS) and its two
+// edges are one px soft. `?faredge=0` = a bare hard-edged strip, as before.
+const FAR_EDGE = FAR_GROUND && _qsp.get('faredge') !== '0', FAR_EDGE_ROWS = 900, _tfeRows = new Float32Array(160 * 4);
+// ADR 253 Amendment 20 (owner, 2026-12-28: "objects gracefully fading into the distance"), each with its own switch:
+// · FAR_VERGE (`?farverge=0`): the ground's strips beside the road (ADR 297) carry on past the loaded road, gone by FAR_VERGE_ROWS.
+// · FAR_STOPS (`?farstops=0`): a pit or gas stop past the loaded road is its lane as a strip and its sign as a small board.
+// · FAR_FADE (`?farfade=0`): the far road thins out before its end, far cars are gone before the haze is whole, and a
+//   pickup fades in over its first FAR_ITEM_ROWS rows instead of appearing at the loaded road's end.
+// · FAR_PATCH (`?farpatch=N`, 0 = off): the far land is broken into large soft patches, so it is not one flat colour.
+const FAR_VERGE = FAR_EDGE && _qsp.get('farverge') !== '0', FAR_VERGE_ROWS = 2600, _fvFac = new Float32Array(48);
+const FAR_STOPS = FAR_GROUND && _qsp.get('farstops') !== '0';
+const FAR_FADE = FAR_GROUND && _qsp.get('farfade') !== '0', FAR_ITEM_ROWS = 260;
+const FAR_PATCH = FAR_GROUND ? (() => { const n = parseFloat(_qsp.get('farpatch') ?? ''); return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0.2; })() : 0;
+// Amendment 22: where the haze is whole, as a row's height on screen (px). 0.006 put it 1,485 rows past the loaded road, nearer
+// than the real road is still plain to see when it is drawn that far (the deep reference, `?carrow=3000`); 0.0015 is twice as far.
+const FAR_H = (() => { const n = parseFloat(_qsp.get('farh') ?? ''); return Number.isFinite(n) ? Math.max(0.0003, Math.min(0.03, n)) : FAR_FADE ? 0.0015 : 0.006; })();
+let _grassFarGain = 0;   // the gain the ground table was last drawn at (_grassFarRGB's)
+const FAR_Q = 0.15, FAR_H_LOW = 0.03;
 // The far zone's detail level: 3 = all (masses too), 2 = textured road, junctions, boxes, night lights, 1 = the plain ribbon,
 // cars as flat patches, no masses or lights, the haze pulled in. Follows the live graphics tier (so AUTO's walk sheds it);
 // ?fardetail=1..3 pins it.
@@ -1085,6 +1138,7 @@ const tiltTune = {
     models: _qsp.get('tiltmodels') !== '0' && _tiltDegPin !== 0,   // ADR 238 (#190): cars as 3D models — CC0 models wearing the sprites' markings. DEFAULT ON under a pitch since 2026-11-18 (the owner, ADR 242: drawn in front of the buffer, so a lower resolution never softens them); ?tiltmodels=0 = the raised sprites. Never at 0°, where the cars are flat (ADR 241's copies)
     slices: Math.round(_tiltNum('tiltslices', 8, 0, 16)),
     flatwork: _qsp.get('flatwork') !== '0',   // ADR 256 (#260), FOLDED 2026-11-25 (`?flatwork=0` = old): under the models, no height march when nothing stands up, cash stands as a billboard, no car-light quads
+    dayskip: _qsp.get('dayskip') !== '0',     // ADR 256 Amendment 2 (#324; `?dayskip=0` = old): under the models the day pass does not walk the cars (_cnPush would turn every one away)
     modelHaz: _qsp.get('modelhaz') !== '0',   // ADR 257 Amendment: a modelled car's hazards and turn signal blink in its own tail lamps, day and night, and the flat amber bulbs are not drawn under it (`?modelhaz=0` = the bulbs on the road, as before)
     selfLit: _qsp.get('selflit') === '1',   // ADR 257 note (FOLDED 2026-12-05): your own model takes the light any other car out of the beam takes. `?selflit=1` = the old look: your car stands at the root of its own beam and takes the beam's full light.
     angular: _qsp.get('angular') !== '0',   // ADR 272 Amendment 9 (FOLDED 2026-12-05, default; ?angular=0 = the smooth `racer2`): every racer wears the angular cut (`racerAng` in models/newcars.json: flat planes, hard facets, 992 triangles)
@@ -1140,6 +1194,7 @@ function _s30Want() { return S30_PIN || (_s30Gov && _gfxMode === 'auto'); }
 function _s30Live() { return S30 && _s30Want() && app.ticker.started; }
 const W30_ROAD = WORLD30 && _qsp.get('w30road') !== '0';   // slice 2: a kept frame skips the road's own draw too (`?w30road=0` = slice 1 alone)
 const W30_LIFT = WORLD30 && _qsp.get('w30lift') !== '0';   // slice 3: what follows a car on the ground is drawn in front of the buffer (`?w30lift=0` = in the buffer, as slices 1 and 2 left it)
+const boxLiftTune = { on: tiltTune.on && !DIRECT2D && _qsp.get('boxlift') !== '0' };   // ADR 263 Amendment 2 (#348): the start box round your car takes slice 3's path at every rate, so it keeps the screen's resolution when the buffer's drops (`?boxlift=0` = in the buffer except at half rate)
 const W30_LIGHT = WORLD30 && _qsp.get('w30light') !== '0';   // slice 4: on a kept frame the camera's shader moves the lamp pools back to where the lights are (`?w30light=0` = they slide with the road)
 const _w30 = { prev: false, skip: false, n: 0, s: 0, px: 0, has: false, skips: 0, dt: 0, held: false, wy: NaN, roadHeld: 0 };   // this frame keeps the last buffer · frame parity · the scroll and pan it was drawn at
 // ADR 241 (#191) — CARS AT SCREEN RESOLUTION. DEFAULT ON since 2026-11-18 (the owner's fold); ?carsfull=0 = the cars in
@@ -1178,7 +1233,12 @@ function _cfNote(x, y) { if (_cfWorld && _cfN < CF_CAP) { _cfXY[_cfN * 2] = x; _
 function _cfCopyAt(x, y) { for (let i = 0; i < _cfN; i++) if (_cfXY[i * 2] === x && _cfXY[i * 2 + 1] === y) return true; return false; }
 const _aboveMul = (l) => !!l.parent && (l.parent === _reflectiveOverlay || l.parent === _cfWorld);   // in the overlay above the night multiply, lifted or not
 const TILT_MARGIN = 24;                          // rows kept between the far view and the ring head (row 0), whose fresh rows pop in
-const TILT_AHEAD = SIM_CAR_ROW - TILT_MARGIN;    // rows of road the ring holds ahead of the car — the far limit of any camera
+// ADR 253 Amendment 22, a tuning tool (`?tiltahead=N`, with `?carrow=`): the camera uses only N of the ring's rows ahead of
+// the car, so the far view's stand-ins start FAR_CUT rows inside the loaded road. One race can then be drawn twice from the
+// same frames: the real road to the ring's end, and the stand-ins from the normal distance. Absent, FAR_CUT is 0.
+const _tiltAheadQ = parseInt(_qsp.get('tiltahead') || '', 10);
+const TILT_AHEAD = Number.isFinite(_tiltAheadQ) ? Math.max(300, Math.min(SIM_CAR_ROW - TILT_MARGIN, _tiltAheadQ)) : SIM_CAR_ROW - TILT_MARGIN;
+const FAR_CUT = SIM_CAR_ROW - TILT_MARGIN - TILT_AHEAD;    // rows of road the ring holds ahead of the car — the far limit of any camera
 const TILT_HMAX = 64;                            // world px that a full-alpha texel of the height buffer means
 // Slice 4: what stands up beside the cars, world px (12.2 px to the metre; × ?tiltobj, capped at carH). A jersey or water
 // barrier is ~0.8 m; a fuel can and a pile of cash get enough to lift off the road without becoming furniture.
@@ -3259,7 +3319,7 @@ function stepIntensity() {
         // The director owns intensity in endless: ease toward its heat-driven target, with a
         // floor that relaxes during RELIEF so late-game calm still reads as genuine calm.
         const floor = state.dirIntensityFloor ?? 0.1;
-        state.intensity += ((state.dirIntensityTarget ?? 0.15) - state.intensity) * 0.08;
+        state.intensity += ((state.dirIntensityTarget ?? 0.15) - state.intensity) * 0.08;   // frame-rate-ok: once per generated row (stepIntensity runs from the row builder), not per frame
         state.intensity = Math.max(floor, Math.min(1, state.intensity));
         return;
     }
@@ -5481,7 +5541,23 @@ roadRibbonLayer.label = 'roadRibbonLayer'; roadDetailLayer.label = 'roadDetailLa
 // or blended; the glow's are handled in _obRefl. _obSet is live (__pixi.oneBuild) for the A/B — on a page booted with the
 // flag; flag off at boot, nothing here runs. _sv / _svFlush (step 1) are by renderRivals.
 const ONEBUILD = _qsp.get('onebuild') !== '0';   // DEFAULT ON since 2026-11-13 (ADR 231 Amendment 4, the owner's fold); ?onebuild=0 = the old single render group
+// #319 (ADR 231 Amendment 7): the dash and the name tags too. A bitmap text whose string changes, like any redrawn Graphics,
+// rebuilds its group's whole draw list, and the dash's group was the stage: the mph digits alone rebuilt it on 16% of frames.
+// ?hudgroups=0 = the dash and the tags stay in the stage's group.
+const HUD_GROUPS = ONEBUILD && _qsp.get('hudgroups') !== '0';
 let _obOn = ONEBUILD;
+// #320 (ADR 231 Amendment 8): the 3D front layers too. Each keeps a pool and shows and hides its slots as cars, lamps,
+// signs and smoke come and go, and each flip rebuilt the stage's list (what was left of its rebuilds after #319). The
+// layers are made on first use, long after _obSet first runs, so each registers here when it is made.
+// ?frontgroups=0 = they stay in the stage's group.
+const FRONT_GROUPS = ONEBUILD && _qsp.get('frontgroups') !== '0';
+const _obFrontList = [];
+function _obFront(c) {
+    if (!FRONT_GROUPS) return c;
+    _obFrontList.push(c);
+    if (_obOn) c.enableRenderGroup();
+    return c;
+}
 // ⚠ A live toggle must re-dirty each root's colour: Pixi leaves the descendants' inherited alpha/tint as they were inside
 // the group (relative to it) when the group dissolves, and the night glow's strips then drew at alpha 1 (_obDirty).
 const _obDirty = (c) => { const a = c.alpha; c.alpha = a + 0.5; c.alpha = a; };
@@ -5494,8 +5570,12 @@ function _obSet(on) {
     // touchUiLayer (1-HAND's Graphics, redrawn every frame, and its pooled labels).
     for (const c of [roadGrassLayer, roadDetailLayer, _mkDetailBox, hazardLayer, progressRadar, radarMarks,
         trafficLayer, carShadowLayer, _carLitLayer, _lampGlowLayer, _lampSolidLayer, _ioItemLayer, _ioSignLayer,
-        padLayer, touchUiLayer]) {
+        padLayer, touchUiLayer, HUD_GROUPS ? gHud : null, HUD_GROUPS ? gTopBar : null, HUD_GROUPS ? rivalTagsLayer : null]) {
         if (!c) continue;
+        if (_obOn && !c.isRenderGroup) { c.enableRenderGroup(); _obDirty(c); }
+        else if (!_obOn && c.isRenderGroup) { c.disableRenderGroup(); _obDirty(c); }
+    }
+    for (const c of _obFrontList) {   // #320
         if (_obOn && !c.isRenderGroup) { c.enableRenderGroup(); _obDirty(c); }
         else if (!_obOn && c.isRenderGroup) { c.disableRenderGroup(); _obDirty(c); }
     }
@@ -7099,7 +7179,8 @@ function _stepExitBarriers(scrollPx) {
     const e = _exPlan, X = exitLook;
     if (!e || e.bars) return;
     const uW = _exCopU() - X.waterBefore, topWy = roadAt(0).wy;
-    if (topWy < e.wyB + X.limitScan + 40) return;                     // the closure's rows are not all in the ring yet
+    const scan = X.limitScan + 3 * VERGE_WIDE;   // ADR 306: a wall further out is met further up the ramp (about 2.2 rows a px)
+    if (topWy < e.wyB + scan + 40) return;                   // the closure's rows are not all in the ring yet
     e.bars = true;
     if (topWy - e.wyB >= MAX_GAME_ROWS - 40) return;                  // already behind the window
     const mass = contactTune.massPlayer * X.barMass, LW = LANE_WIDTH, t = X.barThick / 2;
@@ -7116,7 +7197,7 @@ function _stepExitBarriers(scrollPx) {
     // THE SECOND WALL: concrete, across the ramp again where its outer edge reaches the game's right-hand limit, so a car
     // that got past the first wall meets a barrier it can see before the invisible one.
     let uLo = -1;
-    for (let u = uW + 40; u <= X.limitScan; u += 4) if (_exRampAt(rowY(u)).rl + LW + X.wallOver > _exRampAt(rowY(u)).lim) { uLo = u; break; }
+    for (let u = uW + 40; u <= scan; u += 4) if (_exRampAt(rowY(u)).rl + LW + X.wallOver > _exRampAt(rowY(u)).lim) { uLo = u; break; }
     if (uLo < 0) return;
     {
         const y = rowY(uLo), R = _exRampAt(y), a = Math.atan2(R.d, 1);
@@ -8243,7 +8324,7 @@ function _vergeActive(bgW) {
 function _drawVerge(on, bgL, wTop, wEnd) {
     if (!on) { if (_vergeMesh) _vergeMesh.visible = false; return; }
     const mesh = _vergeMesh;
-    mesh.visible = true;
+    mesh.visible = !_gvDrawn;   // #327: not where the ground's mesh drew the look itself
     mesh.x = bgL; mesh.y = 0;
     const wyTop = roadAt(wTop).wy, wyBot = roadAt(wEnd - 1).wy;
     let a, b, yB = -1e6, one = 1;
@@ -8273,6 +8354,7 @@ function _drawVerge(on, bgL, wTop, wEnd) {
     u[2] = vergeLookTune.strength; u[3] = vergeLookTune.colour;
     h[0] = yB; h[3] = one || tA === tB ? 1 : 0;
     g.update();
+    if (_gvDrawn) _gvSync(tA, tB, u, h);
 }
 
 // ---- Announcements + surface wear flags (ADR 039) -------------------------
@@ -9346,7 +9428,7 @@ function _prewarmCrossing() {
 // view's shaders wait for the 3D finish (owner, 2026-11-24). `?warmall=0` = the lazy path (the A/B).
 const WARM_ALL = _qsp.get('warmall') !== '0';
 const _warmJobs = [
-    () => [_bandShaderGet(), _shoreShaderGet(), _trailShaderGet(), rutTune.on ? _rutShaderGet() : null, _mkShader(false),
+    () => [_bandShaderGet(), _shoreShaderGet(), _trailShaderGet(), rutTune.on ? _rutShaderGet() : null, SHARP_MARKS ? _smTrailGet() : null, SHARP_MARKS && rutTune.on ? _smRutGet() : null, _mkShader(false),
         _reflBeamUniforms ? _mkShader(true) : null, _ogShader, _ogReliefShader, _stockShader].map(_warmQuad),
     () => [_warmQuad(_nmQuadShader), _cnAlb && _cnNrm ? _warmQuad(_cnShaderGet()) : null,
         _warmQuad(Shader.from({ gl: { vertex: QB_VERT, fragment: QB_FRAG }, resources: { uTex: Texture.WHITE.source } })),   // one program for every lamp / cone / tail batch
@@ -11070,6 +11152,36 @@ const GCOL_FRAG = `#version 300 es
     uniform float uGain;
     out vec4 fragColor;
     void main() { fragColor = vec4(min(texture(uCols, vUV).rgb * uGain, vec3(1.0)), 1.0); }`;
+// ADR 297 Amendment 2026-12-27 (#327, default; ?groundverge=0 = the two passes): THE COLUMN MESH DRAWS THE VERGE LOOK TOO. The ground and the verge
+// were two full-buffer passes, the second multiplying the first (dst × 2·src). Here the mesh's fragment shader reads the
+// ground, works out the verge's ratio with VERGE_FRAG's own text, and writes the product; the verge quad is not drawn.
+// vPos is the quad's local px: the mesh's own place in the layer (uOff) plus the vertex. The product is the blend's own sum
+// (dst × src + src × dst, src clamped), but the ground is no longer rounded to 8 bits between the two, so a pixel can
+// land one level of 255 off the two-pass picture (rounding the ground first was tried: more pixels two levels off).
+// One group for every chunk: uOff from _gTabDraw, uV and uH copied from the verge shader's by _drawVerge.
+const gvTune = { on: _qsp.get('groundverge') !== '0' };
+const GV_VERT = GCOL_VERT.replace('out vec2 vUV;', 'out vec2 vUV; out vec2 vPos; uniform vec4 uOff;').replace('vUV = aUV;', 'vUV = aUV; vPos = aPosition + uOff.xy;');
+const GV_FRAG = '#version 300 es\n' + VERGE_FRAG.replace('void main() {', 'in vec2 vUV; uniform sampler2D uCols; uniform float uGain; out vec4 gvColor;\n    void main() {')
+    .replace('gl_FragColor = vec4(r * 0.5, 1.0);', `vec3 g = min(texture(uCols, vUV).rgb * uGain, vec3(1.0));
+        gvColor = vec4(g * 2.0 * clamp(r * 0.5, 0.0, 1.0), 1.0);`);
+const _gvU = new UniformGroup({ uOff: { value: new Float32Array(4), type: 'vec4<f32>' }, uV: { value: new Float32Array([0, 0, 1, 0]), type: 'vec4<f32>' }, uH: { value: new Float32Array([-1e6, VERGE_TR, 26, 1]), type: 'vec4<f32>' } });
+let _gvDrawn = false;   // this frame's ground carried the verge look: the verge quad stays out
+function _gvShader(T, q) {
+    const look = (_vergeA || Texture.WHITE).source;
+    q.gvA = q.gvB = null;   // the frame's two looks are bound by _gvSync
+    return (q.shGV = Shader.from({ gl: { vertex: GV_VERT, fragment: GV_FRAG }, resources: { uCols: q.src, gcol: T.colU, uLookA: look, uLookB: look, gv: _gvU } }));
+}
+// _drawVerge's call, once it knows the frame's two looks and has written the verge shader's uniforms.
+function _gvSync(tA, tB, u, h) {
+    const U = _gvU.uniforms;
+    for (let i = 0; i < 4; i++) { U.uV[i] = u[i]; U.uH[i] = h[i]; }
+    _gvU.update();
+    for (const q of _gTab.cols) {
+        if (!q.shGV || !q.mesh.visible) continue;
+        if (q.gvA !== tA) { q.shGV.resources.uLookA = tA.source; q.gvA = tA; }
+        if (q.gvB !== tB) { q.shGV.resources.uLookB = tB.source; q.gvB = tB; }
+    }
+}
 function* _gColBuild(T, rowAt, snap, R, rt) {
     const G = groundStripTune, C = G.cols, W = 2 * C, OUT = (C - 1) * G.step, P = T.plan.places;
     const seed = (state.worldSeed ^ Math.imul(state.raceNumber | 0, 0x9E3779B9)) | 0, jx = _jxLine;
@@ -11106,10 +11218,12 @@ function* _gColBuild(T, rowAt, snap, R, rt) {
         const box = new Container();   // a throwaway parent: rendered as the root it would stay a render group of its own
         box.addChild(mesh);
         R.render({ container: box, target: rt, clear: false });   // upload and compile under the load
+        const q = { c, mesh, shader, src, shGV: null, gvA: null, gvB: null };
+        if (gvTune.on) { mesh.shader = _gvShader(T, q); R.render({ container: box, target: rt, clear: false }); mesh.shader = shader; }   // #327: and the merged one
         mesh.visible = false;
         roadGrassLayer.addChildAt(mesh, 0);
         box.destroy();
-        T.cols.push({ c, mesh, shader, src });
+        T.cols.push(q);
         T.colMs += performance.now() - t0;
         yield;
     }
@@ -11118,19 +11232,22 @@ function* _gColBuild(T, rowAt, snap, R, rt) {
 function _gTabFree() {
     if (!_gTab) return;
     for (const c of _gTab.chunks) { if (c.spr.parent) c.spr.parent.removeChild(c.spr); c.spr.destroy({ texture: true, textureSource: true }); }
-    for (const c of _gTab.cols) { if (c.mesh.parent) c.mesh.parent.removeChild(c.mesh); const g = c.mesh.geometry; c.mesh.destroy(); g.destroy(true); c.shader.destroy(); c.src.destroy(); }
+    for (const c of _gTab.cols) { if (c.mesh.parent) c.mesh.parent.removeChild(c.mesh); const g = c.mesh.geometry; c.mesh.destroy(); g.destroy(true); c.shader.destroy(); if (c.shGV) c.shGV.destroy(); c.src.destroy(); }
     _gTab = null;
 }
 // The frame's ground from the table, in roadGrassLayer's kept space (x 0 = bgL). False = the window is past the table: the
 // bands draw as before. Also writes the 3D far ground's colour (ADR 253 Amendment 1) from the table at the window top.
-function _gTabDraw(wTop, wEnd, bgW, gain, worldX) {   // worldX: the road's own x in this layer (ADR 297's mesh stands in the world, the bands on the screen)
+function _gTabDraw(wTop, wEnd, bgW, gain, worldX, vOn) {   // worldX: the road's own x in this layer (ADR 297's mesh stands in the world, the bands on the screen); vOn: a verge look draws this frame
     const T = _gTab, top = roadAt(0).wy, wyTop = top - wTop;
     if (wyTop > (T.n - 1) * MESH_V) return false;
     if (T.colOn) {
         if (gain !== T.colGain) { T.colU.uniforms.uGain = T.colGain = gain; T.colU.update(); }
+        const gv = _gvDrawn = gvTune.on && !!vOn;   // #327: the mesh carries the verge look
+        if (gv) { const o = _gvU.uniforms.uOff; o[0] = worldX; o[1] = top; }
         for (const q of T.cols) {
             const c = q.c, y = top - c.hi * MESH_V, on = y < wEnd && y + (c.m - 1) * MESH_V > wTop;
             if (on) { if (q.mesh.y !== top) q.mesh.y = top; if (q.mesh.x !== worldX) q.mesh.x = worldX; }
+            if (on && (gv || q.shGV)) { const sh = gv ? q.shGV || _gvShader(T, q) : q.shader; if (q.mesh.shader !== sh) q.mesh.shader = sh; }
             if (q.mesh.visible !== on) q.mesh.visible = on;
             if (c.spr.visible) c.spr.visible = false;
         }
@@ -11148,7 +11265,7 @@ function _gTabDraw(wTop, wEnd, bgW, gain, worldX) {   // worldX: the road's own 
     }
     const f = Math.max(0, Math.min(T.n - 1, wyTop / MESH_V)), s0 = Math.floor(f), s1 = Math.min(T.n - 1, s0 + 1), k = f - s0, rgb = T.rgb;
     for (let i = 0; i < 3; i++) _grassFarRGB[i] = Math.max(0, Math.min(255, (rgb[s0 * 3 + i] + (rgb[s1 * 3 + i] - rgb[s0 * 3 + i]) * k) * gain)) / 255;
-    _grassFarRGB[3] = 1;
+    _grassFarRGB[3] = 1; _grassFarGain = gain;
     T.used++;
     return true;
 }
@@ -11646,6 +11763,25 @@ const GLOW_BAKE = ROADBAKE && _qsp.get('bakeglow') !== '0';   // default on sinc
 const bakeGlowTune = { cpSecs: 50, skip: 0.1 };   // seconds a checkpoint's length is taken to last, and the share of the race's start whose light alone does not pay for a bake
 const glowBakeStat = { skip: '', blocks: 0, quads: 0, rects: 0, mb: 0, paintMs: 0, uploadMs: 0, frames: 0, shown: 0, forceLive: false, dead: '' };
 let _roadBake = null;   // { genome, plan, endWy, snap: t per wy, blocks: [{ top, bot, mesh }] }
+// #318: the bake's uploads. Pixi's render() makes its root a render group for good, so a block rendered as the root kept a
+// draw list, a transform pass and a place in every render's walk for the whole race: 123 of them (35 surface blocks, 44
+// detail blocks, 44 strips). A throwaway parent takes the group instead, as the cut tab, the glow and the ground columns
+// already do. ?bakegroups=0 = each object rendered as the root (the old path).
+const BAKE_GROUPS = _qsp.get('bakegroups') !== '0';
+function _bakeUpload(R, rt, a, b) {
+    if (!BAKE_GROUPS) {
+        R.render({ container: a, target: rt, clear: false });
+        if (b) R.render({ container: b, target: rt, clear: false });
+        return;
+    }
+    const box = new Container();
+    box.addChild(a);
+    if (b) box.addChild(b);
+    R.render({ container: box, target: rt, clear: false });
+    box.removeChild(a);
+    if (b) box.removeChild(b);
+    box.destroy();
+}
 let _bakeShader = null, _bakeU = null, _bakeShaderRl = null;
 // #255 slice 2: `og` = the fringe variant (ADR 220's aGrow / aEdge, plus ADR 232's mud and carry varyings), for the fringe shaders.
 // #255 slice 3: `rl` = with ROAD LIGHTING's vertex half (ADR 222: the camber and the lip's side), as _surfAaVert's.
@@ -11983,7 +12119,7 @@ function* _roadBakeGen(g, plan, wy0) {
         const gTab = GROUND_BAKE && _gTabOn();
         const rows = new Array(lastWy + 1);   // each row built once, shared by the ground's columns, the surface and the detail (wy < 0 = the prefill's row 0)
         const rowAt = (wy) => wy <= 0 ? saveRing[wy0] : wy <= wy0 ? saveRing[wy0 - wy] : rows[wy] || (rows[wy] = _raceRowAt(wy, snap[wy], g));
-        if (GROUND_COLS && gTab && plan.places.some((p) => GROUND_STRIPS[ROAD_THEMES[p.idx].id])) for (const s = _gColBuild(_gTab, rowAt, snap, R, rt); !s.next().done;) { yield; tk = now(); if (!alive()) return; }   // ADR 297
+        if (GROUND_COLS && gTab && (gvTune.on || plan.places.some((p) => GROUND_STRIPS[ROAD_THEMES[p.idx].id]))) for (const s = _gColBuild(_gTab, rowAt, snap, R, rt); !s.next().done;) { yield; tk = now(); if (!alive()) return; }   // ADR 297
         if (CUT_TAB) {   // ADR 295: the race's crossings, uploaded (and their shader compiled) under the load
             _cutTabBuild(g, plan, lastWy);
             if (_cutTab && _cutTab.list.length) {
@@ -12048,7 +12184,7 @@ function* _roadBakeGen(g, plan, wy0) {
                 geo.addAttribute('aEdge', { buffer: sh, format: 'unorm8x4', stride: SW_STRIDE, offset: 8 });
             }
             const mesh = new Mesh({ geometry: geo, shader: _bakeShader });
-            R.render({ container: mesh, target: rt, clear: false });   // upload now, so the GPU has it before GO
+            _bakeUpload(R, rt, mesh, null);   // upload now, so the GPU has it before GO
             mesh.visible = false;
             blocks.push({ top, bot, mesh });
             verts += f.pos.length / 2;
@@ -12089,8 +12225,7 @@ function* _roadBakeGen(g, plan, wy0) {
             dblocks.push({ top, len: DBLOCK, g: gr, strip });
             dIns += gr.context.instructions.length; dQuads += gr._mk ? gr._mk.n : 0;
             lap('dPaint'); yield; tk = now(); if (!alive()) return;   // 3e: the paint and the upload are separate steps
-            R.render({ container: gr, target: rt, clear: false });   // tessellate + upload this block now, before GO
-            if (strip) R.render({ container: strip, target: rt, clear: false });
+            _bakeUpload(R, rt, gr, strip);   // tessellate + upload this block now, before GO
             { const _gl = /** @type {any} */ (R).gl; if (_gl && _gl.finish) _gl.finish(); }
             dl.addChild(gr);
             if (strip) dStrips.addChild(strip);
@@ -12411,7 +12546,8 @@ function renderRoad() {
     // ADR 253 Amendment 1: the ground's colour as drawn at the window's far end (band × gain × ground tint), for the 3D far ground to carry on in
     _grassFarRGB[0] = Math.max(0, Math.min(255, bandG[0] * gGain * _gR)) / 255; _grassFarRGB[1] = Math.max(0, Math.min(255, bandG[1] * gGain * _gG)) / 255; _grassFarRGB[2] = Math.max(0, Math.min(255, bandG[2] * gGain * _gB)) / 255; _grassFarRGB[3] = 1;
     // ADR 293 (?groundbake=0 = off): the race's table draws the ground; the band scan below is the fallback (no table, or past it).
-    const gTabDrawn = GROUND_BAKE && gKeep && BAND_SPR && _gTabOn() && _gTabDraw(wTop, wEnd, bgW, gGain, ox - bgL);
+    _gvDrawn = false;
+    const gTabDrawn = GROUND_BAKE && gKeep && BAND_SPR && _gTabOn() && _gTabDraw(wTop, wEnd, bgW, gGain, ox - bgL, vTex);
     if (gTabDrawn) { for (const sp of _gBandSpr) if (sp.visible) sp.visible = false; }
     else {
         if (GROUND_BAKE) _gTabHide();
@@ -13449,6 +13585,15 @@ const grassTune = { softDepth: GRASS_SOFT_DEPTH, tireDepth: GRASS_TIRE_DEPTH,
                     // grows super-linearly above it — the "esp when you exceed it" half.
                     overMul: 0.18 };
 window.__grass = grassTune; // also pokeable from the console
+// ADR 306 (#317, `?vergewide=1`, off by default): A WIDER VERGE TO DRIVE ON. Every zone moves the same distance out
+// (40 px, about a car's width; `?vergewide=N` tries N px), so the wall's ramp and the damage ramp keep their shape and
+// only the drivable band grows. Nothing more is drawn: the ground already covers the frame. What was sized to the old
+// wall follows it: the exit's search for its concrete wall (_stepExitBarriers) and the ground voice's zones.
+const VERGE_WIDE = (() => { const q = _qsp.get('vergewide'), n = +q; return q == null || !(n > 0) ? 0 : n > 1 ? Math.min(200, n) : 40; })();
+if (VERGE_WIDE) {
+    grassTune.softDepth += VERGE_WIDE; grassTune.dmgDepth += VERGE_WIDE; grassTune.clamp += VERGE_WIDE;
+    groundVoiceTune.soft += VERGE_WIDE; groundVoiceTune.wall += VERGE_WIDE;
+}
 // ── ONE OFF-ROAD MODEL FOR EVERY CAR (owner's rule, 2026-08-18: "something that affects one car should, as a
 // rule, affect all cars the same — few exceptions") ───────────────────────────────────────────────────────
 // The player's two-zone grass model above IS the model. Player, player-bot, rivals, cops, civilians and THE
@@ -13616,9 +13761,9 @@ function _gripTabNow() {
 // The traction of the road row a car is on. Flag off: the row's theme snapshot × weather, exactly as ever. Under
 // ?newgrip=1 with a plan: the baked table at the row's world-y × the global weather. With no plan (Road Trip, the lab,
 // ?newroads=0): the row's own theme snapshot, its `dirt` channel read as packed dirt.
-function _tractionRow(seg) {
-    if (!newgripTune.on) return traction(seg.t.grip, state.slick || 0);
-    const T = _gripTabNow(), sl = TABCHK ? _slickOn(seg, T) : _slickAt(seg);   // #286: one grip read checks the table once
+function _tractionRow(seg, k = 1) {   // k (ADR 300): how much of the weather's slick this car's tires feel; 1 for every car but a player on level 4 tires
+    if (!newgripTune.on) return traction(seg.t.grip, (state.slick || 0) * k);
+    const T = _gripTabNow(), sl = (TABCHK ? _slickOn(seg, T) : _slickAt(seg)) * k;   // #286: one grip read checks the table once
     if (T) { const i = _gtIdx(T, seg.wy); return tractionSurf(T.dry[i], 1, T.wet[i], sl); }
     const t = seg.t, d = t.dirt || 0;
     return tractionSurf(t.grip, 1 + (_NG_DIRT.grip - 1) * d, 1 + (_NG_DIRT.wet - 1) * d, sl);
@@ -13961,6 +14106,7 @@ function _destroyActorGfx(o) {
     if (o._tPool) { o._tPool.destroy(); o._tPool = null; }     // …or the ground's pool and pulse (ADR 223)
     if (o._tPulse) { o._tPulse.destroy(); o._tPulse = null; }
     if (o._barLbl) { o._barLbl.destroy(); o._barLbl = null; }  // …and ?mood=2's bar labels
+    if (o._chev) { o._chev.destroy(); o._chev = null; }   // …and the tag's chevron
     if (o._sp) { o._sp.destroy({ children: true }); o._sp = null; }   // …and WORDS' speech bubble (ADR 114) — left out, a line said as the field was released stayed up in rivalTagsLayer into the next run (#104)
 }
 
@@ -14070,7 +14216,7 @@ function damageWearOf(dmg, free = DMG_FREE, pow = 2) {
     const w = (dmg - free) / (1 - free);
     return w <= 0 ? 0 : (pow === 2 ? w * w : Math.pow(w, pow)); // 0 through the deadzone, then the shaped ramp to 1.0 at a wreck
 }
-function damageWear() { return damageWearOf(state.damage); } // player's live wear (rivals reuse damageWearOf for their own health)
+function damageWear() { return damageWearOf(state.damage, (state.carUpgrades.armor | 0) > PART_LEVELS ? level4Tune.dmgFree : DMG_FREE); } // player's live wear (rivals reuse damageWearOf for their own health); ADR 300: a level 4 cage keeps its pace until dmgFree
 
 // Armor scales ALL incoming damage (grass body-wear + collisions + cop rams). A TABLE, not a formula:
 // stock 0.6, then three plates tapering toward the engine's 0.10 floor (armor is THE cop counter + the
@@ -14086,8 +14232,10 @@ function armorMultOf(lvl) { return armorMult[Math.max(0, Math.min(armorMult.leng
 // without a second rule to keep in sync. See lawTune.cruiserArmorMult: intrinsic at 0 pips, stacking.
 function armorDmgMult() {
     const tbl = state.law ? lawTune.cruiserArmorMult : armorMult;   // the cruiser rides its OWN curve — see lawTune.cruiserArmorMult
-    return state.law ? tbl[Math.max(0, Math.min(tbl.length - 1, state.carUpgrades.armor | 0))] : armorMultOf(state.carUpgrades.armor);
+    return state.law ? tbl[Math.max(0, Math.min(tbl.length - 1, state.carUpgrades.armor | 0))] : playerArmorMult(state.carUpgrades.armor);
 }
+// ADR 300: the player's level 4 is its own number, not a fifth entry: the table is every car's, and nobody else has a level 4.
+function playerArmorMult(lvl) { return (lvl | 0) > PART_LEVELS ? level4Tune.armor : armorMultOf(lvl); }
 
 // ── INPUT GATHERING ─────────────────────────────────────────────────────────────────────────
 // Reading the devices is the SHELL's job, not the sim's (Phase A of the sim/render split). Every
@@ -14262,9 +14410,12 @@ function gatherInput(dt) {
                 // constant would cap it below its own car from race 4 — and min()s in the corner planner, as every engine does.
                 const cru = _ace ? playerTopSpeed() : car().maxSpeed;
                 const floor = cru * (b.leadCiv ? rivalTune.floorCiv : 0.45);
-                const tgt = Math.min(_ace ? (b.cornerSpd ?? Infinity) : Infinity, b.stopSpd ?? Infinity, b.followSpd >= 0
+                let _tBend = _ace ? (b.cornerSpd ?? Infinity) : Infinity, _tCar = b.followSpd >= 0
                     ? followTarget(b, cru, floor)
-                    : b.brake ? floor : (b.accel ? cru : cru * 0.9));
+                    : b.brake ? floor : (b.accel ? cru : cru * 0.9);
+                if (gasHoldTune.bend > 0 && _tBend < cru) _tBend += gasHoldTune.bend * (cru - _tBend);   // ADR 304: the lift given back
+                if (gasHoldTune.car > 0 && _tCar < cru) _tCar += gasHoldTune.car * (cru - _tCar);
+                const tgt = Math.min(_tBend, b.stopSpd ?? Infinity, _tCar);
                 const PEDAL_SAT = 8;                       // speed-units of error at which a pedal is fully down
                 const err = (tgt - state.speed) / PEDAL_SAT;
                 throttle = clamp01(err); brakePedal = clamp01(-err);   // clamp() is local to the __bot block; clamp01 is module scope
@@ -14321,7 +14472,7 @@ function stepCar(dt, input) {
     // you're told to catch, which is the wrong fantasy and an unwinnable chase.
     const _copSpecMul = _lawStepTopEase(dt);   // pursuit-spec while pursuing, PATROL-CAPPED otherwise, EASED between (see lawTune.patrolFrac / pursuitFall)
     const effectiveMaxSpeed = (state.cruise ? ((state.cruiseMph || cruiseTune.mph) / SPEED_TO_MPH) : playerEngineTop(c) * dmgFactor * _copSpecMul) * (1 + state.draftF * draftTune.maxBoost); // SPEC ENGINE top speed × the slipstream tow (draft off ⇒ ×1); cruise: a calm cap
-    const hMul = 1 + 0.15 * (_up.handling | 0); // HANDLING upgrade → snappier turn-in: +15%/lvl to the wheel + heading RESPONSE rate (how fast you point the car; grip/Tires governs how hard you can corner)
+    const hMul = 1 + 0.15 * partSteps('handling', playerSteerLevel()); // HANDLING upgrade → snappier turn-in: +15%/lvl to the wheel + heading RESPONSE rate (how fast you point the car; grip/Tires governs how hard you can corner)
 
     // Smooth state.visualWheelAngle toward player input. Lerp rate ~12/sec (≈85ms time
     // constant) so the wheel responds quickly but not instantly. This smoothed
@@ -14393,8 +14544,9 @@ function stepCar(dt, input) {
     // → crawl by pullAwayMph): real bite pulling away, the old crawl figure once you're moving — see
     // the note at grassTune.pullAway. Tires still add their 10%/lvl on top. On tarmac this is exactly 1.
     const _ngSeg = newgripTune.on ? roadAt(Math.round(carY())) : null;
-    const _ngG = newgripTune.on ? _tractionRow(_ngSeg) : 1;   // ADR 184: this frame's road grip, for the drive + brake below
-    const tractionMul = state.onGrassHard ? grassTraction(state.speed, _up.grip, newgripTune.on ? _slickAt(_ngSeg) : state.slick || 0) : (newgripTune.on ? _ngDrive(_ngG) : 1); // the SHARED verge bite (every engine uses it); never zero — see grassTune.crawl: stock Tires used to mean NO drive at all off-road
+    const _slickK = _tireSlickK();   // ADR 300: level 4 tires feel half the weather (1 otherwise)
+    const _ngG = newgripTune.on ? _tractionRow(_ngSeg, _slickK) : 1;   // ADR 184: this frame's road grip, for the drive + brake below
+    const tractionMul = state.onGrassHard ? grassTraction(state.speed, _up.grip, (newgripTune.on ? _slickAt(_ngSeg) : state.slick || 0) * _slickK) : (newgripTune.on ? _ngDrive(_ngG) : 1); // the SHARED verge bite (every engine uses it); never zero — see grassTune.crawl: stock Tires used to mean NO drive at all off-road
     if (throttle > 0 && !dead) {
         // Real-car feel: acceleration tapers as speed approaches the cap.
         //   a(v) = c.accel × min(1, taperK × (1 − v / v_max)) × throttle
@@ -14589,7 +14741,7 @@ function stepCar(dt, input) {
     const gripUpgradeMul = 1 + 0.25 * playerTireLevel();   // …+ THE LAW's interceptor compound (lawTune.cruiserTires) — the police car finally corners like one; identical to `_up.grip` in every other mode
     // Road CONDITIONS (ADR 027): the biome grip is replaced by the coordinated TRACTION measure — biome grip ×
     // weather slick, FLOORED so wet/snow/sand is genuinely slippery but the car never goes uncontrollable.
-    const surfaceGrip = newgripTune.on ? _tractionRow(roadAt(cyr)) : traction(roadGrip, state.slick || 0);
+    const surfaceGrip = newgripTune.on ? _tractionRow(roadAt(cyr), _slickK) : traction(roadGrip, (state.slick || 0) * _slickK);
     state._markGrip = surfaceGrip;   // the one mark rule (_markGripMul)
     const effectiveGrip = c.grip * gripUpgradeMul * slipGripMul * (1 - brakeInstability * BRAKE_INSTAB_GRIP) * surfaceGrip * steerTune.gripMul * (peelTune.on ? 1 - state.peelSpin * peelTune.spinGrip : 1); // ×(1 − peelSpin·spinGrip): ?peel — a lit-up launch slides instead of tracking its nose (ADR 056; ×1 flag off)
 
@@ -14733,7 +14885,7 @@ function stepCar(dt, input) {
         // its inertia, state.visualWheelAngle); touch (every mobile control, and the bot) names a HEADING and the field's
         // driver turns the wheels toward it. The rotation comes out of the tires. (The old per-frame heading models above
         // still run but no longer move the car here — their answer in state.heading is overwritten below.)
-        const SM = SCROLL_MULTIPLIER, _hl = state.carUpgrades.handling | 0;
+        const SM = SCROLL_MULTIPLIER, _hl = partSteps('handling', playerSteerLevel());   // ADR 300: level 4 is a double step
         const P = Object.assign(_pBody, carBodyTune.player);   // + the HANDLING upgrade: quicker intent, a firmer driver, crisper tires, a lighter-feeling car
         P.aimRate *= 1 + 0.15 * _hl; P.kp *= 1 + 0.12 * _hl; P.stiff *= 1 + 0.10 * _hl; P.inertia = (P.inertia || 1) * Math.max(0.5, 1 - 0.06 * _hl);
         if (usingTouch && touchUturnTune.firmEsc) { P.yawCap = P.touchYawCap; P.esc = P.touchEsc; }   // ADR 164 Amdt 1: a thumb flicks faster than a key — touch keeps the firmer stability control (the keys' was loosened for full-speed weaving, ADR 159 Amdt 15)
@@ -14757,7 +14909,7 @@ function stepCar(dt, input) {
             ax = (-state.speed * SM - Math.min(0, B.u)) / Math.max(1e-4, dt);
             if (B.u > 0) ax -= Math.min(B.u / Math.max(1e-4, dt), (c.brake * brakePedal + (throttle > 0 ? 0 : coastTune.decel * (1 - brakePedal))) * SM);
         }
-        const _surf = surfaceGripAt(roadAt(cyr)) * (1 + 0.25 * playerTireLevel());
+        const _surf = _tractionRow(roadAt(cyr), _slickK) * (1 + 0.25 * playerTireLevel());
         // THE LOCK IS A SLIP (Amendment 14): input is measured from the free angle, so the lock IS the front tires' slip angle —
         // full input = `over` × the tire's peak slip (grip/stiff), the same "just past the limit" at every speed. (It was the
         // wheel angle the grip carries, L·grip/u², which shrinks with u²: at top speed full input reached under half the front's
@@ -15019,6 +15171,7 @@ const carSprite = new Container();
 const vectorCar = new Container();
 carSprite.addChild(vectorCar);
 const carParts = {}; // named refs for tint updates + brake-light toggling (on the vector fallback)
+const CAR_PARTS_IDLE = _qsp.get('carparts') !== '0';   // #321: a hidden vector car's parts are left alone (?carparts=0 = updated every frame, as before)
 const playerSprite = _carSprShape(new Sprite()); // bitmap player — textured + shown when loadCarBitmaps() bakes cars.png
 playerSprite.anchor.set(0.5);
 playerSprite.visible = false;
@@ -15183,6 +15336,9 @@ function updateCarVisuals(dt = 0) {
     // stepCar from steerInput — it also FEEDS the physics there (bicycle yaw +
     // slip demand; see its declaration), so the wheels show the true steer state.
     // Rear wheels stay locked at 0 (only the fronts articulate).
+    // #321 (ADR 231 Amendment 9): all of the below poses the VECTOR car, which is hidden once the atlas is in. Showing
+    // and hiding a part of a hidden car still rebuilt the world's draw list, on every press and release of the brake.
+    if (CAR_PARTS_IDLE && !vectorCar.visible) return;
     if (carParts.wheelFL) carParts.wheelFL.rotation = state.visualWheelAngle;
     if (carParts.wheelFR) carParts.wheelFR.rotation = state.visualWheelAngle;
 
@@ -15221,6 +15377,7 @@ buildCarSprite();
 const trafficLayer = new Container();
 const rivalsLayer = new Container();            // bot-driven rival racers — own layer, above traffic and below the player
 const rivalTagsLayer = new Container();         // rival name tags — parented into hudLayer (full-res, outside the low-res world buffer) so names stay crisp at any quality
+rivalTagsLayer.label = 'rivalTags';
 const rivalOutlineLayer = new Container();      // RIVAL TEMPERAMENT's outlines and their onset glows (ADR 079 round 21) — parented into _reflectiveOverlay, ABOVE the night multiply and world-aligned with the cars, so a state reads at night
 rivalOutlineLayer.label = 'rivalOutlineLayer';
 // ADR 223 (#170), DEFAULT since 2026-11-13 (`?temperfx=outline` = the old ring): the grudge is worn by the GROUND around the car, not by a ring on it. Its
@@ -15488,6 +15645,14 @@ function cullTrafficSprites() {
 // ============================================================================
 const carShadowLayer = new Container();  // sits under trafficLayer in gameplayLayer
 const _shadowPool = [];                  // laid out fresh every frame; extras hidden
+// #321 (ADR 231 Amendment 9): an unused shadow is PARKED at zero scale (a quad with no area draws nothing) and stays
+// visible. Hiding it changed the layer's structure, so the whole list was rebuilt each time the count moved: a car
+// entering view, or at night your beam. Every path that hands a sprite out sets its scale. ?shadowpark=0 = hidden.
+const SHADOW_PARK = _qsp.get('shadowpark') !== '0';
+function _shadowRest(used) {
+    if (SHADOW_PARK) for (let i = used; i < _shadowPool.length; i++) _shadowPool[i].scale.set(0, 0);
+    else for (let i = used; i < _shadowPool.length; i++) _shadowPool[i].visible = false;
+}
 let _shadowTex = null;                   // baked eagerly at init, with the car bakes
 const SHADOW_TEX_RES = 2;                // canvas px per world px (feather survives zoom-in)
 const shadowTune = {                     // pokeable live via window.__pixi.shadowTune
@@ -15731,11 +15896,83 @@ function _carHeightBake(img, art) {
     const cop = cell(7, 0);
     for (const t of [_copTex, _copTexRed, _copTexBlue]) _thFor.set(t, cop);
 }
+// #325 (ADR 116 Amendment 1): EVERY SHAPED SHADOW IN ONE MESH (default on; ?shadowmesh=0 = the pooled sprites, live).
+// A quad is the Sprite it replaces: the four corners of the texture's own box (anchor 0.5) through the matrix that
+// sprite would have had, the texture's cell as its UVs, its alpha per vertex (cut to 8 bits, as Pixi cuts a sprite's),
+// drawn by ADR 250's shader. No display object per shadow, no setters, and a stretched cast's matrix is used as it is
+// built (the sprite path takes it apart into rotation, skew and scale for Pixi to put back together). The quads keep
+// the sprites' order. M and T keep each quad's matrix, alpha and texture for the half-rate ground lift (_w30Lift),
+// which used to walk the layer's sprites. A car with no baked silhouette keeps its blob sprite from the pool.
+const shMeshTune = { on: _qsp.get('shadowmesh') !== '0' };
+/** @type {any} */
+const _shB = { cap: 0, n: 0, prevN: 0, P: null, U: null, C: null, M: null, T: [], mesh: null, shader: null, src: null };
+function _shmGrow(cap) {
+    const B = _shB, P = new Float32Array(cap * 8), U = new Float32Array(cap * 8), C = new Float32Array(cap * 16), M = new Float64Array(cap * 7), I = new Uint32Array(cap * 6);
+    if (B.P) { P.set(B.P); U.set(B.U); C.set(B.C); M.set(B.M); }
+    for (let i = 0; i < cap; i++) { const v = i * 4, k = i * 6; I[k] = v; I[k + 1] = v + 1; I[k + 2] = v + 2; I[k + 3] = v; I[k + 4] = v + 2; I[k + 5] = v + 3; }
+    const geometry = new MeshGeometry({ positions: P, uvs: U, indices: I });
+    geometry.addAttribute('aCol', { buffer: C, format: 'float32x4' });
+    if (!B.shader) { B.shader = Shader.from({ gl: { vertex: QB_VERT, fragment: QB_FRAG }, resources: { uTex: _shSrc } }); B.src = _shSrc; }
+    if (!B.mesh) { B.mesh = new Mesh({ geometry, shader: B.shader }); B.mesh.label = 'carShadowMesh'; carShadowLayer.addChildAt(B.mesh, 0); }
+    else { const old = B.mesh.geometry; B.mesh.geometry = geometry; old.destroy(); }
+    B.P = P; B.U = U; B.C = C; B.M = M; B.cap = cap;
+}
+function _shmQuad(tex, a, b, c, d, tx, ty, alpha) {
+    const B = _shB;
+    if (B.n >= B.cap) _shmGrow(Math.max(96, B.cap * 2));
+    const i = B.n++, o = i * 8, uv = tex.uvs, ax = a * tex.orig.width / 2, bx = b * tex.orig.width / 2, cy = c * tex.orig.height / 2, dy = d * tex.orig.height / 2;
+    const P = B.P, U = B.U;
+    P[o] = tx - ax - cy;     P[o + 1] = ty - bx - dy; U[o] = uv.x0;     U[o + 1] = uv.y0;
+    P[o + 2] = tx + ax - cy; P[o + 3] = ty + bx - dy; U[o + 2] = uv.x1; U[o + 3] = uv.y1;
+    P[o + 4] = tx + ax + cy; P[o + 5] = ty + bx + dy; U[o + 4] = uv.x2; U[o + 5] = uv.y2;
+    P[o + 6] = tx - ax + cy; P[o + 7] = ty - bx + dy; U[o + 6] = uv.x3; U[o + 7] = uv.y3;
+    const C = B.C, k = i * 16, al = ((Math.min(1, alpha) * 255) | 0) / 255;
+    for (let v = 0; v < 16; v++) C[k + v] = al;   // a black picture, premultiplied: colour and alpha are the one number
+    const M = B.M, m = i * 7;
+    M[m] = a; M[m + 1] = b; M[m + 2] = c; M[m + 3] = d; M[m + 4] = tx; M[m + 5] = ty; M[m + 6] = alpha; B.T[i] = tex;
+}
+// stamp()'s quad: position, rotation, skew and scale, composed as Pixi composes a sprite's own matrix (no pivot).
+function _shmStamp(tex, x, y, rot, sx, sy, skew, alpha) {
+    alpha *= _shFar[0];
+    if (alpha <= 0.002) return;
+    const ry = skew ? rot + skew.y : rot, rx = skew ? rot - skew.x : rot;
+    _shmQuad(tex, Math.cos(ry) * sx, Math.sin(ry) * sx, -Math.sin(rx) * sy, Math.cos(rx) * sy, x, y, alpha);
+}
+// sweep()'s quads: one matrix, built once, for the crisp cast and the soft one (either may be absent).
+function _shmSweep(texA, aA, texB, aB, x, y, rot, kx, ky, dx, dy, len) {
+    if (len <= 0.5) return;
+    aA = texA ? aA * _shFar[0] : 0; aB = texB ? aB * _shFar[0] : 0;
+    if (aA <= 0.002 && aB <= 0.002) return;
+    const c = Math.cos(rot), sn = Math.sin(rot);
+    const lx = dx * c + dy * sn, ly = -dx * sn + dy * c;
+    const ext = Math.abs(lx) * (BASE_CAR.w + 8) * kx * 2 + Math.abs(ly) * (BASE_CAR.h + 8) * ky * 2;
+    const f = len / Math.max(1, ext);
+    const a = c * kx, b = sn * kx, cc = -sn * ky, d = c * ky;
+    const m00 = 1 + f * dx * dx, m01 = f * dx * dy, m11 = 1 + f * dy * dy;
+    const A = m00 * a + m01 * b, Bm = m01 * a + m11 * b, Cm = m00 * cc + m01 * d, D = m01 * cc + m11 * d, tx = x + dx * len / 2, ty = y + dy * len / 2;
+    if (aA > 0.002) _shmQuad(texA, A, Bm, Cm, D, tx, ty, aA);
+    if (aB > 0.002) _shmQuad(texB, A, Bm, Cm, D, tx, ty, aB);
+}
+// End of the shadow pass: last frame's leftover quads collapse to nothing, and the WHOLE buffer is marked to go.
+// ⚠ Not just the part in use. Pixi keeps only the LAST size it was told, and sends it when the mesh is next drawn: a
+// frame that collapsed 60 quads while the layer was hidden (between races), followed by a drawn frame of 35, sent 35,
+// and the other 25 stayed on the GPU as they were at the end of the race before (owner, 2026-12-26: "the shadows from
+// the end of race 1 showed up at the start of race 2"). The whole buffer is right however many updates went undrawn.
+function _shmFlush() {
+    const B = _shB;
+    if (!B.mesh) { B.n = 0; return; }
+    if (B.src !== _shSrc && _shSrc) { B.shader.resources.uTex = _shSrc; B.src = _shSrc; }   // a CAR ART switch bakes a new atlas
+    if (B.n < B.prevN) B.P.fill(0, B.n * 8, B.prevN * 8);
+    if (B.n || B.prevN) { const g = B.mesh.geometry; g.getBuffer('aPosition').update(B.P.byteLength); g.getBuffer('aUV').update(B.U.byteLength); g.getBuffer('aCol').update(B.C.byteLength); }
+    B.prevN = B.n;
+}
 // The ADR 116 twin of renderCarShadows below: same gates, same pool, same fade and dusk swell — the texture, the
 // crisp↔soft crossfade, the sky offset and the beam shadows are what differ. A car with no baked silhouette (the
 // vector fallback) keeps the old blob.
 function _renderShapedShadows() {
     let used = 0, beams = 0, culled = 0;
+    const mesh = shMeshTune.on;
+    _shB.n = 0;
     if (shadowTune.on) {
         _viewUpdate();
         const T = shTune, dark = clamp01(_dbgDark != null ? _dbgDark : state.dark), A = shadowTune.alpha;   // the pin, as the night pass reads it
@@ -15789,6 +16026,25 @@ function _renderShapedShadows() {
             if (!sh) { const k = swell / SHADOW_TEX_RES; stamp(_shadowTex, x, y + shadowTune.offY, rot, k * wx, k * wy, sk, A * (1 - shadowTune.nightFade * dark)); return; }
             const k = 0.5 * swell;   // atlas px → world px (the atlas is 2 px per world px)
             const kc = k * T.contactScale;
+            if (mesh) {   // #325: the same pieces in the same order, as quads of the one mesh
+                _shmStamp(sh.crisp, x + sun.x * T.sunPeek * sun.up, y + 1 + sun.y * T.sunPeek * sun.up, rot, kc * wx, kc * wy, sk, aContact);
+                if (aCast > 0.002) {
+                    const ai = aCast * (1 + (T.longK - 1) * low);
+                    for (let pass = 0; pass < 2; pass++) {
+                        const lf = pass ? 0.5 : 1, af = pass ? T.tipFade : 1 - T.tipFade;
+                        _shmSweep(soft < 0.999 ? sh.crisp : null, ai * af * (1 - soft), soft > 0.001 ? sh.soft : null, ai * af * soft, x, y, rot, k * wx, k * wy, cdx, cdy, castLen * lf);
+                    }
+                }
+                if (player || T.beamAlpha <= 0) return;
+                const b = _nlBeamLightAt(x, y) / beamTune.coverPeak;
+                if (b <= 0.02) return;
+                let dx = x - carSprite.x, dy = y - carSprite.y; const dl = hyp2(dx, dy) || 1; dx /= dl; dy /= dl;
+                const len = T.beamLen * b;
+                _shmSweep(sh.soft, T.beamAlpha * b * 0.45, null, 0, x, y, rot, k * wx, k * wy, dx, dy, len);
+                _shmSweep(sh.soft, T.beamAlpha * b * 0.55, null, 0, x, y, rot, k * wx, k * wy, dx, dy, len * 0.5);
+                beams++;
+                return;
+            }
             // contact: a hair LARGER than the body so it peeks out on every side (a car whose shadow hides entirely
             // under it reads as floating — owner, 2026-10-20), nudged toward the sun so the lit side's rim is a touch more
             stamp(sh.crisp, x + sun.x * T.sunPeek * sun.up, y + 1 + sun.y * T.sunPeek * sun.up, rot, kc * wx, kc * wy, sk, aContact);
@@ -15823,7 +16079,8 @@ function _renderShapedShadows() {
         }
         _shStat.soft = soft; _shStat.gloom = gloom; _shStat.low = low; _shStat.sunUp = sun.up; _shStat.sunP = sun.p; _shStat.castLen = castLen; _shStat.beams = beams; _shStat.culled = culled;
     }
-    for (let i = used; i < _shadowPool.length; i++) _shadowPool[i].visible = false;
+    _shmFlush();
+    _shadowRest(used);
 }
 const _shMat = new Matrix(), _shFar = new Float64Array([1]);
 // Pixi's own Matrix.decompose (8.x), written out so position, skew and scale are each set once: through setFromMatrix
@@ -15839,6 +16096,7 @@ function _shSetMatrix(s, m) {
 const _shStat = { soft: 0, gloom: 0, low: 0, sunUp: 0, sunP: 0, castLen: 0, beams: 0, culled: 0 };
 function renderCarShadows() {
     if (CAR_SHADOWS && _shArt === carArt) return _renderShapedShadows();
+    if (_shB.prevN) { _shB.n = 0; _shmFlush(); }   // #325: the blob path took over: the shaped quads go
     let used = 0;
     if (shadowTune.on) {
         _viewUpdate();
@@ -15889,7 +16147,7 @@ function renderCarShadows() {
             }
         }
     }
-    for (let i = used; i < _shadowPool.length; i++) _shadowPool[i].visible = false;
+    _shadowRest(used);
 }
 
 bakeCarTextures(); // eager, at init (renderer is ready) — avoids a first-spawn hitch
@@ -17951,6 +18209,17 @@ const _tmLast = [null, null, null, null];
 // window (the old _keepOtherTrailY bound), so rubber laid ahead of the player lives exactly as long as it did.
 // The store is plain typed arrays (the sim writes them); the Mesh that draws them is built render-side (_wmRender).
 const worldMarksTune = { on: _qsp.get('worldmarks') !== '0' };
+// SHARPER MARKS IN 3D (ADR 214 Amendment 2, #350) — two routes to try, `?sharpmarks=1` / `=2`, read once at load. 0 = the
+// marks as they were: no array, no attribute, the old shaders.
+//   1  ON TOP: while the camera and the car models are live, the marks leave the world buffer and are drawn in front of
+//      the camera's picture at the screen's resolution, as a darkening (_smTop). Anywhere else they draw as 2 does.
+//   2  SOFT EDGES: the marks stay in the buffer and their two sides fade over one pixel of whatever they are drawn into.
+// Both need to know, per corner, how far across the mark it sits; 1 also needs the ground the mark lies on. That is
+// _wmEdge, four floats a corner: across (px, signed; the corners stand SM_PAD outside the mark so the fade has pixels to
+// land on), the mark's half width there, the ground's colour packed as r·65536 + g·256 + b, and one spare.
+const SHARP_MARKS = _qsp.get('sharpmarks') === '1' ? 1 : _qsp.get('sharpmarks') === '2' ? 2 : 0;
+const SM_PAD = 1;   // world px: half a buffer pixel at the lowest resolution AUTO drops to (0.5)
+let _wmEdge = null;
 // RUTS (ADR 224, #171) — default with ROAD LIGHTING since 2026-11-12 (`?ruts=0` off). A mark laid on SOFT ground is shaded as a groove by the marks' own shader:
 // each corner carries the way its edge faces, scaled by how soft the ground was (the mesh's uv slot, unused until now),
 // and the fragment lights the wall that faces the light and darkens the other. Pavement is 0: rubber stays a flat stain.
@@ -17990,19 +18259,239 @@ function _rutShaderGet() {   // #247: warmed on the title
     _rutU = new UniformGroup({ uRut: { value: new Float32Array([0, 1, 0, 0]), type: 'vec4<f32>' }, uRut2: { value: new Float32Array([1, 0.85, 0, 0]), type: 'vec4<f32>' } });
     return (_rutShader = Shader.from({ gl: { vertex: MK_VERT(false), fragment: RUT_FRAG }, resources: { rutU: _rutU } }));
 }
+// ADR 214 Amendment 2 (#350) — THE SOFT EDGE. The two shaders above, times how much of the pixel the mark covers across
+// its width: a one-pixel box filter on the corner's `across` against the mark's half width. fwidth is in pixels of
+// whatever is being drawn into, so the edge is one pixel wide in the world buffer at any resolution, and on the screen.
+// A mark thinner than a pixel covers its own share of it, not half.
+const SM_VERT = `#version 300 es
+    in vec2 aPosition;
+    in vec2 aUV;
+    in vec4 aColor;
+    in vec4 aEdge;                     // x = across the mark (px, signed), y = its half width, z = the ground under it (packed)
+    out vec2 vEdge;
+    out vec4 vColor;
+    out vec2 vSide;
+    uniform mat3 uProjectionMatrix;
+    uniform mat3 uWorldTransformMatrix;
+    uniform mat3 uTransformMatrix;
+    void main() {
+        mat3 mvp = uProjectionMatrix * uWorldTransformMatrix * uTransformMatrix;
+        gl_Position = vec4((mvp * vec3(aPosition, 1.0)).xy, 0.0, 1.0);
+        vEdge = aUV;
+        vColor = aColor;
+        vSide = aEdge.xy;
+    }`;
+const SM_COV = `float px = max(fwidth(vSide.x), 1e-4);
+        float cov = clamp(vSide.y - abs(vSide.x) + 0.5 * px, 0.0, min(px, 2.0 * vSide.y)) / px;`;
+const SM_TRAIL_FRAG = `#version 300 es
+    precision highp float;
+    in vec4 vColor;
+    in vec2 vSide;
+    out vec4 fragColor;
+    uniform vec4 uColor;
+    void main() {
+        ${SM_COV}
+        fragColor = vec4(vColor.rgb * vColor.a, vColor.a) * cov * uColor;
+    }`;
+const SM_RUT_FRAG = `#version 300 es
+    precision highp float;
+    in vec2 vEdge;
+    in vec4 vColor;
+    in vec2 vSide;
+    out vec4 fragColor;
+    uniform vec4 uColor;
+    uniform vec4 uRut;
+    uniform vec4 uRut2;
+    void main() {
+        ${SM_COV}
+        float l = -dot(vEdge, uRut.xy) * uRut.z;
+        float sh = clamp(-l * uRut2.x, 0.0, uRut2.y), hi = max(l, 0.0) * uRut.w;
+        fragColor = vec4(vColor.rgb * vColor.a * (1.0 - sh) + hi, vColor.a + (1.0 - vColor.a) * sh) * cov * uColor;
+    }`;
+let _smTrailShader = null, _smRutShader = null;
+const _smTrailGet = () => _smTrailShader || (_smTrailShader = Shader.from({ gl: { vertex: SM_VERT, fragment: SM_TRAIL_FRAG }, resources: {} }));
+function _smRutGet() { _rutShaderGet(); return _smRutShader || (_smRutShader = Shader.from({ gl: { vertex: SM_VERT, fragment: SM_RUT_FRAG }, resources: { rutU: _rutU } })); }   // the rut's own numbers: one group, both shaders
+// ADR 214 Amendment 2 — ON TOP (`?sharpmarks=1`). The same store, drawn in front of the camera's picture: the vertex
+// shader carries a corner from the layer through the camera's ground projection (_tiltProjRaw's map as one matrix, the
+// depth kept as w so the card clips at the camera and its numbers run true across it), and the fragment gives a
+// DARKENING, not a paint. In the buffer a mark is `ground × (1 − a) + colour × a`, the rut's walls on top; over ground g
+// that is `ground × T` with T = (1 − shade) × (1 − a × (1 − colour / g)) + light / g, so g is the ground the mark was
+// laid on (aEdge.z). Whatever darkens the picture by a multiply (a car's shadow, the night's light) comes out the same
+// whichever is drawn first. What is ADDED over the road in the buffer (wet glints, the fog's scatter) is darkened too:
+// the known cost of this route. The weather's wash over the row (`picture × k + colour`) is undone by drawing the mark at
+// the ground's share of what shows there, and the far end fades as the camera fades the buffer into the haze.
+const SM_TOP_VERT = `#version 300 es
+    in vec2 aPosition;
+    in vec2 aUV;
+    in vec4 aColor;
+    in vec4 aEdge;
+    out vec2 vEdge;
+    out vec4 vColor;
+    out vec2 vSide;
+    out vec3 vGround;
+    out vec3 vShare;
+    out vec2 vBuf;
+    uniform mat3 uProjectionMatrix;
+    uniform mat3 uWorldTransformMatrix;
+    uniform mat3 uTransformMatrix;
+    uniform mat3 uCam;                 // the mark's own coordinates → the screen × depth, depth
+    uniform vec4 uBufM;                // the same coordinates → the buffer's uv: u = x × [0] + [1], v = y × [2] + [3]
+    uniform vec4 uWx;                  // the weather's flat wash: rgb added, a = what it leaves of the picture
+    uniform vec4 uWxH;                 // the fog: rgb, a = its strength (0 = none)
+    uniform vec4 uAmb;                 // the night's ambient on the ground
+    float hazeAt(float t) {            // _cfHazeAt: the fog's alpha down the buffer
+        if (t <= 0.0) return 0.96;
+        if (t < 0.45) return 0.96 + (0.58 - 0.96) * t / 0.45;
+        if (t < 0.80) return 0.58 + (0.20 - 0.58) * (t - 0.45) / 0.35;
+        if (t < 1.0) return 0.20 + (0.07 - 0.20) * (t - 0.80) / 0.20;
+        return 0.07;
+    }
+    void main() {
+        vec3 p = uCam * vec3(aPosition, 1.0);
+        mat3 mvp = uProjectionMatrix * uWorldTransformMatrix * uTransformMatrix;
+        gl_Position = vec4((mvp * p).xy, 0.0, p.z);
+        vBuf = aPosition * uBufM.xz + uBufM.yw;
+        vEdge = aUV;
+        vColor = aColor;
+        vSide = aEdge.xy;
+        float q = aEdge.z;
+        vGround = vec3(floor(q / 65536.0), floor(mod(q, 65536.0) / 256.0), mod(q, 256.0)) / 255.0;
+        float aH = uWxH.a * hazeAt(vBuf.y), k = (1.0 - aH) * uWx.a;
+        vec3 lit = vGround * uAmb.rgb * k, wash = uWxH.rgb * aH * uWx.a + uWx.rgb;
+        vShare = lit / max(lit + wash, vec3(1e-4));
+    }`;
+const SM_TOP_FRAG = `#version 300 es
+    precision highp float;
+    in vec2 vEdge;
+    in vec4 vColor;
+    in vec2 vSide;
+    in vec3 vGround;
+    in vec3 vShare;
+    in vec2 vBuf;
+    out vec4 fragColor;
+    uniform vec4 uRut;
+    uniform vec4 uRut2;
+    uniform vec4 uHz;                  // the camera's haze: buffer v where it starts, where it is whole, the side fade (u), 1 = distance haze on
+    uniform vec4 uHz2;                 // x: the far end's blend into the far ground (v, 0 = none), y: 1 = the world is shown, z: the marks' strength
+    void main() {
+        ${SM_COV}
+        float t = uHz.w > 0.5 ? clamp((uHz.x - vBuf.y) / max(1e-6, uHz.x - uHz.y), 0.0, 1.0) : 0.0;
+        t = max(t, clamp((abs(vBuf.x - 0.5) * 2.0 - (1.0 - uHz.z)) / uHz.z, 0.0, 1.0));
+        if (uHz2.x > 0.0) t = max(t, 1.0 - clamp(vBuf.y / max(1e-4, uHz2.x), 0.0, 1.0));
+        if (uHz2.y < 0.5) t = 0.0;
+        if (vBuf.y < 0.0 || vBuf.y > 1.0 || vBuf.x < 0.0 || vBuf.x > 1.0) t = 1.0;
+        cov *= (1.0 - t * t * (3.0 - 2.0 * t)) * uHz2.z;
+        float l = -dot(vEdge, uRut.xy) * uRut.z;
+        float sh = clamp(-l * uRut2.x, 0.0, uRut2.y), hi = max(l, 0.0) * uRut.w;
+        vec3 g = max(vGround, vec3(1.0 / 255.0));
+        // the colour only ever darkens: where the ground is not what was noted (a mark across the road's edge) a mark lighter than it would glow
+        vec3 T = (1.0 - sh) * (1.0 - vColor.a * (1.0 - min(vColor.rgb / g, vec3(1.0)))) + hi / g;
+        T = 1.0 + (T - 1.0) * cov * vShare;
+        // Pixi's multiply is dst × (src.rgb + 1 − src.a): alpha takes the darkest channel, the colour carries the rest (a lit wall is above 1)
+        float a = clamp(1.0 - min(T.r, min(T.g, T.b)), 0.0, 1.0);
+        fragColor = vec4(clamp(T - 1.0 + a, 0.0, 1.0), a);
+    }`;
+let _smU = null, _smTopShader = null, _smMesh = null;
+const smTopTune = { on: SHARP_MARKS === 1,   // live: off = the marks back in the buffer, soft-edged (what `?sharpmarks=2` is)
+    k: _qsp.has('sharpk') && isFinite(+_qsp.get('sharpk')) ? Math.max(0, +_qsp.get('sharpk')) : 1 };   // the marks' strength on top (`?sharpk=`, 1 = today's share of the ground)
+function _smTopGet() {
+    if (_smTopShader) return _smTopShader;
+    _rutShaderGet();
+    _smU = new UniformGroup({
+        uCam: { value: new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]), type: 'mat3x3<f32>' },
+        uBufM: { value: new Float32Array([1, 0, 1, 0]), type: 'vec4<f32>' },
+        uWx: { value: new Float32Array([0, 0, 0, 1]), type: 'vec4<f32>' },
+        uWxH: { value: new Float32Array([0, 0, 0, 0]), type: 'vec4<f32>' },
+        uAmb: { value: new Float32Array([1, 1, 1, 1]), type: 'vec4<f32>' },
+        uHz: { value: new Float32Array([0, 0, 0.06, 0]), type: 'vec4<f32>' },
+        uHz2: { value: new Float32Array([0, 0, 1, 0]), type: 'vec4<f32>' },
+    });
+    return (_smTopShader = Shader.from({ gl: { vertex: SM_TOP_VERT, fragment: SM_TOP_FRAG }, resources: { rutU: _rutU, sm: _smU } }));
+}
+// This frame: do the marks draw on top? Yes while the camera and the car models are live in a race (the models, because a
+// car drawn flat in the buffer would sit UNDER a mark drawn on top). Then the buffer's mesh is left out and the top one
+// is posed; otherwise the top one hides and the buffer's mesh draws, soft-edged. Called once a frame, after the camera
+// is solved and the models decided, before the buffer is drawn (beside _w30Lift).
+function _smTop() {
+    const live = smTopTune.on && !!_wmMesh && !!_wmEdge && _tmLive && _tiltLiveNow && _tiltStat.live && tiltTune.deg > 0 && (state.gameState === 'playing' || state.gameState === 'raceEnd');
+    if (_wmMesh) _wmMesh.renderable = !live;
+    if (!live) { if (_smMesh) _smMesh.visible = false; return; }
+    if (!_smMesh) {
+        _smMesh = new Mesh({ geometry: _wmMesh.geometry, shader: _smTopGet() });
+        _smMesh.label = 'sharpMarksTop'; _smMesh.blendMode = 'multiply';
+        // ⚠ a viewport child added at runtime: safe for the reason _tmSlot gives (under the camera the buffer is never detached)
+        viewport.addChildAt(_smMesh, viewport.getChildIndex(_gameSprite) + 1);
+    }
+    if (_smMesh.geometry !== _wmMesh.geometry) _smMesh.geometry = _wmMesh.geometry;   // the store grew: the buffer's mesh was rebuilt over it
+    if (viewport.getChildIndex(_smMesh) !== viewport.getChildIndex(_gameSprite) + 1) viewport.setChildIndex(_smMesh, viewport.getChildIndex(_gameSprite) + (viewport.getChildIndex(_smMesh) > viewport.getChildIndex(_gameSprite) ? 1 : 0));   // straight over the picture: under the lifted shadows and the start box
+    _smMesh.visible = true;
+    const u = _smU.uniforms, o = _tiltCam, B = TILT_BUF;
+    // a corner (X, Y) of the store → the layer (the mesh's own offset) → buffer px: bx = ax·X + cx0, by = ay·Y + cy0
+    const ax = gameplayLayer.scale.x / _tiltRest.kx, ay = gameplayLayer.scale.y / _tiltRest.ky;
+    const cx0 = ax * _wmMesh.position.x + projectWorldX(0) / _tiltRest.kx, cy0 = ay * (_wmS - _wmOrg) + projectWorldY(0) / _tiltRest.ky;
+    // _tiltProjRaw at h = 0: x = bx − W/2 − eye, s = carBY + sc − by, depth d = s·sn + Hc·cs, screen = (W2 + f·x/d, PY − f·(s·cs − Hc·sn)/d)
+    const W2 = WIDTH / 2, PY = _tiltPY(), f = o.f, sn = o.sn, cs = o.cs, Hc = o.Hc;
+    const cx = cx0 - B.W / 2 - _tiltEyeX, s0 = B.carBY + o.sc - cy0, d0 = s0 * sn + Hc * cs;
+    const M = u.uCam;   // column-major
+    M[0] = f * ax; M[1] = 0; M[2] = 0;
+    M[3] = -W2 * ay * sn; M[4] = ay * (f * cs - PY * sn); M[5] = -ay * sn;
+    M[6] = W2 * d0 + f * cx; M[7] = PY * d0 - f * (s0 * cs - Hc * sn); M[8] = d0;
+    u.uBufM[0] = ax / B.W; u.uBufM[1] = cx0 / B.W; u.uBufM[2] = ay / B.H; u.uBufM[3] = cy0 / B.H;
+    const W = _cfWx, wx = u.uWx, wh = u.uWxH;
+    if (W.on) { wx[0] = W.r; wx[1] = W.g; wx[2] = W.b; wx[3] = W.k; wh[0] = W.hr; wh[1] = W.hg; wh[2] = W.hb; wh[3] = W.hA; }
+    else { wx[0] = wx[1] = wx[2] = 0; wx[3] = 1; wh[3] = 0; }
+    const amb = _nl.ambTint == null ? 0xffffff : _nl.ambTint;
+    u.uAmb[0] = (amb >> 16 & 255) / 255; u.uAmb[1] = (amb >> 8 & 255) / 255; u.uAmb[2] = (amb & 255) / 255;
+    const T = _tiltU ? _tiltU.uniforms : null, hz = u.uHz, hz2 = u.uHz2;
+    if (T) { hz[0] = T.uHazeV[0]; hz[1] = T.uHazeV[1]; hz[2] = T.uHazeV[2]; hz[3] = T.uHazeV[3]; hz2[0] = T.uGround[3] > 0.5 ? T.uFarB[0] : 0; hz2[1] = T.uHaze[3] > 0 ? 1 : 0; }
+    hz2[2] = smTopTune.k;
+    _smU.update();
+    // the rut's light: _wmRender writes it only while the buffer's mesh wears a rut shader, so it is written here too
+    const L = _groundLight(), r = _rutU.uniforms.uRut, on = rutTune.on && !!_wmUV;
+    r[0] = L.x; r[1] = L.y; r[2] = on ? L.i * Math.cos(L.elev) * rutTune.k : 0; r[3] = rutTune.hi; _rutU.uniforms.uRut2[0] = rutTune.sh; _rutU.uniforms.uRut2[1] = rutTune.shMax; _rutU.update();
+}
 const WM_PW = TIRE_MARK_MAX, WM_P = 4 * WM_PW, WM_REBASE = 32768;   // rebase keeps the stored y inside float32's sub-pixel range
 let _wmCap = 0, _wmPos = null, _wmCol = null, _wmY = null;         // slots: 8 floats of corners, 16 of colour, the mark's own stored y (Infinity = empty)
 let _wmA = null;   // per slot: the mark's alpha BEFORE ADR 224's soft-ground fade, so switching the ruts off can give its colour back (_wmUnrut)
 let _wmS = 0, _wmOrg = 0, _wmOH = 0, _wmFullR = NaN, _wmAll = true;
 let _wmLo0 = 1e9, _wmHi0 = -1, _wmLo1 = 1e9, _wmHi1 = -1;          // slots written since the last upload: the player's range, the others' range
 const _wmPH = new Int32Array(4), _wmPN = new Int32Array(4);        // per wheel: the ring's head, and how many it holds
+// #323 (ADR 214 Amendment 1): the player's slots are stored STEP BY STEP (slot = ring position × 4 + wheel), so the four
+// wheels' newest slots sit side by side and a frame's upload is a few slots, not three quarters of the store. Each wheel
+// keeps its own ring, and the index buffer still draws wheel by wheel, so lifetimes and draw order are the old ones.
+// Each wheel has its own dirty range (in ring positions); _wmUploadP joins the ones that lie close. ?markstep=0 = the
+// wheel by wheel store and its one range. Live: _wmLayoutSync permutes the store in place when the switch flips (the rig).
+//   gap   dirty ranges this many slots apart or fewer go up as one (?markgap=N). A launch marks the rear pair alone, so
+//         the front and rear heads part for the rest of the race: 16 = two short ranges then (6 calls, about 0.5 KB);
+//         800 = always one range (3 calls, 128 bytes for every slot between the two pairs).
+const wmStepTune = { on: _qsp.get('markstep') !== '0', gap: _qsp.has('markgap') && isFinite(+_qsp.get('markgap')) ? Math.max(0, +_qsp.get('markgap') | 0) : 16 };
+let _wmStep = wmStepTune.on, _wmIdxStep = _wmStep;                  // the layout the store is in, and the one the index buffer draws
+const _wmDL = new Int32Array(4).fill(1e9), _wmDH = new Int32Array(4).fill(-1);   // per wheel: ring positions written since the last upload
+const _wmRL = new Int32Array(4), _wmRH = new Int32Array(4);        // _wmUploadP's scratch: those ranges as slots, sorted
+const _wmStat = { bytes: 0, calls: 0, oBytes: 0, oCalls: 0, full: 0 };   // debug: bytes and calls sent by range for the player's slots, for the others', and whole-buffer updates
+const _wmSlotP = (i, p) => _wmStep ? p * 4 + i : i * WM_PW + p;    // the player's wheel i, ring position p
+function _wmPermute(A, per) {   // the player's slots of one array, moved to the layout _wmStep now names
+    const T = A.slice(0, WM_P * per);
+    for (let i = 0; i < 4; i++) for (let p = 0; p < WM_PW; p++) {
+        const a = i * WM_PW + p, b = p * 4 + i, from = _wmStep ? a : b, to = _wmStep ? b : a;
+        A.set(T.subarray(from * per, from * per + per), to * per);
+    }
+}
+function _wmLayoutSync() {
+    if (_wmStep === wmStepTune.on) return;
+    _wmStep = wmStepTune.on;
+    if (_wmPos) { _wmPermute(_wmPos, 8); _wmPermute(_wmCol, 16); _wmPermute(_wmY, 1); _wmPermute(_wmA, 1); if (_wmUV) _wmPermute(_wmUV, 8); if (_wmEdge) _wmPermute(_wmEdge, 16); }
+    _wmAll = true; _wmLo0 = 1e9; _wmHi0 = -1; _wmDL.fill(1e9); _wmDH.fill(-1);
+}
 function _wmStore() {
+    _wmLayoutSync();
     const cap = WM_P + Math.max(4, trailTune.cap | 0);
     if (rutTune.on && !_wmUV && _wmCap) { _wmUV = new Float32Array(_wmCap * 8); _wmMeshCap = -1; }   // ruts switched on mid-session: the mesh is rebuilt over the new store
     if (cap === _wmCap) return;
     const P = new Float32Array(cap * 8), C = new Float32Array(cap * 16), Y = new Float32Array(cap).fill(Infinity), A = new Float32Array(cap);
     if (_wmPos) { const n = Math.min(cap, _wmCap); P.set(_wmPos.subarray(0, n * 8)); C.set(_wmCol.subarray(0, n * 16)); Y.set(_wmY.subarray(0, n)); A.set(_wmA.subarray(0, n)); }
     if (rutTune.on || _wmUV) { const U = new Float32Array(cap * 8); if (_wmUV) U.set(_wmUV.subarray(0, Math.min(cap, _wmCap) * 8)); _wmUV = U; }
+    if (SHARP_MARKS) { const E = new Float32Array(cap * 16); if (_wmEdge) E.set(_wmEdge.subarray(0, Math.min(cap, _wmCap) * 16)); _wmEdge = E; }
     _wmPos = P; _wmCol = C; _wmY = Y; _wmA = A; _wmCap = cap; _wmAll = true; _wmFullR = NaN;
     if (_wmOH >= cap - WM_P) _wmOH = 0;
 }
@@ -18021,6 +18510,7 @@ function _wmUnrut() {
 function _wmReset() {
     if (_wmPos) { _wmPos.fill(0); _wmY.fill(Infinity); }
     if (_wmUV) _wmUV.fill(0);
+    if (_wmEdge) _wmEdge.fill(0);
     _wmPH.fill(0); _wmPN.fill(0);
     _wmS = 0; _wmOrg = 0; _wmOH = 0; _wmFullR = NaN; _wmAll = true;
 }
@@ -18049,6 +18539,20 @@ function _wmAllocOther() {
     _wmFullR = R;
     return -1;
 }
+// ADR 214 Amendment 2: the ground a mark of class `ci` lies on at row y, as one number (r·65536 + g·256 + b, each 1..255):
+// the road as the surface mesh colours it (theme + surface tint, darker when wet), or the verge's own colour off it.
+// Drawn on top of the picture a mark is a darkening, and how far it darkens is its own colour against this.
+function _wmGroundPack(ci, y) {
+    const t = _markRow(y).t;
+    let r = 128, g = 128, b = 128;
+    if (ci === 0) {
+        if (t && t.r) {
+            const ti = currentLook === 'genomic' || currentLook === 'paved' ? markGenome().tint : null, wet = 1 - wetTune.darken * _wetAmt;
+            r = (t.r[0] + (ti ? ti[0] : 0)) * wet; g = (t.r[1] + (ti ? ti[1] : 0)) * wet; b = (t.r[2] + (ti ? ti[2] : 0)) * wet;
+        }
+    } else if (t && t.g) { r = t.g[0]; g = t.g[1]; b = t.g[2]; }
+    return Math.max(1, Math.min(255, r | 0)) * 65536 + Math.max(1, Math.min(255, g | 0)) * 256 + Math.max(1, Math.min(255, b | 0));
+}
 // Write one mark into `slot`. Linked to its wheel's previous mark (`last[i]`, ?bite) it is the strip quad between the two;
 // alone it is a rect `soloH` tall. The corners are _pushTrailQuad's / _tbPut's, the colour and alpha _trailMeshFill's.
 // Where the old mesh picked a diagonal by index, this rotates the four corners, so the index buffer never changes.
@@ -18060,20 +18564,21 @@ function _wmMark(slot, x, y, w, op, ci, last, i, soloH) {
         w *= 1 + (rutTune.widen - 1) * soft;
     }
     const R = _wmS - _wmOrg, h = w / 2, prev = last ? last[i] : null;
-    let x0, y0, x1, y1, x2, y2, x3, y3, linked = false, nx = 0, ny = 0;
+    const pad = _wmEdge ? SM_PAD : 0;   // ADR 214 Amendment 2: the corners stand this far outside the mark, for the soft edge
+    let x0, y0, x1, y1, x2, y2, x3, y3, linked = false, nx = 0, ny = 0, hFar = h;
     if (prev) {
         const ddx = prev.x - x, ddy = prev.y + R - y, len = hyp2(ddx, ddy);
         if (len >= 0.5 && len <= biteTune.linkMax) {
             nx = ddy / len; ny = -ddx / len;
             let pnx = prev.n ? prev.nx : nx, pny = prev.n ? prev.ny : ny;
             if (pnx * nx + pny * ny < 0) { pnx = -pnx; pny = -pny; }   // keep the two ends' normals on the same side, or the quad crosses itself
-            const ph = prev.w / 2, px = x + ddx, py = y + ddy;
-            x0 = x + nx * h; y0 = y + ny * h; x1 = px + pnx * ph; y1 = py + pny * ph;
-            x2 = px - pnx * ph; y2 = py - pny * ph; x3 = x - nx * h; y3 = y - ny * h;
-            linked = true;
+            const ph = prev.w / 2, px = x + ddx, py = y + ddy, hp = h + pad, php = ph + pad;
+            x0 = x + nx * hp; y0 = y + ny * hp; x1 = px + pnx * php; y1 = py + pny * php;
+            x2 = px - pnx * php; y2 = py - pny * php; x3 = x - nx * hp; y3 = y - ny * hp;
+            linked = true; hFar = ph;
         }
     }
-    if (!linked) { x0 = x - h; y0 = y - h; x1 = x + h; y1 = y0; x2 = x1; y2 = y0 + soloH; x3 = x0; y3 = y2; }
+    if (!linked) { x0 = x - h - pad; y0 = y - h; x1 = x + h + pad; y1 = y0; x2 = x1; y2 = y0 + soloH; x3 = x0; y3 = y2; }
     if (last) {
         const L = prev || (last[i] = { x: 0, y: 0, w: 0, nx: 0, ny: 0, n: false });
         L.x = x; L.y = y - R; L.w = w; L.n = linked; L.nx = nx; L.ny = ny;
@@ -18086,7 +18591,8 @@ function _wmMark(slot, x, y, w, op, ci, last, i, soloH) {
         const U = _wmUV;
         const dp = soft * Math.min(1, op * 1.25);   // a light slide cuts a shallow groove
         const ax = linked ? nx * dp : -dp, ay = linked ? ny * dp : 0, sg1 = linked ? 1 : -1;   // linked: corners 0, 1 on one side, 2, 3 on the other; a rect: 0, 3 left, 1, 2 right
-        const u0x = ax, u0y = ay, u1x = ax * sg1, u1y = ay * sg1, u2x = -ax, u2y = -ay, u3x = -ax * sg1, u3y = -ay * sg1;
+        const kn = pad ? (h + pad) / h : 1, kf = pad ? (hFar + pad) / hFar : 1;   // padded corners: the facing runs on past the mark's edge, so at the edge itself it is what it was
+        const u0x = ax * kn, u0y = ay * kn, u1x = ax * sg1 * kf, u1y = ay * sg1 * kf, u2x = -ax * kf, u2y = -ay * kf, u3x = -ax * sg1 * kn, u3y = -ay * sg1 * kn;
         if (c1 * c2 < 0) { U[o] = u1x; U[o + 1] = u1y; U[o + 2] = u2x; U[o + 3] = u2y; U[o + 4] = u3x; U[o + 5] = u3y; U[o + 6] = u0x; U[o + 7] = u0y; }
         else { U[o] = u0x; U[o + 1] = u0y; U[o + 2] = u1x; U[o + 3] = u1y; U[o + 4] = u2x; U[o + 5] = u2y; U[o + 6] = u3x; U[o + 7] = u3y; }
     }
@@ -18102,24 +18608,33 @@ function _wmMark(slot, x, y, w, op, ci, last, i, soloH) {
         }
     }
     const ca = soft > 0 ? a * (1 - Math.min(1, soft) * (1 - (ci !== 0 ? rutTune.vergeColour : rutTune.colour))) : a;   // ADR 224: soft ground takes the depth, not the colour
+    if (_wmEdge) {   // ADR 214 Amendment 2: across and half width per corner (the same corner order as the positions), and the ground under the mark
+        const E = _wmEdge, e = slot * 16, gp = _wmGroundPack(ci, y);
+        const s0 = linked ? 1 : -1, s1 = 1, s2 = linked ? -1 : 1, s3 = -1;   // linked: corners 0, 1 on one side; a rect: 0, 3 left, 1, 2 right
+        const a0 = s0 * (h + pad), a1 = s1 * (hFar + pad), a2 = s2 * (hFar + pad), a3 = s3 * (h + pad);
+        if (c1 * c2 < 0) { E[e] = a1; E[e + 1] = hFar; E[e + 4] = a2; E[e + 5] = hFar; E[e + 8] = a3; E[e + 9] = h; E[e + 12] = a0; E[e + 13] = h; }
+        else { E[e] = a0; E[e + 1] = h; E[e + 4] = a1; E[e + 5] = hFar; E[e + 8] = a2; E[e + 9] = hFar; E[e + 12] = a3; E[e + 13] = h; }
+        E[e + 2] = E[e + 6] = E[e + 10] = E[e + 14] = gp;
+    }
     const C = _wmCol, k = slot * 16;
     _wmA[slot] = a;
     for (let v = 0; v < 16; v += 4) { C[k + v] = r; C[k + v + 1] = g; C[k + v + 2] = bl; C[k + v + 3] = ca; }
     _wmY[slot] = y - R;
-    if (slot < WM_P) { if (slot < _wmLo0) _wmLo0 = slot; if (slot > _wmHi0) _wmHi0 = slot; }
-    else { if (slot < _wmLo1) _wmLo1 = slot; if (slot > _wmHi1) _wmHi1 = slot; }
+    if (slot >= WM_P) { if (slot < _wmLo1) _wmLo1 = slot; if (slot > _wmHi1) _wmHi1 = slot; }
+    else if (_wmStep) { const p = slot >> 2, wh = slot & 3; if (p < _wmDL[wh]) _wmDL[wh] = p; if (p > _wmDH[wh]) _wmDH[wh] = p; }
+    else { if (slot < _wmLo0) _wmLo0 = slot; if (slot > _wmHi0) _wmHi0 = slot; }
 }
 // The player's wheel `i` lays a mark: the next slot of that wheel's ring (the oldest is overwritten, as shift() dropped it).
 function _wmLayPlayer(i, x, y, w, op) {
     _wmStore();
-    const slot = i * WM_PW + _wmPH[i];
+    const slot = _wmSlotP(i, _wmPH[i]);
     _wmPH[i] = (_wmPH[i] + 1) % WM_PW; if (_wmPN[i] < WM_PW) _wmPN[i]++;
     _wmMark(slot, x, y, w, op, trailTune.allCars ? _trailColIdx(x, y) : 0, biteTune.on ? _tmLast : null, i,
         biteTune.on ? w : trailTune.allCars ? Math.max(w, TIRE_MARK_INTERVAL + 1) : w);
 }
 // The oldest mark the player still has, as a screen row (the camera tracer test-worldcam reads), or null.
 function _wmOldestPlayerY() {
-    for (let i = 0; i < 4; i++) if (_wmPN[i]) return _wmY[i * WM_PW + (_wmPH[i] - _wmPN[i] + WM_PW) % WM_PW] + _wmS - _wmOrg;
+    for (let i = 0; i < 4; i++) if (_wmPN[i]) return _wmY[_wmSlotP(i, (_wmPH[i] - _wmPN[i] + WM_PW) % WM_PW)] + _wmS - _wmOrg;
     return null;
 }
 // RENDER SIDE. The mesh is built over the store's own arrays, its index buffer written once. A frame that laid marks
@@ -18132,35 +18647,67 @@ function _wmUpload(buf, per, lo, hi, all) {
     if (!all && gl && g && g.buffer && g.byteLength >= d.byteLength && g.updateID === buf._updateID) {
         gl.bindBuffer(g.type, g.buffer);
         gl.bufferSubData(g.type, lo * per * 4, d, lo * per, (hi - lo + 1) * per);
-    } else { buf.update(); _tpNote('wmFull'); }
+        if (lo < WM_P) { _wmStat.bytes += (hi - lo + 1) * per * 4; _wmStat.calls++; } else { _wmStat.oBytes += (hi - lo + 1) * per * 4; _wmStat.oCalls++; }
+    } else { buf.update(); _tpNote('wmFull'); _wmStat.full++; }
+}
+// #323: the player's dirty slots under the step by step store. Up to four ranges (one per wheel), sorted, and sent
+// joined wherever two lie within wmStepTune.gap slots: heads together = one range, the front and rear pairs apart = two.
+function _wmUploadP(pb, cb, ub, eb) {
+    let n = 0;
+    for (let w = 0; w < 4; w++) if (_wmDH[w] >= 0) {
+        const lo = _wmDL[w] * 4 + w, hi = _wmDH[w] * 4 + w;
+        let k = n++;
+        while (k > 0 && _wmRL[k - 1] > lo) { _wmRL[k] = _wmRL[k - 1]; _wmRH[k] = _wmRH[k - 1]; k--; }
+        _wmRL[k] = lo; _wmRH[k] = hi;
+    }
+    if (!n) return;
+    let lo = _wmRL[0], hi = _wmRH[0];
+    for (let k = 1; k <= n; k++) {
+        if (k < n && _wmRL[k] <= hi + wmStepTune.gap + 1) { if (_wmRH[k] > hi) hi = _wmRH[k]; continue; }
+        _wmUpload(pb, 8, lo, hi, false); _wmUpload(cb, 16, lo, hi, false); if (ub) _wmUpload(ub, 8, lo, hi, false); if (eb) _wmUpload(eb, 16, lo, hi, false);
+        if (k < n) { lo = _wmRL[k]; hi = _wmRH[k]; }
+    }
+}
+// The index buffer, written once per layout: quad q is drawn in the wheel by wheel order whatever the store's layout.
+function _wmIndexFill(I) {
+    for (let q = 0; q < _wmCap; q++) {
+        const v = (_wmStep && q < WM_P ? (q % WM_PW) * 4 + ((q / WM_PW) | 0) : q) * 4, k = q * 6;
+        I[k] = v; I[k + 1] = v + 1; I[k + 2] = v + 2; I[k + 3] = v; I[k + 4] = v + 2; I[k + 5] = v + 3;
+    }
 }
 function _wmRender(ox) {
     _clearDrawn(tireTrailsLayer);
+    _wmLayoutSync();
     if (!_wmPos) return;
     if (_wmMeshCap !== _wmCap) {
         if (_wmMesh) _wmMesh.destroy();
         const I = new Uint32Array(_wmCap * 6);
-        for (let q = 0; q < _wmCap; q++) { const v = q * 4, k = q * 6; I[k] = v; I[k + 1] = v + 1; I[k + 2] = v + 2; I[k + 3] = v; I[k + 4] = v + 2; I[k + 5] = v + 3; }
+        _wmIndexFill(I); _wmIdxStep = _wmStep;
         const geometry = new MeshGeometry({ positions: _wmPos, uvs: _wmUV || new Float32Array(_wmCap * 8), indices: I });
         geometry.addAttribute('aColor', { buffer: _wmCol, format: 'float32x4' });
+        if (_wmEdge) geometry.addAttribute('aEdge', { buffer: _wmEdge, format: 'float32x4' });
         _trailShaderGet();
         _wmMesh = new Mesh({ geometry, shader: _trailMeshShader });
         _wmMesh.label = 'worldMarks'; _wmMeshCap = _wmCap;
         tireTrailsLayer.addChild(_wmMesh);
         _wmAll = false;   // new buffers upload whole on their first draw
     } else {
-        const geo = _wmMesh.geometry, pb = geo.getBuffer('aPosition'), cb = geo.getBuffer('aColor'), ub = _wmUV ? geo.getBuffer('aUV') : null;
-        if (_wmAll) { pb.update(); cb.update(); if (ub) ub.update(); _wmAll = false; }
+        const geo = _wmMesh.geometry, pb = geo.getBuffer('aPosition'), cb = geo.getBuffer('aColor'), ub = _wmUV ? geo.getBuffer('aUV') : null, eb = _wmEdge ? geo.getBuffer('aEdge') : null;
+        if (_wmIdxStep !== _wmStep) { _wmIndexFill(geo.indexBuffer.data); geo.indexBuffer.update(); _wmIdxStep = _wmStep; }   // the switch flipped: same quads, same order, from their new places
+        if (_wmAll) { pb.update(); cb.update(); if (ub) ub.update(); if (eb) eb.update(); _wmAll = false; _wmStat.full += ub ? 3 : 2; }
         else {
-            if (_wmHi0 >= 0) { _wmUpload(pb, 8, _wmLo0, _wmHi0, false); _wmUpload(cb, 16, _wmLo0, _wmHi0, false); if (ub) _wmUpload(ub, 8, _wmLo0, _wmHi0, false); }
-            if (_wmHi1 >= 0) { _wmUpload(pb, 8, _wmLo1, _wmHi1, false); _wmUpload(cb, 16, _wmLo1, _wmHi1, false); if (ub) _wmUpload(ub, 8, _wmLo1, _wmHi1, false); }
+            if (_wmStep) _wmUploadP(pb, cb, ub, eb);
+            else if (_wmHi0 >= 0) { _wmUpload(pb, 8, _wmLo0, _wmHi0, false); _wmUpload(cb, 16, _wmLo0, _wmHi0, false); if (ub) _wmUpload(ub, 8, _wmLo0, _wmHi0, false); if (eb) _wmUpload(eb, 16, _wmLo0, _wmHi0, false); }
+            if (_wmHi1 >= 0) { _wmUpload(pb, 8, _wmLo1, _wmHi1, false); _wmUpload(cb, 16, _wmLo1, _wmHi1, false); if (ub) _wmUpload(ub, 8, _wmLo1, _wmHi1, false); if (eb) _wmUpload(eb, 16, _wmLo1, _wmHi1, false); }
         }
     }
     _wmLo0 = _wmLo1 = 1e9; _wmHi0 = _wmHi1 = -1;
+    if (_wmStep) { _wmDL.fill(1e9); _wmDH.fill(-1); }
     if (rutTune.on && _wmUV) _rutShaderGet();
-    const _wsh = rutTune.on && _wmUV && _rutShader ? _rutShader : _trailMeshShader;   // _wmUV: #247 builds the rut shader on the title, before the marks have UVs
+    const _rut = rutTune.on && _wmUV && _rutShader;   // _wmUV: #247 builds the rut shader on the title, before the marks have UVs
+    const _wsh = _wmEdge ? (_rut ? _smRutGet() : _smTrailGet()) : _rut ? _rutShader : _trailMeshShader;   // ADR 214 Amendment 2: the same two, soft-edged
     if (_wmMesh.shader !== _wsh) _wmMesh.shader = _wsh;
-    if (_wsh === _rutShader) { const L = _groundLight(), u = _rutU.uniforms.uRut; u[0] = L.x; u[1] = L.y; u[2] = L.i * Math.cos(L.elev) * rutTune.k; u[3] = rutTune.hi; _rutU.uniforms.uRut2[0] = rutTune.sh; _rutU.uniforms.uRut2[1] = rutTune.shMax; _rutU.update(); }
+    if (_rut) { const L = _groundLight(), u = _rutU.uniforms.uRut; u[0] = L.x; u[1] = L.y; u[2] = L.i * Math.cos(L.elev) * rutTune.k; u[3] = rutTune.hi; _rutU.uniforms.uRut2[0] = rutTune.sh; _rutU.uniforms.uRut2[1] = rutTune.shMax; _rutU.update(); }
     _wmMesh.position.set(ox, _wmS - _wmOrg);
 }
 function _linkMark(m, prev) {
@@ -18501,9 +19048,14 @@ const C_SPARK = rgbHex(255, 238, 170);
 // ⛔ The confetti (ADR 132) keeps its Graphics path exactly — it now draws UNDER the mesh, the one visible difference,
 // and only while confetti and smoke overlap. Live: sparkMeshTune.on may flip mid-race (the A/B rig does).
 const sparkMeshTune = { on: _qsp.get('sparkmesh') !== '0' };   // default on since 2026-10-27 — `?sparkmesh=0` = the Graphics fills
+// #322 (ADR 231 Amendment 10): an EMPTY mesh stays in the draw list at alpha 0 (Pixi's mesh pipe returns before the draw;
+// an alpha change is not a structure change), and a mesh empty last frame and this one is not touched at all. Hiding it
+// rebuilt its group's whole draw list each time the last particle died or the first was born. ?sparkidle=0 = the old
+// show and hide, and the buffer updates on every frame. Live.
+const sparkIdleTune = { on: _qsp.get('sparkidle') !== '0' };
 // One buffer set per mesh: _sp is the particle mesh in sparksLayer; _hs (ADR 144) the riding smoke drawn above the cars' lit copies.
 // U = the UVs: −1 on every spark/circle vertex (the ADR 145 puff shader's pass-through sentinel), an atlas cell on a smoke quad.
-const _spBuf = () => ({ P: new Float32Array(4096), U: new Float32Array(4096).fill(-1), C: new Float32Array(8192), I: new Uint32Array(6144), nv: 0, ni: 0, lastNi: 0, hiNi: 0, mesh: null, grown: false });
+const _spBuf = () => ({ P: new Float32Array(4096), U: new Float32Array(4096).fill(-1), C: new Float32Array(8192), I: new Uint32Array(6144), nv: 0, ni: 0, lastNi: 0, hiNi: 0, mesh: null, grown: false, idle: false });
 const _sp = _spBuf();
 const _spPts = [];   // one circle's outline, reused
 function _spRoom(B, nv, ni) {
@@ -18539,6 +19091,8 @@ function _spCircle(B, e, s, o, col, alpha) {
     I[q++] = ctr + 1; I[q++] = ctr; I[q++] = B.nv - 1; B.ni = q;
 }
 function _spFlush(B, parent, label) {
+    const quiet = sparkIdleTune.on;
+    if (quiet && B.idle && B.ni === 0 && B.mesh && !B.grown) return;   // #322: flushed empty last frame, empty now
     if (!B.mesh || B.grown) {
         const geometry = new MeshGeometry({ positions: B.P, uvs: B.U, indices: B.I });
         geometry.addAttribute('aColor', { buffer: B.C, format: 'float32x4' });
@@ -18556,7 +19110,8 @@ function _spFlush(B, parent, label) {
     const shader = smokeLookTune.on ? _smokeShader() : _trailMeshShader;   // ADR 145: the puff-atlas shader passes sparks through
     if (B.mesh.shader !== shader) B.mesh.shader = shader;
     if (smokeLookTune.on) geo.getBuffer('aUV').update(B.nv * 8);
-    B.mesh.visible = B.ni > 0;
+    if (quiet) { if (!B.mesh.visible) B.mesh.visible = true; B.mesh.alpha = B.ni > 0 ? 1 : 0; B.idle = B.ni === 0; }   // #322
+    else { if (B.mesh.alpha !== 1) B.mesh.alpha = 1; B.mesh.visible = B.ni > 0; B.idle = false; }
 }
 // ADR 144: the RIDING smoke's own mesh. ⚠ Since CAR LIGHTING (ADR 115) every car is drawn a SECOND time in _carLitLayer — the
 // normal-mapped mesh by day, the [cover, lit] pairs by night — and that layer sits in _reflectiveOverlay, above the whole
@@ -18571,7 +19126,7 @@ let _tsmLayer = null;
 function _tsmParent() {
     if (!_tsmLayer) {
         // ⚠ a viewport child added at runtime: safe only because under ?tilt=1 the buffer is never detached (see _tiltSignsPose)
-        _tsmLayer = new Container(); _tsmLayer.label = 'tiltSmoke';
+        _tsmLayer = _obFront(new Container()); _tsmLayer.label = 'tiltSmoke';
         viewport.addChildAt(_tsmLayer, viewport.getChildIndex(_tiltBB || _tmLayer || _gameSprite) + 1);
     }
     return _tsmLayer;
@@ -20285,6 +20840,7 @@ const MOTOR_NEEDS = [null,                               // the minimum spec for
     { grip: 2, accel: 1 },
     { grip: 2, handling: 1, accel: 2 },
     { grip: 3, handling: 2, accel: 2 }];   // ADR 168: one STEER level lighter at every motor from the Built six (was 1/2/3) — part of the path's price
+if (oneTiresTune.on) for (const need of MOTOR_NEEDS) if (need) delete /** @type {any} */ (need).handling;   // ADR 301: the motor asks for Tires and Acceleration only
 // ⭐ THE ARMS RACE (ADR 287, #296; ?armsrace=1, off by default; needs the field sync). The racers fit a motor at fieldSyncTune.due
 // (3 / 5 / 7 / 9); the police bring the unit that answers it ONE RACE LATER. On the racers' night a cop keeps only a thin margin
 // over the fastest racer (thin; lawThin for your patrol car in THE LAW), never less; from the next race the full margin is back.
@@ -20352,6 +20908,10 @@ function applyRivalPath(rv, race) {
 }
 function aiEngineTier(o) { return _ownsCar(o) ? Math.max(0, Math.min(MOTOR_TIER_MAX, o.upgrades.motor | 0)) : specEngineTier(state.raceNumber); }
 function aiAccelTier(o) { return _ownsCar(o) ? Math.min(aiEngineTier(o), o.upgrades.accel | 0) : specEngineTier(state.raceNumber); }
+// ADR 305 (the default since 2026-12-21; ?rivalaccel=0 the old way): a part is worth the same on every car. A rival on its path gets the player's bought-ACCEL
+// multiplier (_specAccelMul's 1 + 0.18 a step) for its own Acceleration level; off, its level only caps the engine tier, as before.
+const rivalAccelTune = { on: _qsp.get('rivalaccel') !== '0' };
+function aiBoughtAccelMul(o) { return rivalAccelTune.on && _ownsCar(o) ? 1 + lawTune.accelPerLvl * partSteps('accel', o.upgrades.accel | 0) : 1; }
 function aiEngineTop(o, c) { return _ownsCar(o) ? specTopAtTier(c, aiEngineTier(o)) : specEngineTop(c, state.raceNumber); }
 // The cops' reference top: the schedule, or the best motor in the field if a rival has bought past it.
 function fieldEngineTop(c) {
@@ -20363,7 +20923,7 @@ function fieldEngineTop(c) {
 // How many motor steps an upgrade falls short of the motor (ADR 136): thirst for Fuel Economy, the tires' line for Tires.
 // ⚠ A MAXED upgrade covers any motor — Fuel Economy and Tires stop at 3 while the last motor is 4, and before this a car
 // with both maxed was still billed the thirst and told its motor was too much for it (owner, 2026-10-25).
-function motorShort(k, lvl) { const L = lvl ?? (state.carUpgrades[k] | 0); return Math.max(0, playerEngineTier() - (L >= UPGRADES_LOCAL[k].max ? MOTOR_TIER_MAX : L)); }
+function motorShort(k, lvl) { const L = lvl ?? (state.carUpgrades[k] | 0); return Math.max(0, playerEngineTier() - (L >= PART_LEVELS ? MOTOR_TIER_MAX : L)); }   // ADR 300: pinned to the ladder's top, so a level 4 is never a forced buy
 // PRACTICE PICKS ITS MOTOR TOO (owner, 2026-11-03): the free try-out loadout carries a Motor (ghostUpgrades.motor), every one of
 // them and no MOTOR_NEEDS — free to try, so a Big-block on stock tires is yours to feel. Only the player's car reads it; the shop,
 // Sal, the cops' heat and the texts stay season-only (motorOn).
@@ -20406,7 +20966,7 @@ function stepAiEngine(o, dt, policyTgt, top, spec, wear, draftMul, floor, brakeR
     const tgt = Math.min(policyTgt, grassEngineCap(gr.hard, o.speed));
     const tires = spec.engTires === 'up' ? (o.upgrades ? o.upgrades.grip : 0) : spec.engTires;
     const rate = rateOverride != null ? rateOverride
-               : (tgt > o.speed ? rivalTune.accelMul * spec.lean * engineForce(o.speed, top, aiAccelTier(o), wear, floor)
+               : (tgt > o.speed ? rivalTune.accelMul * spec.lean * aiBoughtAccelMul(o) * engineForce(o.speed, top, aiAccelTier(o), wear, floor)
                                   * draftMul * (gr.hard ? grassTraction(o.speed, tires, newgripTune.on ? (o._ngSlick ?? state.slick ?? 0) : state.slick || 0) : (newgripTune.on ? _ngDrive(o._markGrip ?? 1) : 1))
                                 : (newgripTune.on ? brakeRate * _ngBrake(o._markGrip ?? 1) : brakeRate));   // ADR 184: last step's surface grip (stamped by stepAiBody)
     o.speed += Math.sign(tgt - o.speed) * Math.min(Math.abs(tgt - o.speed), rate * dt);
@@ -21554,6 +22114,24 @@ const aiLabTune = { rivalMode: false, aggro: 1.0,
 //     pure craft with no risk (the lab read it at +10.2% pace, damage unchanged, 2026-08-18); `throttle` (+15.2% at 2.5×
 //     damage) is the risk layer and stays out. Live: __pixi.botDemo.layers.
 const botAceTune = { on: _qsp.get('botace') !== '0' };
+// ADR 304 (dev, the bot in the player's car only): how hard it holds the gas. Each lift is given back by this share, so a
+// speed target under the car's top becomes target + h × (top − target); 1 = never lifts. `?gashold=h` sets both halves,
+// `?gasholdcar=` the lift for a car ahead, `?gasholdbend=` the lift for a bend. 0 (the default) is the bot as it was.
+const _ghQ = (k) => { const v = _qsp.get(k); return v == null || v === '' ? null : Math.max(0, Math.min(1, +v || 0)); };
+const gasHoldTune = { car: _ghQ('gasholdcar') ?? _ghQ('gashold') ?? 0, bend: _ghQ('gasholdbend') ?? _ghQ('gashold') ?? 0 };
+// ADR 304 Amendment 1 (dev): the same hold on the RIVALS, graded by rank. `?rivalgashold=top` or `top,back`: the hold of
+// the best rival (rank 0) and of the last, the ranks between on a straight line (one number = the whole field alike).
+// Off (the default): the rivals as they were. Not during the start lockout, not for a bus, not in THE LAW.
+const rivalGasHoldTune = (() => {
+    const q = _qsp.get('rivalgashold'); if (q == null || q === '') return { on: false, top: 0, back: 0 };
+    const p = q.split(',').map(x => Math.max(0, Math.min(1, +x || 0))), top = p[0], back = p.length > 1 ? p[1] : p[0];
+    return { on: top > 0 || back > 0, top, back };
+})();
+function rivalGasHold(rv) {
+    if (rv.bus || state.law || !(rv.rank >= 0)) return 0;
+    const n = state.rivals ? state.rivals.length : 0, s = n > 1 ? 1 - Math.min(1, rv.rank / (n - 1)) : 1;
+    return rivalGasHoldTune.back + (rivalGasHoldTune.top - rivalGasHoldTune.back) * s;
+}
 // ── THE TRAFFIC PLANNER (ADR 211, #161; default, `?plan=0` off) ───────────────────────────────────────────────────────────
 // A racer PLANS a route through traffic instead of reacting to one lead car. Every frame it projects each car in view
 // forward at that car's own speed (and its sideways drift, up to latT s) and files it under every SLOT its body covers:
@@ -21670,14 +22248,22 @@ function craftRecSample(dt) {
     R.spdSum += state.speed; R.spdN++;
     const _sg = _roadSegAt(Math.round(cy)), off = _sg ? state.carX - _sg.cx : state.carX;   // ADR 286: the car's place across the road, in the road's frame (a bend moves carX with no move across)
     let nearGap = Infinity, nearSpd = 0;
+    const TR = traceTune.on, see = TR ? traceTune.pass : 520;   // ADR 286: with the trace on a pass is watched from further out, and by the road's frame (raw x is no guide to a lane that far up a bend)
     for (const tc of state.traffic) {
         const gap = cy - tc.y, dx = tc.x - state.carX, adx = Math.abs(dx);
+        let sep = adx;
+        if (TR && gap > 0 && gap < see) { const ts = _roadSegAt(Math.round(tc.y)); if (ts) sep = Math.abs(tc.x - ts.cx - off); }
         // nearest same-lane car ahead → is this driver being HELD UP right now?
         if (gap > 0 && gap < 400 && adx < LANE_WIDTH * 0.5 && gap < nearGap) { nearGap = gap; nearSpd = tc.speed; }
         // per-car overtake tracking: arm while it's ahead and roughly in our path
         let e = R._track.get(tc);
-        if (gap > 0 && gap < 520 && adx < LANE_WIDTH) {
-            if (!e) { e = { x0: state.carX, gap0: gap, commitGap: -1, minClear: Infinity, spd: tc.speed, o0: off, rg: -1, rc: 0 }; R._track.set(tc, e); }
+        if (gap > 0 && gap < see && sep < LANE_WIDTH) {
+            if (!e) { e = { x0: state.carX, gap0: gap, commitGap: -1, minClear: Infinity, spd: tc.speed, o0: off, rg: -1, rc: 0, inl: false, lg: -1, lc: 0 }; R._track.set(tc, e); }
+            if (TR) {                                                       // ADR 286: the gap at which the car last LEFT this one's lane (half a lane apart across the road). A 20 px wander does not trip it
+                const inl = sep < LANE_WIDTH * 0.5;
+                if (e.inl && !inl) { e.lg = gap; e.lc = ((state.fwdSpeed ?? state.speed) - tc.speed) * SCROLL_MULTIPLIER; }
+                e.inl = inl;
+            }
             // COMMIT = the gap at which we'd moved a meaningful step off the line we held when first seeing it
             if (e.commitGap < 0 && Math.abs(state.carX - e.x0) > 20) e.commitGap = gap;
             if (e.rg < 0 && Math.abs(off - e.o0) > 20) { e.rg = gap; e.rc = ((state.fwdSpeed ?? state.speed) - tc.speed) * SCROLL_MULTIPLIER; }   // ADR 286: the same commit measured in the road's frame, with the closing speed (px/s) at that moment
@@ -21687,7 +22273,8 @@ function craftRecSample(dt) {
             if (gap < -70) {                                               // cleared it → bank the overtake
                 if (e.minClear < Infinity && state.speed > e.spd)
                     R.passes.push({ commitGap: e.commitGap, minClear: +e.minClear.toFixed(1), dSpd: +(state.speed - e.spd).toFixed(1),
-                        t: +R.t.toFixed(1), g: Math.round(e.rg), tg: e.rg > 0 && e.rc > 1 ? +(e.rg / e.rc).toFixed(2) : -1, v: +(state.speed / R.topRef).toFixed(3) });   // ADR 286: when, the road-frame commit gap (px, -1 none), the gap in time accepted (s, -1 none), pace carried past as a share of top
+                        t: +R.t.toFixed(1), g: Math.round(e.rg), tg: e.rg > 0 && e.rc > 1 ? +(e.rg / e.rc).toFixed(2) : -1, v: +(state.speed / R.topRef).toFixed(3),
+                        gl: Math.round(e.lg), tgl: e.lg > 0 && e.lc > 1 ? +(e.lg / e.lc).toFixed(2) : -1 });   // ADR 286: when, the road-frame commit gap (px, -1 none), the gap in time accepted (s, -1 none), pace carried past as a share of top
                 R._track.delete(tc);
             }
         }
@@ -21725,7 +22312,10 @@ const traceTune = {
     tick: 0.1, keep: 12,          // each car's history: a sample every tick seconds, keep of them (a little over a second)
     see: 700,                     // px along the road, either way, inside which another car's history is kept
     lead: 400,                    // px: a car this near ahead, in the player's path, is what a lift is filed against
-    turnIn: 0.05, turnOut: 0.02,  // rad of road turn over the next second: a corner opens at turnIn, closes after 0.5 s under turnOut
+    needIn: 1.5, needOut: 0.9,    // a corner, by what the bend asks of the car (_traceNeed, 1 = kDrivable's limit at this race's top speed): opens at needIn over the next second of travel, closes after 0.5 s under needOut. Set from the owner's second season (2026-12-20): he holds 90% pace up to 1.5, and above it pace falls and the car runs onto the verge. About 7 corners a race. The first cut (road turn of 0.05 rad) was open for 90% of a race, the second (0.5 / 0.3) for 84%
+    pass: 900,                    // px ahead at which a pass starts to be watched with the trace on (craftRec's own 520 capped the commit distance)
+    join: 1,                      // s: contacts with the same car this close together are one hit
+    drv: 0.25,                    // s between samples of the drive series (the file's `drive`)
     max: 240 * 1024,              // bytes: under the inbox's 256 KB
 };
 const traceRec = {
@@ -21733,12 +22323,20 @@ const traceRec = {
     me: /** @type {any[]} */ ([]), hist: new Map(), stamp: 0,
     corner: /** @type {any} */ (null), quiet: 0, lift: /** @type {any} */ (null), wasOn: true,
     lastHitT: -99, lastHitWith: /** @type {any} */ (null), civ: 0, hits: 0, offT: 0, last: /** @type {any} */ (null),
+    hitOpen: new Map(),           // car → { row, t0, t }: its hit still open to further contacts
+    drive: /** @type {any} */ (null), drvAcc: 0,
+    keys: 0, touches: 0,          // input events seen during the race: which device drove it
 };
+if (traceTune.on) {
+    addEventListener('keydown', e => { if (!e.repeat) traceRec.keys++; });
+    addEventListener('touchstart', () => { traceRec.touches++; }, { passive: true });
+}
 const _trR = (v, p = 1) => Math.round(v * p) / p;
 function _traceStart() {
     const T = traceRec;
     T.race = state.raceNumber; T.t = 0; T.acc = 0; T.rows = []; T.hitQ.length = 0; T.me = []; T.hist.clear(); T.stamp = 0;
     T.corner = null; T.quiet = 0; T.lift = null; T.wasOn = true; T.lastHitT = -99; T.lastHitWith = null; T.civ = 0; T.hits = 0; T.offT = 0;
+    T.hitOpen.clear(); T.drive = { off: [], v: [], on: [], brk: [], need: [], turn: [], lead: [] }; T.drvAcc = 0; T.keys = 0; T.touches = 0;
     T.top = Math.max(1, specEngineTop(car(), state.raceNumber));
     craftRecStart();
 }
@@ -21761,7 +22359,13 @@ function _traceSee(o, kind, cy, myOff) {
 }
 function _traceHit(o, vn, cy, off, seg, spd) {
     const T = traceRec, h = T.hist.get(o), kind = _ixKind(o);
-    const row = /** @type {any} */ ({ e: 'hit', t: _trR(T.t), k: kind, vn: Math.round(vn), since: T.t - T.lastHitT < 9 ? _trR(T.t - T.lastHitT, 100) : -1, same: T.lastHitWith === o ? 1 : 0,
+    const open = T.hitOpen.get(o);
+    if (open && T.t - open.t < traceTune.join) {                                // the same meeting of two cars: one row, not one a contact
+        const r = open.row; r.n++; if (vn > r.vn) r.vn = Math.round(vn); r.dur = _trR(T.t - open.t0, 100);
+        open.t = T.t; T.lastHitT = T.t; T.lastHitWith = o;
+        return;
+    }
+    const row = /** @type {any} */ ({ e: 'hit', t: _trR(T.t, 10), n: 1, dur: 0, k: kind, vn: Math.round(vn), since: T.t - T.lastHitT < 9 ? _trR(T.t - T.lastHitT, 100) : -1, same: T.lastHitWith === o ? 1 : 0,
         v: _trR(spd / T.top, 1000), edge: Math.round(Math.abs(off) - seg.hw), inLift: T.lift ? 1 : 0, inCorner: T.corner ? 1 : 0 });
     if (h && h.a.length && T.me.length) {
         const am = T.me, ac = h.a, n = Math.min(am.length, ac.length, 11), m0 = am[am.length - n], c0 = ac[ac.length - n];
@@ -21776,6 +22380,7 @@ function _traceHit(o, vn, cy, off, seg, spd) {
         row.turn = _trR(seg.theta - m0.th, 1000); row.lift = _trR(lifted / n, 100); row.brake = _trR(braked / n, 100);
     }
     T.rows.push(row); T.hits++;
+    T.hitOpen.set(o, { row, t0: T.t, t: T.t });
     T.lastHitT = T.t; T.lastHitWith = o;
 }
 // The nearest car ahead in the player's path, from the histories: [history, px ahead] or null.
@@ -21790,6 +22395,15 @@ function _traceOpen(off, dir, hw, gap) {
     if (Math.abs(want) > hw - LANE_WIDTH * 0.3) return 0;
     for (const h of traceRec.hist.values()) { const c = h.a[h.a.length - 1]; if (c && c.g > -80 && c.g < gap + 120 && Math.abs(c.off - want) < LANE_WIDTH * 0.6) return 0; }
     return 1;
+}
+// What a row of road asks of the car's turning, as a share of what it has at this race's top speed: the bend's curvature
+// (cornerSpeedAhead's three-probe sagitta, corrected for the road's lean) over kTop, kDrivable at top on this grip.
+// 1 = cannot be held flat out; a bend of need n can be held at top / sqrt(n) by the lateral limit.
+function _traceNeed(row, kTop) {
+    const A = _roadSegAt(row - CHEV_D), B = _roadSegAt(row), C = _roadSegAt(row + CHEV_D);
+    if (!A || !B || !C) return 0;
+    const m = B.m || 0;
+    return 2 * Math.abs((A.cx + C.cx) * 0.5 - B.cx) / (CHEV_D * CHEV_D) / (newengineTune.on ? Math.pow(1 + m * m, 1.5) : 1) / kTop;
 }
 function traceSample(dt) {
     if (!traceTune.on || state.gameState !== 'playing') return;
@@ -21822,22 +22436,33 @@ function traceSample(dt) {
         for (const [o, h] of T.hist) if (h.seen !== T.stamp) T.hist.delete(o);
         if (T.lift) { const c = T.lift.h.a[T.lift.h.a.length - 1]; if (c && T.hist.has(T.lift.o) && c.g < T.lift.gMin) T.lift.gMin = c.g; }
     }
-    // a corner: the road's turn over the next second of travel
-    const ahead = _roadSegAt(Math.round(cy - Math.max(200, Math.min(900, spd * SCROLL_MULTIPLIER))));
+    // a corner: what the road asks of the car over the next second of travel
+    const look = Math.max(200, Math.min(900, spd * SCROLL_MULTIPLIER)), ahead = _roadSegAt(Math.round(cy - look));
     const turn = ahead ? ahead.theta - seg.theta : 0, on = thr >= 0.5 && !brk, oh = off / seg.hw;
+    const kTop = kDrivable(T.top, playerTireLevel(), surfaceGripAt(seg));
+    let need = 0; if (kTop > 0) for (let i = 0; i <= 3; i++) need = Math.max(need, _traceNeed(Math.round(cy - look * i / 3), kTop));
+    // the drive itself, a sample every drv seconds: a reader can cut corners, verge use and lifts again from this
+    T.drvAcc += dt;
+    if (T.drvAcc >= traceTune.drv) {
+        T.drvAcc %= traceTune.drv;
+        const D = T.drive, ld = _traceLead(off), lc = ld && ld.a[ld.a.length - 1];
+        D.off.push(Math.round(oh * 100)); D.v.push(Math.round(spd / T.top * 100)); D.on.push(on ? 1 : 0); D.brk.push(brk ? 1 : 0);
+        D.need.push(Math.min(999, Math.round(need * 100))); D.turn.push(Math.round(turn * 100)); D.lead.push(lc ? Math.round(lc.g) : -1);
+    }
     let C = T.corner;
-    if (!C && Math.abs(turn) >= traceTune.turnIn) {
+    if (!C && need >= traceTune.needIn) {
         let cars = 0; for (const h of T.hist.values()) { const c = h.a[h.a.length - 1]; if (c && c.g > 0 && c.g < traceTune.lead) cars++; }
-        C = T.corner = { t0: T.t, pk: turn, vIn: spd / T.top, vMin: spd, on0: on ? 1 : 0, tOff: on ? -1 : 0, tOn: -1, brk: 0, oIn: oh, oMin: oh, oMax: oh, cars, hit: 0 };
+        C = T.corner = { t0: T.t, pk: turn, need, vIn: spd / T.top, vMin: spd, on0: on ? 1 : 0, tOff: on ? -1 : 0, tOn: -1, brk: 0, oIn: oh, oMin: oh, oMax: oh, cars, hit: 0 };
         T.quiet = 0;
     }
     if (C) {
         if (Math.abs(turn) > Math.abs(C.pk)) C.pk = turn;
+        if (need > C.need) C.need = need;
         if (spd < C.vMin) C.vMin = spd;
         if (C.tOff < 0 && !on) C.tOff = T.t - C.t0; else if (C.tOff >= 0 && C.tOn < 0 && on) C.tOn = T.t - C.t0;
         if (brk) C.brk += dt;
         if (oh < C.oMin) C.oMin = oh; if (oh > C.oMax) C.oMax = oh;
-        T.quiet = Math.abs(turn) < traceTune.turnOut ? T.quiet + dt : 0;
+        T.quiet = need < traceTune.needOut ? T.quiet + dt : 0;
         if (T.quiet >= 0.5) { _traceCornerEnd(spd); }
     }
     // a lift: the pedal comes off (or the brake goes on) with a car ahead in the player's path
@@ -21855,12 +22480,12 @@ function traceSample(dt) {
 function _traceCornerEnd(spd) {
     const T = traceRec, C = T.corner; T.corner = null; if (!C) return;
     if (T.t - C.t0 < 0.8) return;                                               // 0.5 s of it is the quiet tail
-    T.rows.push({ e: 'corner', t: _trR(C.t0), dur: _trR(T.t - C.t0), turn: _trR(C.pk, 1000), vIn: _trR(C.vIn, 1000), vMin: _trR(C.vMin / T.top, 1000), vOut: _trR(spd / T.top, 1000),
+    T.rows.push({ e: 'corner', t: _trR(C.t0, 10), dur: _trR(T.t - C.t0, 10), turn: _trR(C.pk, 1000), need: _trR(C.need, 100), vIn: _trR(C.vIn, 1000), vMin: _trR(C.vMin / T.top, 1000), vOut: _trR(spd / T.top, 1000),
         on0: C.on0, tOff: _trR(C.tOff, 100), tOn: _trR(C.tOn, 100), brk: _trR(C.brk, 100), oIn: _trR(C.oIn, 100), oMin: _trR(C.oMin, 100), oMax: _trR(C.oMax, 100), cars: C.cars, hit: C.hit });
 }
 function _traceLiftEnd(off) {
     const T = traceRec, L = T.lift; T.lift = null; if (!L) return;
-    T.rows.push({ e: 'lift', t: _trR(L.t0), dur: _trR(T.t - L.t0, 100), k: L.k, gap: Math.round(L.gap), close: Math.round(L.cl), tg: L.cl > 1 ? _trR(L.gap / L.cl, 100) : -1, v: _trR(L.v, 1000),
+    T.rows.push({ e: 'lift', t: _trR(L.t0, 10), dur: _trR(T.t - L.t0, 100), k: L.k, gap: Math.round(L.gap), close: Math.round(L.cl), tg: L.cl > 1 ? _trR(L.gap / L.cl, 100) : -1, v: _trR(L.v, 1000),
         brk: L.brk, openL: L.openL, openR: L.openR, gMin: Math.round(L.gMin), moved: Math.round(off - L.off0), hit: L.hit, corner: L.corner });
 }
 // The race is over: close what is open, build the file, post it. `__pixi.traceLast()` keeps the last one.
@@ -21868,11 +22493,12 @@ function _traceEnd(dnf) {
     const T = traceRec; if (!traceTune.on || T.race < 0) return;
     if (T.corner) { T.quiet = 9; _traceCornerEnd(state.fwdSpeed ?? state.speed); }
     if (T.lift) _traceLiftEnd(state.carX - ((_roadSegAt(Math.round(carY())) || { cx: state.carX }).cx));
-    const out = { kind: 'pavement-trace', v: 1, build: BUILD, version: VERSION, when: new Date().toISOString(), race: T.race, seed: state.worldSeed >>> 0, q: location.search,
-        bot: !!(window.__bot && window.__bot.on), w: innerWidth, h: innerHeight, touch: navigator.maxTouchPoints || 0, pad: !!_padTrigAnalog,
-        secs: _trR(T.t), top: _trR(T.top), dnf: dnf || null, place: state.finishPlace || 0, damage: _trR(state.damage, 1000),
+    const out = { kind: 'pavement-trace', v: 2, build: BUILD, version: VERSION, when: new Date().toISOString(), race: T.race, seed: state.worldSeed >>> 0, q: location.search,
+        bot: !!(window.__bot && window.__bot.on), w: innerWidth, h: innerHeight, touch: navigator.maxTouchPoints || 0, pad: !!_padTrigAnalog, keys: T.keys, touches: T.touches,
+        set: { type: selectedGameType, diff: state.difficulty, traffic: state.trafficMax, rivals: state.rivalCount },   // the race it was: two files compare only on the same settings
+        secs: _trR(T.t), top: _trR(T.top), dnf: dnf || null, place: dnf ? 0 : playerPlace(), damage: _trR(state.damage, 1000),
         n: { civPassed: T.civ, hits: T.hits, offRoadSecs: _trR(T.offT), corners: 0, lifts: 0 },
-        craft: craftRecDump(), passes: craftRec.passes, rows: T.rows, cut: 0 };
+        craft: craftRecDump(), passes: craftRec.passes, rows: T.rows, drive: { dt: traceTune.drv, ...T.drive }, cut: 0 };
     for (const r of T.rows) { if (r.e === 'corner') out.n.corners++; else if (r.e === 'lift') out.n.lifts++; }
     let body = JSON.stringify(out);
     while (body.length > traceTune.max && out.rows.length) { out.rows = out.rows.slice(0, out.rows.length * 0.8 | 0); out.cut = 1; body = JSON.stringify(out); }   // too big for the inbox: the last rows go, and the file says so
@@ -22457,7 +23083,7 @@ const busTune = {
 const _busGapX = (a, b) => (a.bus || b.bus) ? busTune.hy - pairGapH() / 2 : 0;
 const _busHalfWX = (a, b) => (a.bus || b.bus) ? busTune.hx - _pairHalfWEff() / 2 : 0;
 function massOf(o) {
-    if (o === state) return contactTune.massPlayer;
+    if (o === state) return (state.carUpgrades.armor | 0) > PART_LEVELS ? contactTune.massPlayer * level4Tune.massMul : contactTune.massPlayer;   // ADR 300: a caged car is heavier in a hit
     if (o.bus) return busTune.mass;
     if (o.isCop) return _copRamming(o) ? contactTune.massCopRam : contactTune.massCop;
     if (o.upgrades) return contactTune.massRival;
@@ -25089,9 +25715,14 @@ function stepRivals(dt) {
             const _gr = rv._grass || _GRASS_NONE;
             // …and the CORNER SPEED the shared model handed back (b.cornerSpd, Infinity = none): the road ahead on today's
             // surface — a rival eases to it on the same integrator as any other target (a hard shed reads on the brake lights).
-            const tgt = Math.min(grassEngineCap(_gr.hard, rv.speed), b.cornerSpd ?? Infinity, (fillTune.on && rv.seeking) ? _rivalStopSpd(rv) : Infinity, _pitMakeSpd(rv, cruise), b.followSpd >= 0 ? followTarget(b, cruise, spdFloor)   // (stepAiEngine re-applies the grass cap; Math.min is idempotent, and rv._braking below wants the fully-capped target)
+            let _tBend = b.cornerSpd ?? Infinity, _tCar = b.followSpd >= 0 ? followTarget(b, cruise, spdFloor)
                       : b.brake ? spdFloor
-                      : (b.accel ? cruise : cruise * 0.9));
+                      : (b.accel ? cruise : cruise * 0.9);
+            if (rivalGasHoldTune.on && !startLock) {            // ADR 304 Amdt 1 (?rivalgashold=): each lift given back by this rival's share. With it on, _tw below reads 7 for a held lift
+                const _gh = rivalGasHold(rv);
+                if (_gh > 0) { if (_tBend < cruise) _tBend += _gh * (cruise - _tBend); if (_tCar < cruise) _tCar += _gh * (cruise - _tCar); }
+            }
+            const tgt = Math.min(grassEngineCap(_gr.hard, rv.speed), _tBend, (fillTune.on && rv.seeking) ? _rivalStopSpd(rv) : Infinity, _pitMakeSpd(rv, cruise), _tCar);   // (stepAiEngine re-applies the grass cap; Math.min is idempotent, and rv._braking below wants the fully-capped target)
             if (ixStat.log) rv._tgtV = tgt;                     // ADR 285 telemetry, only while a rig's hit log is on: the speed the engine was given this step
             // …and WHY it is under the cruise (_tw): 0 it is not · 1 coasting (0.9 × cruise, the driver is off the gas) · 2 the brake floor · 3 following a civilian · 4 following another car · 5 the corner speed · 6 the verge cap · 7 a stop or the pit lane. _wr: the engine's wear.
             if (_ixC) { rv._cF = cruise; rv._wr = damageWearOf(rv.dmg);
@@ -25099,10 +25730,10 @@ function stepRivals(dt) {
                     : b.followSpd >= 0 ? (tgt === followTarget(b, cruise, spdFloor) ? (b.leadCiv ? 3 : 4) : 7) : tgt === (b.brake ? spdFloor : cruise * 0.9) ? (b.brake ? 2 : 1) : 7; }
             rv._braking = tgt < rv.speed - 15;                  // render-only: actively shedding speed → brake lights (see renderRivals). The restraint above is worthless if the player can't SEE the car defer.
             if (rv.speed < cruise * 0.88) rv._stuckT += dt; // dev metric: time actually spent meaningfully under cruise (braking, follow, OR the traffic speed-pin below) — mechanism-agnostic so it A/Bs cleanly; includes the launch ramp, which is identical across A/B
-            // Accelerate on the PLAYER's curve: base c.accel, +30%/accel-lvl, tapered toward
-            // cruise (so rivals can't leap off the line); braking keeps the firmer rivalTune.brake.
-            // Accel taper toward cruise (keeps rivals from leaping off the line) — but while
-            // actively DODGING, floor it (passThrust) so a committed overtake reaches cruise
+            // Accelerate on the PLAYER's curve (engineForce: the same clamped taper, full force below a third of
+            // the top), tapered toward this rival's cruise; braking keeps the firmer rivalTune.brake. Also shared
+            // since ADR 305 (?rivalaccel=0 the old way): the bought-ACCEL multiplier, +18% a level, through aiBoughtAccelMul in stepAiEngine.
+            // While actively DODGING the taper is floored (passThrust) so a committed overtake reaches cruise
             // instead of starving at ~5% thrust near the top and stalling door-to-door. The
             // cruise cap on tgt is unchanged, so this only sharpens a decided pass. At low
             // speed the raw taper already exceeds the floor, so the launch is untouched.
@@ -25223,7 +25854,7 @@ function stepRivals(dt) {
                 //  that fell off-screen at speed must actually shed to its offDrag pace, else it holds ~full cruise out of sight
                 //  and reels the player in on the mini-map faster than intended (worst on Hard, where cruise is high).
                 if (rv.speed > offCruise) rv.speed = Math.max(offCruise, rv.speed - rivalTune.accelMul * c.accel * (1 + 0.3 * aiAccelTier(rv)) * dt);
-                else rv.speed += Math.min(offCruise - rv.speed, rivalTune.accelMul * engineForce(rv.speed, offCruise, aiAccelTier(rv), damageWearOf(rv.dmg)) * dt); // ramp UP toward offCruise on the shared curve
+                else rv.speed += Math.min(offCruise - rv.speed, rivalTune.accelMul * aiBoughtAccelMul(rv) * engineForce(rv.speed, offCruise, aiAccelTier(rv), damageWearOf(rv.dmg)) * dt); // ramp UP toward offCruise on the shared curve
             }
         }
         if (!rv.finished && rv.distance >= fin) { rv.finished = true; rv.dnf = false; rv.finishTime = state.raceElapsed; } // CROSSING THE LINE = a finish, even coasting in wrecked/dry — it UN-DNFs (only a still-moving car reaches fin); rv.dnfReason stays for the "Finished - ..." caveat
@@ -25491,6 +26122,32 @@ function _pinEdge(label, above, x) {
     label.y = above ? _pinTopY(label) : lift ? Math.min(_pinBotY(), playerTag.y - playerTag.height - 4) : _pinBotY();
 }
 const PT_TAG_ALPHA = 0.85, PT_FAR_ALPHA = 0.4, PT_FAR_SCREENS = 2;
+// RIVAL TAGS IN 3D (owner, 2026-12-28, #226): a tag stands above its car with a small chevron pointing down at it
+// (`?tagchev=0` = the tag alone, on the roof). In a view with the horizon on screen a car ahead is IN the picture however
+// far, so it gets no ▲ edge tag, and its own tag fades out with distance, gone by TAG_FAR rows ahead (`?tagfar=N`, 0 = no
+// fade): tags never pile up at the horizon.
+const TAG_CHEV = _qsp.get('tagchev') !== '0', TAG_CHEV_H = 6;
+const TAG_FAR = (() => { const n = +_qsp.get('tagfar'); return _qsp.has('tagfar') && Number.isFinite(n) ? Math.max(0, Math.min(4000, n)) : 900; })();
+const _hzView = () => _tiltLiveNow && !NO_HORIZON && !!_tiltU && _tiltU.uniforms.uSky[0] > _visTop();
+// Tags over bunched cars would lie on top of each other: nearest car first, a tag that would cover one already placed
+// steps up above it (its chevron stays on its car).
+/** @type {any[]} */
+const _tagStack = [];
+function _tagStackRun() {
+    const S = _tagStack.sort((a, b) => b.y - a.y);
+    for (let i = 1; i < S.length; i++) {
+        const t = S[i];
+        for (let pass = 0; pass < 2; pass++) for (let j = 0; j < i; j++) {
+            const o = S[j];
+            if (Math.abs(t.x - o.x) < (t.width + o.width) / 2 + 2 && t.y > o.y - o.height && t.y - t.height < o.y) t.y = o.y - o.height;
+        }
+    }
+}
+function _tagChev(rv, x, y, a) {
+    let c = rv._chev;
+    if (!c) { c = rv._chev = new Graphics().poly([-5, -TAG_CHEV_H, 5, -TAG_CHEV_H, 0, 0]).fill({ color: C_WHITE }).stroke({ color: C_BLACK, width: 1.5, join: 'round' }); rivalTagsLayer.addChild(c); }
+    c.x = x; c.y = y; c.alpha = a; c.visible = true;
+}
 function _ptPin(rv, sy, ox, tagX) {
     if (rv.label.alpha !== PT_TAG_ALPHA) rv.label.alpha = PT_TAG_ALPHA;   // unpinned: the ordinary tag's alpha
     const P = _ptYouPlace, p = rv._ptPlace;
@@ -25498,6 +26155,7 @@ function _ptPin(rv, sy, ox, tagX) {
     const above = rv.live ? _pinAbove(sy) : rv.distance > state.distance;
     const below = rv.live ? _pinBelow(sy) : !above;
     if (!above && !below) return false;
+    if (above && _hzView()) return false;   // the horizon is on screen: a car ahead is in the picture, and a ▲ tag would only cover it
     // Off the ring rv.y is stale, so project its distance gap the way the ring places a car (same anchor as sy).
     let s = sy, x = tagX;
     if (!rv.live) { const tp = tiltProject(rv.carX + ox, carY() - (rv.distance - state.distance) * SCROLL_MULTIPLIER - BASE_CAR.h / 2, tiltTune.carH, _tpB); s = tp.y - 6; x = tp.x; }
@@ -25527,7 +26185,7 @@ function renderBus() {
 function renderRivals() {
     _clearDrawn(lawEscBar);                 // THE CATCH's pressure bar is redrawn from scratch each frame
     _clearDrawn(moodBarG);                  // …and ?mood=2's debug bars (skipped outright when the readout is off)
-    _pinScratch.length = 0;
+    _pinScratch.length = 0; _tagStack.length = 0;
     _placeTagsRank();                       // PLACE TAGS (ADR 102): every rival's place, and YOU's tag text
     renderBus();                            // ADR 265: the Rivals race's bus (outside the field)
     if (!state.rivals) return;
@@ -25545,6 +26203,7 @@ function renderRivals() {
         if (rv._tRing) { _sv(rv._tRing, false); if (rv._tHalo) _sv(rv._tHalo, false); }   // RIVAL TEMPERAMENT's outline and its glow: hidden unless _moodOutline shows them below, this frame
         if (rv._barLbl) _sv(rv._barLbl, false);   // …and ?mood=2's bar labels, unless _moodDrawBars draws the stack
         if (rv._sp) _sv(rv._sp, false);           // …and WORDS' speech bubble (ADR 114), unless _speechDraw places it
+        if (rv._chev) rv._chev.visible = false;   // …and the tag's chevron, unless the tail places it
         _sv(rv.label, rv.live && !rv._lawGone);   // a LINGERING row (released while visible — see _releasePerp) is a car, not a case: it draws, but carries no tag. Without this the label froze on its last text ("TARGET"/"STOPPED") because the refinement block below is lawTarget-gated and linger clears that flag
         // THE LAW · TARGET MARKER. The car you're after has to be findable at a glance — a minimap dot
         // isn't enough when it's the whole point of the shift. On screen the tag reads TARGET in warning
@@ -25636,8 +26295,14 @@ function renderRivals() {
         // An edge-pinned tag keeps its compass position (and its text: _moodTag, which writes the tag, waits) — but the CAR is
         // still on screen, so it keeps wearing its outline. The tag pins with the roof ~30 px inside the top edge.
         if (_tagPinned) { if (!rv.lawTarget) { _temperTick(rv); _moodOutline(rv, performance.now()); } continue; }
+        // a far tag fades (a horizon view only), and past TAG_FAR it and everything hung on it is off
+        const _tf = TAG_FAR > 0 && _hzView() ? 1 - clamp01((carY() - rv.y - TAG_FAR * 0.55) / (TAG_FAR * 0.45)) : 1;
+        if (_tf < 0.03) { _sv(rv.label, false); if (!rv.lawTarget) _moodOutline(rv, performance.now()); continue; }
+        if (_tf < 1) rv.label.alpha *= _tf;
+        const _chev = TAG_CHEV && _tiltLiveNow && _svGet(rv.label);
         rv.label.x = tagX;
-        rv.label.y = sy;
+        rv.label.y = _chev ? sy - TAG_CHEV_H : sy;
+        if (_chev) { _tagChev(rv, tagX, sy + 2, rv.label.alpha); _tagStack.push(rv.label); }
         if (!rv.lawTarget) {
             _moodTag(rv);                                // RIVAL TEMPERAMENT (the Rivals race), or ?mood=2's debug words: a no-op unless one is on (a LAW tag rewrites its own text every frame)
             _moodOutline(rv, performance.now());         // …and the outline on the car, placed every frame (round 21)
@@ -25646,6 +26311,7 @@ function renderRivals() {
             if (moodTune.hud && _svGet(rv.label)) _moodDrawBars(rv, tagX, sy + 6, tagZ);   // ?mood=2: the labelled bar stack beside the car (sy + 6 is the car's top on screen)
         }
     }
+    if (_tagStack.length > 1) _tagStackRun();
     _resolvePinnedTags();   // …now that every tag has its final text (and therefore its width), stack them
     _svFlush();             // ADR 231 (?onebuild=1): each staged visibility, written once
 }
@@ -27241,7 +27907,7 @@ function lawFieldSize() {
 // ⚠ Read the note on accelPerLvl before tuning this against a chase that feels uncatchable — it buys
 // time-to-top-speed, never top speed.
 function _specAccelMul() {
-    const bought = 1 + lawTune.accelPerLvl * (state.carUpgrades.accel | 0);
+    const bought = 1 + lawTune.accelPerLvl * partSteps('accel', state.carUpgrades.accel | 0);   // ADR 300: level 4 is a double step
     return state.law ? lawTune.cruiserAccel * bought : bought;
 }
 // PURSUIT LIVE — a runner has come past you and the lightbar is on. Only THE CATCH has a patrol pace to
@@ -30348,7 +31014,7 @@ const nearTune = { on: _qsp.get('threads') === '1' || _qsp.get('tips') !== '0', 
 // queue is clear; capped per race at `capFrac` x the race's pot. What's still queued at the race's end goes to the phone, with its cash.
 // ⭐ THE WORD FIRST, THE MONEY MUCH LATER (owner, 2026-11-08): every combo's end holds all tips for `delay` + up to `delayVar` s,
 // and none lands while a new combo is running, so the centre word has the moment to itself and the messages get a cooldown.
-const tipTune = { on: _qsp.get('tips') !== '0', gap: 7, delay: 8, delayVar: 6, capFrac: 0.3, chance0: 0.35, chancePer: 0.15, amt: [[0, 0], [5, 12], [8, 15]], perCount: 1, maxTip: 20, fall: [7, 16], col: 0xb07f12 };
+const tipTune = { on: _qsp.get('tips') !== '0', gap: 7, delay: 8, delayVar: 6, capFrac: TIP_CAP_FRAC, chance0: 0.35, chancePer: 0.15, amt: [[0, 0], [5, 12], [8, 15]], perCount: 1, maxTip: 20, fall: [7, 16], col: 0xb07f12 };
 const TIP_HANDLES = ['@d_rov', '@nightowl', '@turnout_tina', '@scanner_sam', '@kev.k', '@lane_splitter', '@momo', '@overpass_gang', '@jaybird', '@rikki.r'];
 // The amount comes first and says it is money (owner, 2026-12-17), so the words don't: short, and about what they saw.
 const TIP_LINES = [[],
@@ -30759,11 +31425,11 @@ function _carComment(when) {
         if (gas <= carTalkTune.low) return say("your tank's low. keep an eye out for a gas stop.", "your tank's low. fill up at sal's.");
     }
     const motor = motorOn(), tier = motor ? playerEngineTier() : 0, name = MOTOR_NAMES[tier].toLowerCase();
-    const short = motor ? ['grip', 'handling', 'accel', 'fuel'].find(k => motorShort(k) > 0) : null;
-    const missing = ['grip', 'handling', 'accel', 'armor', 'fuel'].filter(k => !(up[k] | 0));
+    const short = motor ? SHOP2_BOARD.find(k => k !== 'armor' && motorShort(k) > 0) : null;
+    const missing = SHOP2_BOARD.filter(k => !(up[k] | 0));
     if (short) { if (when !== 'final') return say(`that ${name} is too much for your ${CAR_PART_WORD[short]}.`, `that ${name} is too much for your ${CAR_PART_WORD[short]}. sal can sort it.`); }
-    else if (tier >= 1) return `that ${name} suits your tires and steering. good pairing.`;
-    else if (!missing.length) return "tires, steering, the works. that's a well-matched car.";
+    else if (tier >= 1) return oneTiresTune.on ? `that ${name} suits your tires. good pairing.` : `that ${name} suits your tires and steering. good pairing.`;
+    else if (!missing.length) return oneTiresTune.on ? "tires, armor, the works. that's a well-matched car." : "tires, steering, the works. that's a well-matched car.";
     if (when === 'final') return 'that car did everything you asked of it.';
     if (missing.length === 5) return say("the car's stock. the rest is on you.", "the car's stock, so sal has plenty to work with.");
     return say(`no ${CAR_PART_WORD[missing[0]]} upgrade on the car yet.`, `no ${CAR_PART_WORD[missing[0]]} upgrade on the car yet. sal can sort it.`);
@@ -31844,12 +32510,14 @@ function updateHud() {
 // ============================================================================
 
 const gHud = new Container();
+gHud.label = 'hudSide';
 app.stage.addChild(gHud);
 
 // ---- Top-bar HUD — the horizontal dock used when horizontal real estate is low (hudDock()==='top'):
 // a compact strip across the reserved TOP_BAND that mirrors the side HUD's readouts in one row. The
 // vertical side HUD is hidden while this is up (see updateGutterSigns). x-positions are tuning knobs. ----
 const gTopBar = new Container();
+gTopBar.label = 'hudTop';
 app.stage.addChild(gTopBar);
 // Pursuit HEAT lamp — a mini lightbar (two circles) drawn in the PLACE sign slot of either
 // dock. hs 0 = dark outlines (the lamp exists, no heat) · 1 = STALKING: the cruiser's own
@@ -33488,6 +34156,61 @@ const padLabels = {
     // distracting, and the control PRIMER now teaches the throttle rule by acting it out on the rim.)
 };
 for (const k in padLabels) padLayer.addChild(padLabels[k]);
+// ⭐ MARKS (#339, ADR 231 Amendment 11): THE HELD RING AND THE KNOB ARE MOVED, NOT REDRAWN. Pixi answers "rebuild this
+// draw list" for any batchable Graphics whose CONTENT changed, and the controls drew the ring into padGfx on every frame
+// a thumb was down: the pad's list rebuilt and the ring tessellated again on 100% of those frames (and on every frame of
+// the race in JOYSTICK + BUTTONS and ARC WHEEL, thumb or no thumb). A mark is a Graphics of its own, drawn once around
+// (0, 0); a frame writes its x, y and alpha, none of which is a content change. It is drawn again only when its SHAPE
+// changes: the radius, the line width, or where the control's edge cuts it. The cut depends only on the ring's place
+// relative to the edge, so a ring docked on the band's top line keeps its shape while it slides along it.
+// Marks sit directly ABOVE their layer's Graphics, where the ring was always drawn last, so the paint order is the same.
+// `?padmarks=0` = drawn into the Graphics every frame, as before; live as padMarksTune.on (the slots below exist either
+// way, hidden and empty, so the switch can be flipped mid-race for a same-page A/B).
+const padMarksTune = { on: _qsp.get('padmarks') !== '0' };
+const _markSlot = (pool) => {
+    const s = { g: new Graphics(), kind: '', r: -1, w: -1, cut: false, x0: 0, y0: 0, x1: 0, y1: 0 };
+    s.g.visible = false;
+    pool.layer.addChildAt(s.g, pool.layer.getChildIndex(pool.under) + 1 + pool.slots.length);
+    pool.slots.push(s);
+    return s;
+};
+// Slots made at boot (two thumbs and ARC WHEEL's dot; one stick), so a first touch mid-race adds no child.
+const _mkMarks = (layer, under, n) => { const pool = { layer, under, slots: [], n: 0 }; for (let i = 0; i < n; i++) _markSlot(pool); return pool; };
+const _padMarks = _mkMarks(padLayer, padGfx, 3);
+const _uiMarks = _mkMarks(touchUiLayer, touchUiGfx, 1);
+// One mark this frame: `kind` 'ring' (a stroked circle, cut by `clip` as _thumbRing cuts it) or 'dot' (a filled one).
+function _mark(pool, kind, x, y, r, a, w, clip = null) {
+    const s = pool.slots[pool.n] || _markSlot(pool);
+    pool.n++;
+    const cut = !!clip && !(x - r >= clip.x0 && x + r <= clip.x1 && y - r >= clip.y0 && y + r <= clip.y1);
+    const x0 = cut ? clip.x0 - x : 0, y0 = cut ? clip.y0 - y : 0, x1 = cut ? clip.x1 - x : 0, y1 = cut ? clip.y1 - y : 0;
+    if (s.kind !== kind || s.r !== r || s.w !== w || s.cut !== cut || s.x0 !== x0 || s.y0 !== y0 || s.x1 !== x1 || s.y1 !== y1) {
+        s.kind = kind; s.r = r; s.w = w; s.cut = cut; s.x0 = x0; s.y0 = y0; s.x1 = x1; s.y1 = y1;
+        s.g.clear();
+        if (kind === 'dot') s.g.circle(0, 0, r).fill({ color: C_WHITE });
+        else _ringPath(s.g, 0, 0, r, { width: w, color: C_WHITE }, cut ? { x0, y0, x1, y1 } : null);
+    }
+    s.g.x = x; s.g.y = y; s.g.alpha = a;
+}
+// After the painters: each slot's visibility written once (a slot that stays shown never flips inside a frame).
+function _marksShow(pool) { for (let i = 0; i < pool.slots.length; i++) { const g = pool.slots[i].g, v = i < pool.n; if (g.visible !== v) g.visible = v; } }
+// THE HELD RING, wherever a band control draws one: a mark, or with ?padmarks=0 drawn into `g` as before.
+function _heldRing(g, x, y, t, r, k, clip) {
+    if (padMarksTune.on) _mark(_padMarks, 'ring', x, y, r, t.ringInk * k, t.line, clip); else _thumbRing(g, x, y, t, r, k, clip);
+}
+// WHAT padGfx HOLDS, as numbers (#339): the painters write them to _plk and ask _padLive(n); padGfx is cleared and drawn
+// again only when one of them changed. n = 0 = it holds nothing (THUMB CONTROL, ARC WHEEL, STEERING WHEEL: all marks).
+const _plk = new Float64Array(13), _plkWas = new Float64Array(13);
+let _plkN = -1;   // how many numbers the last draw was keyed on; -1 = unknown, draw again
+function _padLive(n) {
+    if (!padMarksTune.on) return true;                 // cleared at the top of _drawJoypadBody, every frame
+    let same = n === _plkN;
+    for (let i = 0; same && i < n; i++) same = _plk[i] === _plkWas[i];
+    if (same) return false;
+    _plkN = n; _plkWas.set(_plk);
+    _clearDrawn(padGfx);
+    return true;
+}
 app.stage.addChild(radarLayer);  // above gHud/gTopBar so the radar can sit ON the dash's plate, not under it
 app.stage.addChild(padLayer);   // added after gHud/gTopBar → the control surface sits above every dock
 
@@ -33498,8 +34221,10 @@ app.stage.addChild(padLayer);   // added after gHud/gTopBar → the control surf
 const _padShown = new Set();
 function drawJoypad() {
     _padShown.clear();
+    _padMarks.n = 0;
     _drawJoypadBody();
     if (_obOn) for (const k in padLabels) { const l = padLabels[k], v = _padShown.has(l); if (l.visible !== v) l.visible = v; }
+    _marksShow(_padMarks);
 }
 function _drawJoypadBody() {
     const band = padFree() ? null : padBandRect();     // STEERING WHEEL never draws a band (its fit fallback reserves one silently — see padBandNeed)
@@ -33516,13 +34241,13 @@ function _drawJoypadBody() {
     padLayer.x = viewport.x; padLayer.y = viewport.y;
     padLayer.scale.copyFrom(viewport.scale);
     const t = joypadTune, g = padGfx;
-    _clearDrawn(g);
+    if (!padMarksTune.on) { _clearDrawn(g); _plkN = -1; }   // #339: with marks, padGfx is cleared only when what it holds changes (_padLive)
     if (_preview.on) _paintPreviewDim(padPreviewDim, _previewTop());
-    if (pvStick) { _drawGhostStick(g); return; }
+    if (pvStick) { if (padMarksTune.on) { _plkN = -1; _clearDrawn(g); } _drawGhostStick(g); return; }   // the preview's ghost: drawn every frame, as before
     // THE STEERING WHEEL carries no words — the wheel is the affordance and the primer teaches it — so it
     // forks out before the label solve. Its rim is baked; `g` gets only the held ring.
-    if (_padKind === 'rim') { _padLabelPx = 0; drawPadRim(t, fp, g); return; }
-    if (!band) return;   // only the band controls go on from here (THUMB FLUSH, the one band-less control that did, is retired)
+    if (_padKind === 'rim') { _padLabelPx = 0; _padLive(0); drawPadRim(t, fp, g); return; }
+    if (!band) { _padLive(0); return; }   // only the band controls go on from here (THUMB FLUSH, the one band-less control that did, is retired)
     // ONE geometry solve per frame, shared by the bake's fingerprint and the live half below.
     const p = _padKind === 'thumb' ? padGeom() : _padKind === 'stick' ? padStickGeom() : _padKind === 'arc' ? padArcGeom() : null;
     _padBake(t, band, p);
@@ -33534,9 +34259,9 @@ function _drawJoypadBody() {
     // One painter per surviving _padKind, and no fall-through: JOYPAD's 12-point plus legend was the
     // block that used to stand here, and it went with the mode (ADR 058). Its arm labels came out of the
     // shared `padLabels` pool, which the two painters below still use.
-    if (_padKind === 'thumb') { drawPadThumb(g, t, p, place); return; }
-    if (_padKind === 'stick') { drawPadStick(g, t, p, place); return; }
-    if (_padKind === 'arc') { drawPadArc(g, t, p); return; }
+    if (_padKind === 'thumb') { _padLive(0); drawPadThumb(g, t, p, place); return; }
+    if (_padKind === 'stick') { drawPadStick(g, t, p, place); return; }   // keys padGfx itself: the pedals live there
+    if (_padKind === 'arc') { _padLive(0); drawPadArc(g, t, p); return; }
 }
 // The still half, rebuilt only when its fingerprint changes. ⚠ THE KEY CARRIES EVERY INPUT THE BAKE READS — the
 // band, the geometry AND the look dials and the TINT — or a dial poked live (or the TINT slider) would go silently
@@ -33588,7 +34313,7 @@ function _drawPadKnob(g, t, p) {
     const thumbHeld = padThumbHeld(p);
     let drew = false;
     const clip = _bandClip(p);
-    const ring = (x, y) => { _thumbRing(g, cx + Math.max(-fr, Math.min(fr, x - cx)), cy + Math.max(-r, Math.min(r, y - cy)), t, kr, 1, clip); drew = true; };
+    const ring = (x, y) => { _heldRing(g, cx + Math.max(-fr, Math.min(fr, x - cx)), cy + Math.max(-r, Math.min(r, y - cy)), t, kr, 1, clip); drew = true; };
     for (const tp of touchMap.values()) if (padDrives(tp, p, thumbHeld)) ring(tp.x, tp.y);
     // THE PRIMER'S GHOST gets the ring a real thumb would (ADR 067) — every control's picture answers the
     // ghost as it answers a finger (the wheel's rim, the buttons, 1-HAND's stick). Picture only.
@@ -33702,7 +34427,7 @@ function drawPadRim(t, p, g) {
         _rimLift = Math.max(-p.travel, Math.min(p.travel, r.lift));
         // THE HELD RING (ADR 067) at the thumb's DOCKED point ON THE WHEEL — under the thumb when it is on the
         // rim, and left on the rim when the thumb is up the screen: the place to bring it back to.
-        _thumbRing(g, p.cx + Math.sin(_rimAng) * p.R, p.hubY - _rimLift - Math.cos(_rimAng) * p.R, t, _ringR(t), 1, _bandClip(p));
+        _heldRing(g, p.cx + Math.sin(_rimAng) * p.R, p.hubY - _rimLift - Math.cos(_rimAng) * p.R, t, _ringR(t), 1, _bandClip(p));
     } else if (_rimAng || _rimLift) {
         // LET GO → home. frLerp per the frame-rate rule, so the wind-back takes the same wall-time at any Hz.
         const k = frLerp(t.rimReturn, _lastDt);
@@ -33780,16 +34505,23 @@ function drawPadStick(g, t, p, place) {
     // Pedals. These DO answer a press (a discrete target with no feedback reads as broken — the plus gets
     // away with it only because the car itself is the feedback), but the answer is a wash of fill inside
     // the same outline, never a moved or resized button.
-    const btn = (rc, lbl) => {
-        // …and they answer the PRIMER's ghost too (picture only — input never reads it), as the wheel's rim does.
-        const hit = pressedAt(rc.x, rc.y, rc.w, rc.h) || (!!_primerGhost && inRect(_primerGhost, rc.x, rc.y, rc.w, rc.h));
-        if (hit) g.roundRect(rc.x, rc.y, rc.w, rc.h, 12).fill({ color: C_WHITE, alpha: t.btnInk });
-        g.roundRect(rc.x, rc.y, rc.w, rc.h, 12).stroke({ width: t.line, color: C_WHITE, alpha: t.ink });
+    // …and they answer the PRIMER's ghost too (picture only — input never reads it), as the wheel's rim does.
+    const hitOf = (rc) => pressedAt(rc.x, rc.y, rc.w, rc.h) || (!!_primerGhost && inRect(_primerGhost, rc.x, rc.y, rc.w, rc.h));
+    const hitGas = hitOf(p.gas), hitBrake = hitOf(p.brake);
+    // #339: the washes and outlines are drawn again only when a pedal is pressed or let go, or a rect or a dial moves.
+    const K = _plk, ga = p.gas, br = p.brake;
+    K[0] = hitGas ? 1 : 0; K[1] = hitBrake ? 1 : 0; K[2] = ga.x; K[3] = ga.y; K[4] = ga.w; K[5] = ga.h; K[6] = br.x; K[7] = br.y; K[8] = br.w; K[9] = br.h; K[10] = t.line; K[11] = t.ink; K[12] = t.btnInk;
+    const live = _padLive(13);
+    const btn = (rc, lbl, hit) => {
+        if (live) {
+            if (hit) g.roundRect(rc.x, rc.y, rc.w, rc.h, 12).fill({ color: C_WHITE, alpha: t.btnInk });
+            g.roundRect(rc.x, rc.y, rc.w, rc.h, 12).stroke({ width: t.line, color: C_WHITE, alpha: t.ink });
+        }
         place(lbl, rc.x + rc.w / 2, rc.y + rc.h / 2);
         lbl.alpha = hit ? 1 : t.labelInk;
     };
-    btn(p.gas, padLabels.up);
-    btn(p.brake, padLabels.down);
+    btn(p.gas, padLabels.up, hitGas);
+    btn(p.brake, padLabels.down, hitBrake);
     _drawStickKnob(g, t, p);
 }
 
@@ -33845,15 +34577,17 @@ function drawPadArc(g, t, p) {
     }
     const kGrow = frLerp(t.arcKnobEase, _lastDt);
     _arcKnobK += ((held ? 1 : 0) - _arcKnobK) * kGrow;
-    const k = _arcKnobK < 0.01 ? 0 : _arcKnobK;
+    // #339: with marks the last 1% of the grow is snapped as the first 1% always was. The ease only approaches 1, so the
+    // radius kept changing by a sliver of a pixel for a second or two after a touch and the mark was drawn again each frame.
+    const k = _arcKnobK < 0.01 ? 0 : (padMarksTune.on && _arcKnobK > 0.99) ? 1 : _arcKnobK;
     const kx = p.cx + Math.sin(th) * rr, ky = p.cy - Math.cos(th) * rr;   // the rim's own point rule (_bakePadArc's ptAt)
     const small = Math.max(4, Math.round((p.bot - p.top) * t.dot));
     const big = _ringR(t, (p.bot - p.top) * t.arcKnob);
     const kr = small + (big - small) * k;
     // The resting dot's FILL fades out as the ring grows in, so a held knob is outline only — nothing drawn
     // under the thumb, nothing at its centre.
-    if (k < 1) g.circle(kx, ky, kr).fill({ color: C_WHITE, alpha: t.dotInk * (1 - k) });
-    if (k > 0) _thumbRing(g, kx, ky, t, kr, k, _bandClip(p));
+    if (k < 1) { if (padMarksTune.on) _mark(_padMarks, 'dot', kx, ky, kr, t.dotInk * (1 - k), 0); else g.circle(kx, ky, kr).fill({ color: C_WHITE, alpha: t.dotInk * (1 - k) }); }
+    if (k > 0) _heldRing(g, kx, ky, t, kr, k, _bandClip(p));
 }
 // THE HELD RING's radius (column px): a control's own size where that is bigger, never under ringMinCss.
 const _ringR = (t, rCol = 0) => Math.max(rCol, t.ringMinCss / (viewport.scale.y || 1));
@@ -33866,8 +34600,9 @@ const _ringR = (t, rCol = 0) => Math.max(rCol, t.ringMinCss / (viewport.scale.y 
 // and cut where it leaves the rect, each cut bisected onto the edge. A mask would be a stencil pass every
 // frame for a two-pixel line, on a Graphics the rest of the pad shares. Polylines, never Graphics.arc()
 // (the ARC WHEEL's stray-wedge trap).
-function _thumbRing(g, x, y, t, r, k = 1, clip = null) {
-    const style = { width: t.line, color: C_WHITE, alpha: t.ringInk * k };
+function _thumbRing(g, x, y, t, r, k = 1, clip = null) { _ringPath(g, x, y, r, { width: t.line, color: C_WHITE, alpha: t.ringInk * k }, clip); }
+// The ring's geometry, for _thumbRing and for a mark (#339: drawn once around (0, 0) with the clip moved to match).
+function _ringPath(g, x, y, r, style, clip) {
     if (!clip || (x - r >= clip.x0 && x + r <= clip.x1 && y - r >= clip.y0 && y + r <= clip.y1)) { g.circle(x, y, r).stroke(style); return; }
     const N = 72, step = (Math.PI * 2) / N;
     const pt = (a) => [x + Math.cos(a) * r, y + Math.sin(a) * r];
@@ -33957,7 +34692,7 @@ function _drawStickKnob(g, t, p) {
     for (const tp of touchMap.values()) {
         if (!padStickOwns(tp, p)) continue;
         const dx = Math.max(-s.r, Math.min(s.r, tp.x - s.cx));   // along the bar (Amendment 3): X is all it reads, so the ring rides its middle
-        _thumbRing(g, s.cx + dx, s.cy, t, ringR, 1, _bandClip(p));
+        _heldRing(g, s.cx + dx, s.cy, t, ringR, 1, _bandClip(p));
     }
 }
 
@@ -35481,9 +36216,28 @@ function drawGlobalSettings(ctx) {
     }
 }
 
+// #339: FLOATING STICK's zone is drawn again only when the stick is born somewhere else (or its size changes), and its
+// held ring is a mark. _uiZone holds the origin and the size the zone was last drawn for; NaN = not drawn by that path.
+const _uiZone = [NaN, NaN, NaN];
 function drawMobileHud() {
-    _clearDrawn(touchUiGfx);
+    _uiMarks.n = 0;
+    _drawMobileHudBody();
+    _marksShow(_uiMarks);
+}
+function _drawMobileHudBody() {
     _hideAllUiLabels();
+    if (padMarksTune.on && isMobile && controlMode === 'onehand' && joyActive && !CONTROL_PICKER) {
+        const jr = joyR(), z = _uiZone;
+        if (z[0] !== joyOriginX || z[1] !== joyOriginY || z[2] !== jr) {
+            z[0] = joyOriginX; z[1] = joyOriginY; z[2] = jr;
+            _clearDrawn(touchUiGfx);
+            touchUiGfx.roundRect(joyOriginX - jr, joyOriginY - jr, jr * 2, jr * 2, 14).fill({ color: C_WHITE, alpha: 0.08 });
+        }
+        _mark(_uiMarks, 'ring', joyOriginX + joyDx, joyOriginY + joyDy, _ringR(joypadTune), joypadTune.ringInk, joypadTune.line, _joyClip(joyOriginX, joyOriginY));
+        return;
+    }
+    _uiZone[0] = NaN;
+    _clearDrawn(touchUiGfx);
 
     if (!isMobile || !controlMode) {
         // Still show the floating joystick visualisation for desktop mouse-drag
@@ -35657,16 +36411,16 @@ function shopRows() { return SHOP2 ? (motorOn() ? 4 : 3) : upgKeys().length + 2;
 // with no answer to the half of a race the spec engine never covered: out of corners, out of traffic,
 // and off the line. It is a normal shop line in every mode now. (⚠ It cannot change the STEADY-STATE
 // closing rate — two cars at their tops close only on the difference between them. See lawTune.accelPerLvl.)
-const UPGRADE_KEYS_LOCAL = ["grip", "handling", "armor", "fuel", "accel"];
+const UPGRADE_KEYS_LOCAL = PART_KEYS;   // ADR 301: four (five with ?onetires=0)
 const UPGRADE_KEYS_MOTOR = [...UPGRADE_KEYS_LOCAL, 'motor'];   // ADR 136: the motor joins the garage
 function upgKeys() { if (motorOn()) { _motorEnsure(); return UPGRADE_KEYS_MOTOR; } return UPGRADE_KEYS_LOCAL; } // the one resolution point — a future per-mode split belongs here
 const UPGRADES_LOCAL = {
-    grip:     { name: "Tires",        desc: "Corner grip — carry more speed before you slide", max: 3 }, // road cornering + grass traction
-    handling: { name: "Handling",     desc: "Sharper turn-in — point and dodge quicker",       max: 3 }, // wheel + heading response rate
-    armor:    { name: "Armor",        desc: "Less damage taken — buys you hits against the cops", max: 3 }, // ADR 166: three levels like the rest (see armorMult)
-    fuel:     { name: "Fuel Economy", get desc() { return motorOn() ? 'Burns less gas per mile — and keeps a big motor from drinking' : 'Burns less gas per mile'; }, max: 3 }, // efficiency, not a bigger tank; the motor's thirst is motorShort's
-    accel:    { name: "Acceleration", desc: "Get to speed quicker — out of corners and off the line", max: 3 }, // every mode; see _specAccelMul
-    motor:    { name: "Motor",        desc: "Top speed — if your tires, steering and acceleration can use it", get max() { return _motorCap(); } }, // ADR 136/143: the motor only (see upgKeys); the top motor is the max, so the bar shows the whole ladder, and each step needs its MOTOR_NEEDS spec
+    grip:     { name: "Tires",        desc: oneTiresTune.on ? "Turns better — more grip and a quicker turn-in" : "Corner grip — carry more speed before you slide", get max() { return partMax(); }, desc4: oneTiresTune.on ? "Race compound — half the grip lost to weather, and the sharpest turn-in" : "Race compound — rain, snow and mud take half as much grip" }, // road cornering + grass traction
+    handling: { name: "Handling",     desc: "Sharper turn-in — point and dodge quicker",       get max() { return partMax(); }, desc4: "Quick rack — a double step, the sharpest turn-in there is" }, // wheel + heading response rate
+    armor:    { name: "Armor",        desc: "Less damage taken — buys you hits against the cops", get max() { return partMax(); }, desc4: "Roll cage — full pace until the car is badly hurt, and more weight in a hit" }, // ADR 166: three levels like the rest (see armorMult)
+    fuel:     { name: "Fuel Economy", get desc() { return motorOn() ? 'Burns less gas per mile — and keeps a big motor from drinking' : 'Burns less gas per mile'; }, get max() { return partMax(); }, desc4: "Lean tune — the least gas this car can burn" }, // efficiency, not a bigger tank; the motor's thirst is motorShort's
+    accel:    { name: "Acceleration", desc: "Get to speed quicker — out of corners and off the line", get max() { return partMax(); }, desc4: "Race gearing — a double step, and all the pull the biggest motor has" }, // every mode; see _specAccelMul
+    motor:    { name: "Motor",        desc: oneTiresTune.on ? "Top speed — if your tires and acceleration can use it" : "Top speed — if your tires, steering and acceleration can use it", get max() { return _motorCap(); } }, // ADR 136/143: the motor only (see upgKeys); the top motor is the max, so the bar shows the whole ladder, and each step needs its MOTOR_NEEDS spec
 };
 // ARMOUR is ARMOUR in every mode. (It was briefly re-badged "Push Bar" for THE LAW; that copy promised
 // "ram harder", which armour has never done — it only ever scaled damage TAKEN. The cruiser's real
@@ -35674,11 +36428,11 @@ const UPGRADES_LOCAL = {
 // label in effStr, which is where the player actually reads it.) The accessor stays as the ONE place a
 // line's name is resolved, so the shop and the title picker can never disagree.
 function upgDef(key) { return UPGRADES_LOCAL[key]; }
-// Cost is indexed by the buyer's CURRENT level, shared by the lines that don't price apart (every one
-// maxes at level 3, so it reads entries 0-2).
+// Cost is indexed by the buyer's CURRENT level, shared by the lines that don't price apart (the ladder's
+// three levels read entries 0-2; level 4 has one price of its own, see upgradeCost and ADR 300).
 // ONE ladder for all five parts (ADR 166: armour has three levels like the rest, so it pays the rest's prices —
 // it was priced apart at 110 / 240 / 400 while its three plates were the old levels 3-5).
-const UPGRADE_COST_LOCAL = [50, 100, 150];
+const UPGRADE_COST_LOCAL = PART_LADDER;
 // ⭐ ADR 166: the SCALE a saved armour level is written in. A save from before (five levels, no `ar` mark)
 // is read old − 2 — the old level 2 is the new stock, so nobody loses protection — and every save since
 // writes ARMOR_SCALE beside the levels. Read through armorFromSave by every loader (season, LAW, ghost).
@@ -35686,6 +36440,7 @@ const ARMOR_SCALE = 3;
 function armorFromSave(lvl, scale) { return scale === ARMOR_SCALE ? lvl | 0 : Math.max(0, (lvl | 0) - 2); }
 // Cost of the NEXT level of `key` given the current level. The motor has its own table; every part rides the shared ladder.
 function upgradeCost(key, lvl) {
+    if (key !== 'motor' && lvl >= PART_LEVELS && level4On()) return level4Price();   // ADR 300: level 4, one price for every part; ADR 301: a higher one in the four-part shop
     const t = key === 'motor' ? motorTune.cost : UPGRADE_COST_LOCAL;
     return t[Math.max(0, Math.min(t.length - 1, lvl))];
 }
@@ -35713,9 +36468,10 @@ function effStr(key, lvl) {
     // never drift from the dial.
     if (key === 'armor') {
         const t = state.law ? lawTune.cruiserArmorMult : armorMult, i = Math.min(lvl, t.length - 1);
-        return `${e.sign}${Math.round((1 - t[i] / t[0]) * 100)}${e.suf}`;
+        const m = state.law ? t[i] : playerArmorMult(lvl);   // ADR 300: the player's level 4
+        return `${e.sign}${Math.round((1 - m / t[0]) * 100)}${e.suf}`;
     }
-    return `${e.sign}${e.per * lvl}${e.suf}`;
+    return `${e.sign}${e.per * partSteps(key, lvl)}${e.suf}`;
 }
 const SHOP_GO_H = 56;   // (GO's Y and the row count are shopLayout().goY / shopRows() — mode-dependent)
 // The shop's message line (see shopActivateItem's GO branch + renderShop's FUEL row): the empty-tank refusal
@@ -35992,11 +36748,9 @@ const purseTune = {
     shares: [1.0, 0.55, 0.40, 0.30, 0.22, 0.16, 0.12], // payout share by place, field of up to 7; clamped to the last entry beyond
     dnfShare: 0.10,           // wreck / out-of-gas / time-up consolation (place is last anyway)
     bustedShare: 0,           // CONFISCATED — the harsh end, by design (see the note above; don't "fix" the spiral here, fix it with armour reachability)
-    diffMult: { easy: 0.9, medium: 1.0, hard: 1.2 },   // danger pay — see the header note; scales the whole pot (consolations included)
+    diffMult: PURSE_DIFF_MULT,   // { easy 0.9, medium 1.0, hard 1.2 } (game-logic, ADR 301) — danger pay — see the header note; scales the whole pot (consolations included)
 };
-// ADR 128's FOLD (measured on #119): under the window a race pays by place only — the time bonus is gone — so the pot and
-// the shares carry what each place used to earn in time bonus, keeping income matched to the garage for the whole field.
-const PURSE_FOLD = { base: 135, perRace: 29, shares: [1.0, 0.61, 0.46, 0.36, 0.28, 0.21, 0.15] };
+// ADR 128's FOLD — PURSE_FOLD, what a race pays by place under the window — lives in game-logic.js (ADR 301: the gate reads it).
 function pursePayout(raceNumber, place, dnf = null) {
     const F = windowOn() ? PURSE_FOLD : purseTune;
     const pot = (F.base + F.perRace * (Math.max(1, raceNumber) - 1))
@@ -36851,6 +37605,7 @@ function continueSeason() {
     state.wrecked = false;
     state.carUpgrades = { ...freshUpgrades(), ...s.upg };
     state.carUpgrades.armor = armorFromSave(state.carUpgrades.armor, s.ar);   // ADR 166: a five-level save resumes old − 2
+    capParts(mergeTires(state.carUpgrades));                                  // ADR 300: a saved level 4 resumes as level 3 under ?level4=0; ADR 301: Tires takes the higher of the two old levels
     state.gamePoints = s.pts; state.lastRacePoints = s.lastPts;
     state.seasonDone = false; state.newBest = false; state.gameOverReason = '';
     state.finalStandings = s.standings || null;
@@ -36889,6 +37644,7 @@ function continueLaw() {
     state.wrecked = false;
     state.carUpgrades = { ...freshUpgrades(), ...s.upg };
     state.carUpgrades.armor = armorFromSave(state.carUpgrades.armor, s.ar);   // ADR 166: a five-level save resumes old − 2
+    capParts(mergeTires(state.carUpgrades), PART_LEVELS);                     // ADR 300: THE LAW keeps three levels
     state.gamePoints = 0; state.lastRacePoints = 0;
     state.seasonDone = false; state.newBest = false; state.gameOverReason = '';
     state.finalStandings = null;
@@ -37538,7 +38294,7 @@ const ghostUpgrades = (() => {
         const s = JSON.parse(localStorage.getItem(GHOST_UPG_KEY)) || {};
         for (const k of Object.keys(u)) {
             const v = k === 'armor' ? armorFromSave(s[k], s.ar) : s[k] | 0;   // ADR 166: a five-level pick loads old − 2
-            if (v >= 0 && v <= 3) u[k] = v;
+            if (v >= 0 && v <= PART_LEVELS + 1) u[k] = Math.min(v, PART_LOAD_MAX);   // ADR 300: a level 4 pick loads as 3 under ?level4=0
         }
         const m = s.motor | 0; if (m >= 0 && m <= MOTOR_TIER_MAX) u.motor = m;
     } catch (e) {}
@@ -37547,7 +38303,7 @@ const ghostUpgrades = (() => {
 })();
 // The try-out grid's slots: the garage's parts + the Motor, its whole ladder (no cap, no needs — see _ownMotor).
 const GHOST_UPG_KEYS = [...UPGRADE_KEYS_LOCAL, 'motor'];
-const _gupgMax = (k) => k === 'motor' ? MOTOR_TIER_MAX : UPGRADES_LOCAL[k].max;
+const _gupgMax = (k) => k === 'motor' ? MOTOR_TIER_MAX : PART_LOAD_MAX;   // ADR 300: fixed at load (the grid's labels are made once)
 function saveGhostUpgrades() { lsSet(GHOST_UPG_KEY, JSON.stringify({ ...ghostUpgrades, ar: ARMOR_SCALE })); }   // ar: see armorFromSave
 
 function fmtRaceTime(s) {
@@ -39306,7 +40062,7 @@ const TUT_PAGES = [
         { icon: 'wrench', title: 'DAMAGE', desc: "Every hit takes a bite — a beaten-up car is slower and handles worse; an empty bar is a wreck. A wrench fixes it." },
         { icon: 'stops', title: 'PIT & FUEL STOPS', desc: 'A PIT bay on the right repairs everything; a GAS bay on the left fills the tank. They cost time, not money.' },
         { icon: 'cash', title: 'CASH', desc: 'A purse for where you finish. Not finishing pays scraps; getting busted pays nothing.' },
-        { icon: 'tag', title: "SAL'S GARAGE", desc: 'Between stages. Fuel and damage carry over — pay to fill and fix, then buy Tires, Handling, Armor, Fuel Economy or Acceleration.' },
+        { icon: 'tag', title: "SAL'S GARAGE", desc: 'Between stages. Fuel and damage carry over — pay to fill and fix, then buy ' + (oneTiresTune.on ? 'Tires, Armor, Fuel Economy or Acceleration.' : 'Tires, Handling, Armor, Fuel Economy or Acceleration.') },
         { icon: 'gear', col: C_SHOP_ENGINE_TXT, title: 'THE ENGINE', desc: "Top speed isn't for sale. A sealed spec engine steps the whole grid up together at stages 4, 7 and 10 — win by driving." },
     ] },
     { id: 'road', crumb: 'ROAD', heading: 'THE ROAD', rows: [
@@ -40294,7 +41050,7 @@ function renderMotorAsk() {
 // leave it unpayable is LOCKED (GAS FIRST / FIX FIRST — GAS as the HUD says it: "fuel" read as the MPG column), and
 // START refuses while there's cash to pay it with. A buy that eats into the bills' money is amber, not green.
 // One solve (shop2Layout) is read by the render AND the hit test — the old shop's rule.
-const SHOP2_BOARD = ['grip', 'handling', 'accel', 'armor', 'fuel'];   // the motor is not a column: it has its own box, which names what it needs
+const SHOP2_BOARD = oneTiresTune.on ? ['grip', 'accel', 'armor', 'fuel'] : ['grip', 'handling', 'accel', 'armor', 'fuel'];   // the motor is not a column: it has its own box, which names what it needs
 const SHOP2_SHORT = { grip: 'TIRES', handling: 'STEER', accel: 'ACCEL', armor: 'ARMOR', fuel: 'MPG' };
 // Design sizes in game px, floored at nuTune.labelMinCss on screen like every other surface (the mock drew at the
 // portrait phone's floor, ~19 px, so on a phone these ARE the floor).
@@ -40327,8 +41083,10 @@ function shop2Solve(k, fit, stack = false) {
     const billH = Math.max(64, billGaugeY + 12 + 12);
     // ADR 244 (#212): the pay chip is as wide as its widest words at the floored type (its FILL / broke ran over its edges)
     const payW = Math.max(72, Math.ceil(Math.max(_labelW('FILL', fs.pay), _labelW('$88/888', fs.pay), _labelW('broke', fs.payAmt), _labelW('$888', fs.payAmt))) + 14), payH = billH - 16;
-    const colW = 86, colGap = (W - 36 - 5 * colW) / 4, colTop = 10;   // five even columns, 18 px in from each side — no divider (owner)
-    const ladder = Math.max(...SHOP2_BOARD.map(q => UPGRADES_LOCAL[q].max));   // the tallest column's cells (every part's three since ADR 166)
+    // Five even columns, 18 px in from each side — no divider (owner). ADR 301: four columns keep the five's gap and take the
+    // width the fifth left, so the cells still stand as one tight grid (they kept their width at first and stood apart).
+    const nCol = SHOP2_BOARD.length, colGap = (W - 36 - 5 * 86) / 4, colW = nCol === 5 ? 86 : (W - 36 - (nCol - 1) * colGap) / nCol, colTop = 10;
+    const ladder = Math.max(...SHOP2_BOARD.map(q => UPGRADES_LOCAL[q].max));   // the tallest column's cells (three since ADR 166, four with ADR 300's level 4)
     const cellsTop = B(fs.col) + 6, cellH = Math.max(30, B(fs.cell) + 6), cellG = 5;
     const colH = cellsTop + ladder * cellH + (ladder - 1) * cellG + 4;
     const buyW = 150, buyH = Math.max(54, 6 + B(fs.buy) + B(fs.buySub) + 2), buyX = X + W - 12 - buyW;
@@ -40694,7 +41452,7 @@ function renderShop2() {
     const st = _shop2State(sel), def = upgDef(sel);
     _s2txt('dName', fs.name, def.name, L.RX + 14, PD + L.dNameY, C_WHITE);
     _s2txt('dEff', fs.eff, st.s === 'max' ? `${effStr(sel, st.l)} · maxed` : `${effStr(sel, st.l)}  →  ${effStr(sel, st.l + 1)}`, L.RX + 14, PD + L.dEffY, C_SHOP2_SOFT);
-    const dd = _s2txt('dDesc', fs.desc, def.desc, L.RX + 14, PD + L.dDescY, C_UI_LABEL);
+    const dd = _s2txt('dDesc', fs.desc, st.l >= PART_LEVELS && def.desc4 && level4On() ? def.desc4 : def.desc, L.RX + 14, PD + L.dDescY, C_UI_LABEL);   // ADR 300: at level 3 the drawer describes the level 4 part
     if (!dd.style.wordWrap || dd.style.wordWrapWidth !== L.W - 28) { dd.style.wordWrap = true; dd.style.wordWrapWidth = L.W - 28; }
     _shop2BuyBtn(g, 'shop2buy', 'd', sel, st, st.s === 'max' ? '' : `→ ${effStr(sel, st.l + 1).split(' ')[0]}`, L.buyXR, PD + 14, L,
         state.shopRow === 1 || (mHit && mHit.row === 1 && !mHit.act), ring);
@@ -43025,13 +43783,23 @@ function _cfHazeAt(t) {   // the fog texture's alpha, top of the screen (far, de
     return 0.07;
 }
 const _cfWxO = { r: 0, g: 0, b: 0, k: 1 };
+// ADR 253 Amendment 21: past the loaded road a car's MODEL takes the distance haze the far road and the far cards take
+// (the far land's last colour, by _farHz), folded into the weather over it.
+function _cfFarHaze(o, y) {
+    const L = _tiltU && _tiltLiveNow ? _tiltU.uniforms.uLand : null;
+    if (!L || !L[3]) return o;
+    const f = _farHz(subRowY() + FAR_CUT - y) * 0.5;   // half the ground's haze (Amendment 24)
+    if (f <= 0) return o;
+    o.k *= 1 - f; o.r += (L[0] - o.r) * f; o.g += (L[1] - o.g) * f; o.b += (L[2] - o.b) * f;
+    return o;
+}
 function _cfWxAt(y) {   // the weather over a thing at world row y: `picture × k + (r, g, b)`
     const o = _cfWxO, W = _cfWx;
-    if (!W.on) { o.r = o.g = o.b = 0; o.k = 1; return o; }
+    if (!W.on) { o.r = o.g = o.b = 0; o.k = 1; return FAR_FADE ? _cfFarHaze(o, y) : o; }
     const aH = W.hA > 0 ? W.hA * _cfHazeAt(projectWorldY(y) / HEIGHT) : 0;
     o.k = (1 - aH) * W.k;
     o.r = W.hr * aH * W.k + W.r; o.g = W.hg * aH * W.k + W.g; o.b = W.hb * aH * W.k + W.b;
-    return o;
+    return FAR_FADE ? _cfFarHaze(o, y) : o;
 }
 function _cfWxFrame() {
     const W = _cfWx;
@@ -43123,7 +43891,9 @@ function _dayCarsEach(put) {
 const _cnDayPut = (tex, x, y, rot, sx, sy) => { _cnPush(tex, x, y, rot, sx, sy, 0, 0, 0, 0); };
 function _cnDayPass() {
     _cnN = 0;
-    _dayCarsEach(_cnDayPut);
+    // #324: under the models _cnPush returns before it writes anything, for every car (its ADR 256 gate, the same test
+    // as this one), so the walk found nothing to do: about 0.013 ms a frame on the desktop.
+    if (!(tiltTune.dayskip && tiltTune.flatwork && _tmLive)) _dayCarsEach(_cnDayPut);
     _cnFlush();
 }
 // ADR 241: the fallback for a lifted car when the mesh's atlases are not there (`?carnormals=0`, a missing normal sheet;
@@ -43474,7 +44244,7 @@ function updateNightLighting(dt) {
             _coneGroup.filters = null;
         }
         // Taillights — dim red glow when lit, brighter + bigger while braking.
-        _tailBrake += ((state.braking ? 1 : 0) - _tailBrake) * 0.35; // smooth the on/off so it doesn't pop
+        _tailBrake += ((state.braking ? 1 : 0) - _tailBrake) * frFrac(0.35, dt); // smooth the on/off so it doesn't pop (#343: 0.35 a 60 fps frame, over real time)
         const tailA = lightsOn * (0.24 + 0.66 * _tailBrake);
         const tailK = 0.5 + 0.5 * _tailBrake;
         const rearX = p.x - fwdX * 24 * zx, rearY = p.y - fwdY * 24 * zy;
@@ -44609,6 +45379,7 @@ const TILT_SKY_GLSL = /* sky:begin */ `
     uniform vec4 uSkyB;    // x: the cloud clock (s), y: night 0..1, z: overcast 0..1, w: the hills' sideways slide
     uniform vec4 uZen;     // rgb: the zenith colour (ambient applied), a: 1 = the sky is drawn (0 = the flat haze colour)
     uniform vec4 uSkyC;    // x: the hills' height (px)
+    uniform vec4 uLand;    // rgb: the far land's last colour (the ground, most of the way to the haze), a: 1 = the far ground and the hills' feet end in it
     float skH(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
     float skN(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
         return mix(mix(skH(i), skH(i + vec2(1.0, 0.0)), f.x), mix(skH(i + vec2(0.0, 1.0)), skH(i + vec2(1.0, 1.0)), f.x), f.y); }
@@ -44619,8 +45390,8 @@ const TILT_SKY_GLSL = /* sky:begin */ `
         float xr = (pos.x - uSky.z) * uSky.w;
         float far = (0.45 + 0.55 * skN(vec2(xr * 3.0 + uSkyB.w * 0.5, 3.0))) * uSkyC.x;
         float near = (0.15 + 0.5 * skN(vec2(xr * 7.0 + uSkyB.w, 9.0))) * uSkyC.x * 0.6;
-        if (up < near) return haze * 0.66;
-        if (up < far) return haze * 0.82;
+` + (HZ_SOFT ? '' : `        if (up < near) return haze * 0.66;
+        if (up < far) return haze * 0.82;`) + `
         vec3 zen = mix(uZen.rgb, haze * 0.8, over);
         vec3 col = mix(haze, zen, 1.0 - exp(-3.2 * e));
         // the clouds: a flat layer overhead, so they bunch and flatten toward the horizon
@@ -44632,7 +45403,16 @@ const TILT_SKY_GLSL = /* sky:begin */ `
         vec3 cloud = mix(min(haze * 1.12, vec3(1.0)), haze * 0.72, over);
         // the stars: one cell in a few hundred, where the night is dark and the cloud is open
         float star = step(0.9965, skH(floor(pos * 0.5))) * uSkyB.y * (1.0 - over) * (1.0 - cl) * smoothstep(0.02, 0.2, e);
-        return mix(col, cloud, cl * mix(0.85, 0.95, over)) + vec3(star * 0.8);
+` + (HZ_SOFT ? `
+        vec3 skyc = mix(col, cloud, cl * mix(0.85, 0.95, over)) + vec3(star * 0.8);
+        // the ridges, by height alone: the haze at the foot (what the far ground has faded to), a blue-grey toward the crest;
+        // the nearer ridge darker. Edges one px soft.
+        float hk = smoothstep(0.0, uSkyC.x * 0.7, up);
+        vec3 foot = mix(haze, uLand.rgb, uLand.a), tone = mix(haze, zen, 0.45);
+        skyc = mix(skyc, mix(foot, tone * 0.84, hk), 1.0 - smoothstep(far - 1.0, far + 1.0, up));
+        skyc = mix(skyc, mix(foot, tone * 0.68, hk), 1.0 - smoothstep(near - 1.0, near + 1.0, up));
+        return skyc;` : `
+        return mix(col, cloud, cl * mix(0.85, 0.95, over)) + vec3(star * 0.8);`) + `
     }
 ` /* sky:end */;
 const TILT_FRAG = `
@@ -44648,9 +45428,16 @@ const TILT_FRAG = `
     uniform vec4 uGround;  // rgb: the ground past the buffer (the verge's colour, ambient applied), a: 1 = drawn (0 = the haze, as before)
     uniform vec4 uFarB;    // x: how much of the buffer's far end (in v) blends into the far ground; y: 1 = the land crests at screen row z (sky above it)
     uniform vec4 uFar;     // xy: the buffer's size (world px), z: the distance from the camera's foot where the far ground starts to fade, w: where it is haze
+${FAR_FETCH ? `
     uniform sampler2D uFarLook;   // ADR 253: the verge look in view (its ratio encoding: 0.5 = ×1)
     uniform vec4 uFarG;    // xy: buffer px → verge world px (mod the tile), z: 1 / the tile, w: 1 = the far ground wears it
     uniform vec4 uFarT;    // x: the look's strength, y: its colour share (vergeLookTune)
+    uniform vec4 uFarP;    // Amendment 20: xy: buffer px → world px (mod 32768), z: the far land's patches' strength
+    float fpH(vec2 i, float n) { i = mod(i, n); return fract(sin(dot(i, vec2(127.1, 311.7))) * 43758.5453); }
+    float fpN(vec2 p, float n) {
+        vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(fpH(i, n), fpH(i + vec2(1.0, 0.0), n), f.x), mix(fpH(i + vec2(0.0, 1.0), n), fpH(i + vec2(1.0, 1.0), n), f.x), f.y) - 0.5;
+    }` : ''}
 ` + (W30_LIGHT ? `
     uniform sampler2D uLight;   // ADR 263 slice 4: the night's light map, as the multiply quad reads it
     uniform vec4 uL30;     // xy: how far the kept buffer is slid (uv), z: buffer v → light map v, w: 1 = a kept frame with the lights on
@@ -44668,10 +45455,21 @@ const TILT_FRAG = `
         float gd = length((uv - uNadir.xy) * uFar.xy);
         // ADR 253: the verge's texture carries on past the buffer, in the world's own phase; read in uniform flow, so the
         // mips (a far, shrunk tile averages to its mean) are picked as usual. Off: × 1.
-        vec3 lr = texture(uFarLook, (uv * uFar.xy + uFarG.xy) * uFarG.z).rgb * 2.0;
+        // Amendment 15: with no far ground the look is × 1 (uFarG.w is 0), so the read is not compiled in at all.
+        ${FAR_FETCH ? `vec3 lr = texture(uFarLook, (uv * uFar.xy + uFarG.xy) * uFarG.z${FAR_FADE ? ', -1.5' : ''}).rgb * 2.0;   // Amendment 22: a sharper level of the look, as the loaded ground (which has no levels) shows it
         lr = mix(vec3(dot(lr, vec3(0.25, 0.6, 0.15))), lr, uFarT.y);
-        vec3 gcol = uGround.rgb * mix(vec3(1.0), lr, uFarT.x * uFarG.w);
-        vec4 farc = vec4(mix(uHaze.rgb, mix(gcol, uHaze.rgb, smoothstep(uFar.z, uFar.w, gd)), uGround.a), 1.0) * uHaze.a;
+        vec3 q1 = uS2B * vec3(vPos + vec2(0.0, 1.0), 1.0);
+        float lw = abs(q1.y / q1.z - uv.y) * uFar.y;   // world px to the next screen row
+        vec3 gcol = uGround.rgb * mix(vec3(1.0), lr, uFarT.x * uFarG.w * ${FAR_FADE ? '(1.0 - smoothstep(40.0, 200.0, lw))' : '1.0'});` : 'vec3 gcol = uGround.rgb;'}
+        vec3 hzc = mix(uHaze.rgb, uLand.rgb, uLand.a);
+        vec3 land = mix(gcol, hzc, smoothstep(uFarB.w > 0.0 ? uFarB.w : uFar.z * mix(1.0, 0.3, uLand.a), uFar.w, gd));   // Amendment 20: from the loaded road's end itself, so no step in colour there
+        ${FAR_FETCH ? `vec2 wp = uv * uFar.xy + uFarP.xy;
+        float fw = lw;   // a patch smaller than a few px is left out, so nothing shimmers
+        if (uFarP.z > 0.0) {
+            float pn = fpN(wp / 256.0, 128.0) * 0.5 * (1.0 - smoothstep(40.0, 160.0, fw)) + fpN(wp / 1024.0, 32.0) * 0.6 * (1.0 - smoothstep(150.0, 500.0, fw)) + fpN(wp / 4096.0 + 0.37, 8.0) * (1.0 - smoothstep(300.0, 1200.0, fw));
+            land *= 1.0 + uFarP.z * smoothstep(uFar.z * 0.6, uFar.z * 1.5, gd) * pn * vec3(1.3, 1.0, 0.6);
+        }` : ''}
+        vec4 farc = vec4(mix(uHaze.rgb, land, uGround.a), 1.0) * uHaze.a;
         vec4 c = texture(uWorld, uv);
         for (int i = 0; i < 16; i++) {
             if (float(i) >= uSlice.w) break;
@@ -44719,18 +45517,20 @@ function _makeTiltMesh(tex) {
         uGround: { value: new Float32Array(4), type: 'vec4<f32>' },
         uFar: { value: new Float32Array([TILT_BUF.W, TILT_BUF.H, 1, 2]), type: 'vec4<f32>' },
         uFarB: { value: new Float32Array([0.02, 0, 0, 0]), type: 'vec4<f32>' },
+        uLand: { value: new Float32Array(4), type: 'vec4<f32>' },
         uSky: { value: new Float32Array([0, 1, WIDTH / 2, 1 / WIDTH]), type: 'vec4<f32>' },
         uSkyB: { value: new Float32Array(4), type: 'vec4<f32>' },
         uZen: { value: new Float32Array(4), type: 'vec4<f32>' },
         uSkyC: { value: new Float32Array(4), type: 'vec4<f32>' },
         uFarG: { value: new Float32Array([0, 0, 1 / VERGE_TILE, 0]), type: 'vec4<f32>' },
         uFarT: { value: new Float32Array([0, 0, 0, 0]), type: 'vec4<f32>' },
+        uFarP: { value: new Float32Array(4), type: 'vec4<f32>' },
         ...(W30_LIGHT ? { uL30: { value: new Float32Array(4), type: 'vec4<f32>' }, uL30A: { value: new Float32Array(4), type: 'vec4<f32>' } } : {}),
     });
     if (!_tiltHRT) _tiltHRT = _makeTiltHRT(PIXEL_SCALE);
     _tiltShader = Shader.from({
         gl: { vertex: TILT_VERT, fragment: TILT_FRAG, preferredFragmentPrecision: 'highp' },
-        resources: { uWorld: tex.source, uHeight: _tiltHRT.source, uFarLook: Texture.WHITE.source, ...(W30_LIGHT ? { uLight: Texture.WHITE.source } : {}), tilt: _tiltU },
+        resources: { uWorld: tex.source, uHeight: _tiltHRT.source, ...(FAR_FETCH ? { uFarLook: Texture.WHITE.source } : {}), ...(W30_LIGHT ? { uLight: Texture.WHITE.source } : {}), tilt: _tiltU },
     });
     const mesh = new Mesh({ geometry, shader: _tiltShader });
     mesh.label = 'tiltCamera';
@@ -44807,6 +45607,43 @@ const FARROAD_FRAG = `#version 300 es
         float g = texture(uGrain, vUV).r * 2.0;   // the grain's encoding: 128 = x 1
         fragColor = vec4(vColor.rgb * g * vColor.a, vColor.a);
     }`;
+// ADR 253 Amendment 23: the far ground's strips wear the verge look the far ground wears (the camera shader's own read), so
+// they are not a flat band beside a textured field (owner, 2026-12-29: "needlessly blurry").
+const _tfvT = _spBuf();
+const _tfvU = new UniformGroup({ uT: { value: new Float32Array(4), type: 'vec4<f32>' } });
+let _farVergeShader = null;
+const FARVERGE_FRAG = `#version 300 es
+    precision highp float;
+    in vec2 vUV;
+    in vec4 vColor;
+    out vec4 fragColor;
+    uniform sampler2D uLook;
+    uniform vec4 uT;   // x: the look's strength, y: its colour share
+    void main() {
+        vec3 lr = texture(uLook, vUV, -1.5).rgb * 2.0;
+        lr = mix(vec3(dot(lr, vec3(0.25, 0.6, 0.15))), lr, uT.y);
+        fragColor = vec4(vColor.rgb * mix(vec3(1.0), lr, uT.x) * vColor.a, vColor.a);
+    }`;
+function _tfvFlush(T, parent) {
+    const tex = _vergePh.tex, on = !!tex && T.ni > 0;
+    if (!T.mesh && !on) return;
+    if (on && (!T.mesh || T.grown)) {
+        const geometry = new MeshGeometry({ positions: T.P, uvs: T.U, indices: T.I });
+        geometry.addAttribute('aColor', { buffer: T.C, format: 'float32x4' });
+        if (!_farVergeShader) _farVergeShader = Shader.from({ gl: { vertex: FARROAD_VERT, fragment: FARVERGE_FRAG }, resources: { uLook: tex.source, fv: _tfvU } });
+        if (T.mesh) T.mesh.destroy();
+        T.mesh = new Mesh({ geometry, shader: _farVergeShader }); T.mesh.label = 'tiltFarVerge';
+        parent.addChildAt(T.mesh, 0); T.grown = false; T.lastNi = T.I.length; T.hiNi = 0;
+    }
+    if (!on) { T.mesh.visible = false; return; }
+    if (_farVergeShader.resources.uLook !== tex.source) _farVergeShader.resources.uLook = tex.source;
+    const U = _tfvU.uniforms.uT, fg = _tiltU.uniforms.uFarG[3] ? 1 : 0; U[0] = vergeLookTune.strength * fg; U[1] = vergeLookTune.colour; _tfvU.update();
+    const geo = T.mesh.geometry;
+    if (T.lastNi > T.ni) T.I.fill(0, T.ni, T.lastNi);
+    T.lastNi = T.ni; if (T.ni > T.hiNi) T.hiNi = T.ni;
+    geo.getBuffer('aPosition').update(T.nv * 8); geo.getBuffer('aUV').update(T.nv * 8); geo.getBuffer('aColor').update(T.nv * 16); geo.indexBuffer.update(T.hiNi * 4);
+    T.mesh.visible = true;
+}
 function _tfrTFlush(T, parent) {
     if (!_grainTex) { if (T.mesh) T.mesh.visible = false; return; }
     if (!T.mesh || T.grown) {
@@ -44847,11 +45684,22 @@ function _tiltFar(u, shown, hr, hg, hb) {
     if (FAR_GROUND && _grassFarRGB[3]) { const q = _grassFarRGB; u.uGround[0] = q[0] * ar; u.uGround[1] = q[1] * ag; u.uGround[2] = q[2] * ab; }   // ADR 253 Amendment 1: the band as drawn, not the theme's plain grass
     else if (gc) { u.uGround[0] = gc[0] / 255 * ar; u.uGround[1] = gc[1] / 255 * ag; u.uGround[2] = gc[2] / 255 * ab; }
     u.uFar[0] = TILT_BUF.W; u.uFar[1] = TILT_BUF.H; u.uFar[2] = start; u.uFar[3] = end;
+    // Amendment 16: far land does not turn into sky. Its last colour keeps some of the ground (HZ_LAND of it), a little darker than
+    // the haze, and the far road, its stand-ins and the hills' feet all end in that colour too.
+    u.uLand[3] = 0;
+    if (HZ_SOFT && FAR_GROUND && u.uGround[3]) {
+        hr += (u.uGround[0] - hr) * HZ_LAND; hg += (u.uGround[1] - hg) * HZ_LAND; hb += (u.uGround[2] - hb) * HZ_LAND;
+        u.uLand[0] = hr; u.uLand[1] = hg; u.uLand[2] = hb; u.uLand[3] = 1;
+    }
+    FS.gd0 = Math.max(1, u.uNadir[1] * TILT_BUF.H);   // the loaded road's end, as the shader measures it from the camera's foot
+    u.uFarB[3] = FAR_FADE && u.uLand[3] ? FS.gd0 : 0;
     // ADR 253: buffer px (bx, by) is gameplay (bx + px − W/2, by + py − carBY); the verge's tile coordinate is that, less
     // the quad's origin (bgL, roadLayer.y) and its phase (pan, rowCounter) — taken mod the tile so the numbers stay small.
-    const vp = _vergePh, fg = FAR_GROUND && on && !!vp.tex && VERGE_ON && !!_vergeMesh && _vergeMesh.visible;
-    u.uFarG[3] = fg ? 1 : 0;
+    const vp = _vergePh, fg = FAR_GROUND && on && !!vp.tex && VERGE_ON && !!_vergeMesh && (_vergeMesh.visible || _gvDrawn);
+    u.uFarG[3] = fg ? 1 : 0; u.uFarP[2] = fg ? FAR_PATCH : 0;
     if (fg) {
+        const md2 = (v) => ((v % 32768) + 32768) % 32768;
+        u.uFarP[0] = md2(_tiltRest.px - TILT_BUF.W / 2 - vp.x - vp.u0); u.uFarP[1] = md2(_tiltRest.py - TILT_BUF.carBY - vp.y - vp.u1);
         const T = VERGE_TILE, md = (v) => ((v % T) + T) % T;
         u.uFarG[0] = md(_tiltRest.px - TILT_BUF.W / 2 - vp.x - vp.u0); u.uFarG[1] = md(_tiltRest.py - TILT_BUF.carBY - vp.y - vp.u1);
         u.uFarT[0] = vergeLookTune.strength; u.uFarT[1] = vergeLookTune.colour;
@@ -44859,7 +45707,7 @@ function _tiltFar(u, shown, hr, hg, hb) {
     }
     // The blend grows with how far below the screen's top the ring head sits: none (the old 2% of the buffer) on a
     // view fitted to the top edge, whole once the head is 80 px down. Continuous, so DYNAMIC's sweep never pops.
-    const sub = subRowY(), ox = _oxDraw();
+    const sub = subRowY() + FAR_CUT, ox = _oxDraw();
     const headPx = on ? _tiltFarPt(WIDTH / 2, sub, _tfp).y : 0;
     const crest = on && t.crest && headPx > 0;
     const blend = on ? (crest ? Math.min(140, t.farBlend) : t.farBlend) * clamp01(headPx / 80) : 0;
@@ -44872,7 +45720,7 @@ function _tiltFar(u, shown, hr, hg, hb) {
     // level line across the screen. Above it the shader draws the sky, with its horizon and hills moved down to that row.
     u.uFarB[1] = crest ? 1 : 0; u.uFarB[2] = headPx;
     if (crest) u.uSky[0] = Math.max(u.uSky[0], headPx);
-    const B = _tfr; B.nv = 0; B.ni = 0; _tfrT.nv = 0; _tfrT.ni = 0;
+    const B = _tfr; B.nv = 0; B.ni = 0; _tfrT.nv = 0; _tfrT.ni = 0; _tfvT.nv = 0; _tfvT.ni = 0;
     if (on && rc && headPx > 0 && !crest) {   // the ring head is below the screen's top: there is far road to show
         // The colour the road surface is actually drawn in at the ring head (tint, journey drift, wet), so the ribbon
         // carries on in the same tone; the theme's plain road colour only until the mesh has drawn once.
@@ -44881,16 +45729,16 @@ function _tiltFar(u, shown, hr, hg, hb) {
         const mg = markGenome(), paint = !!mg && !mg.bare, L = _tflRows; let nL = 0;
         // #226 step 2: the far road's surface drawn textured (its own mesh, the road's grain tile, mipmapped); the paint stays here
         const FB = FAR_GROUND && _farSpan.level >= 2 && _grainTex ? _tfrT : B, rowMax = _farSpan.cam ? Math.max(500, _farSpan.end - _farSpan.ring) : t.farRows;
-        const vBase = Math.floor(roadAt(0).wy / GRAIN_TILE) * GRAIN_TILE;   // whole tiles: the texture repeats, so the base never shows
+        const vBase = Math.floor((roadAt(0).wy - FAR_CUT) / GRAIN_TILE) * GRAIN_TILE;   // whole tiles: the texture repeats, so the base never shows
         while (row <= rowMax) {
-            const seg = row < 0 ? roadAt(Math.round(-row)) : _roadSegAtRaw(-row), ly = -row + sub;   // inside the ring (the blend): the ring's own row
+            const seg = FAR_CUT ? _roadSegAtRaw(Math.round(FAR_CUT - row)) : row < 0 ? roadAt(Math.round(-row)) : _roadSegAtRaw(-row), ly = -row + sub;   // inside the ring (the blend): the ring's own row
             const f = _farHz(row);
             const r = cr + (hr - cr) * f, g = cg + (hg - cg) * f, b = cb + (hb - cb) * f;
             _spRoom(FB, 2, 6);
             const a = _tiltFarPt(seg.left + ox, ly, _tfp), lx = a.x, y = a.y, rx = _tiltFarPt(seg.right + ox, ly, _tfp).x;
-            const al = row >= 0 || blend <= 0 ? 1 : clamp01((row + blend) / (blend * 0.5)), av = al * al * (3 - 2 * al);   // whole by half way through the blend
+            const al = row >= 0 || blend <= 0 ? 1 : clamp01((row + blend) / (blend * 0.5)), av = al * al * (3 - 2 * al) * (FAR_FADE ? 1 - _smooth01((f - 0.35) / 0.45) : 1);   // whole by half way through the blend; Amendment 20: thinning out before its end
             const v = _spVert(FB, lx, y, r, g, b, av); _spVert(FB, rx, y, r, g, b, av);
-            if (FB !== B) { const U = FB.U, vv = (roadAt(0).wy + row - vBase) / GRAIN_TILE; U[v * 2] = 0; U[v * 2 + 1] = vv; U[v * 2 + 2] = (seg.right - seg.left) / GRAIN_TILE; U[v * 2 + 3] = vv; }
+            if (FB !== B) { const U = FB.U, vv = (roadAt(0).wy - FAR_CUT + row - vBase) / GRAIN_TILE; U[v * 2] = 0; U[v * 2 + 1] = vv; U[v * 2 + 2] = (seg.right - seg.left) / GRAIN_TILE; U[v * 2 + 3] = vv; }
             if (pv >= 0) { const I = FB.I, q = FB.ni; I[q] = pv; I[q + 1] = pv + 1; I[q + 2] = v + 1; I[q + 3] = pv; I[q + 4] = v + 1; I[q + 5] = v; FB.ni += 6; }
             pv = v;
             // The paint carries on too (below): this stride's edges, lane lines and fades, kept for the second pass.
@@ -44898,6 +45746,7 @@ function _tiltFar(u, shown, hr, hg, hb) {
                 const o = nL * TFL_W, nd = paint ? Math.min(3, laneDividerLayout(seg.cx, seg.hw)) : 0;
                 L[o] = y; L[o + 1] = av * (1 - f) * (1 - clamp01(row / t.farPaintRows)); L[o + 2] = ly; L[o + 3] = seg.left + ox; L[o + 4] = seg.right + ox; L[o + 5] = nd;
                 for (let d = 0; d < 3; d++) L[o + 6 + d] = d < nd ? _divX[d] + ox : NaN;
+                _tfeRows[nL * 4] = av; _tfeRows[nL * 4 + 1] = f; _tfeRows[nL * 4 + 2] = row; _tfeRows[nL * 4 + 3] = seg.sec || 1;
                 nL++;
             }
             if (y < -8) break;   // off the top of the screen
@@ -44932,6 +45781,62 @@ function _tiltFar(u, shown, hr, hg, hb) {
             if (mg.edges) { line(ec, 3, 2 + lw / 2, lw, 0.85 * dirtF); line(ec, 4, -2 - lw / 2, lw, 0.85 * dirtF); }
             for (let d = 0; d < 3; d++) line(lc, 6 + d, 0, lw, share * dirtF);
         }
+        if (FAR_EDGE && nL > 1) {
+            // the fringe's colour as the road mesh mixes it (shoulder 0.45 + ground 0.55, pushed toward dirt), at the ring head
+            const tt = roadAt(FAR_CUT).t, E = _tfeRows, FE = 1.2;
+            // Amendment 20: the ground's strips (ADR 297) carry on beside the far road, in the table's own colours, under the fringe
+            if (FAR_VERGE && GROUND_COLS && _gTabOn() && _gTab.colOn && _grassFarGain > 0) {
+                const T = _gTab, G = groundStripTune, C = G.cols, fac = _fvFac, top = roadAt(0).wy - FAR_CUT, gn = _grassFarGain / 255;
+                const seed = (state.worldSeed ^ Math.imul(state.raceNumber | 0, 0x9E3779B9)) | 0, bare = 1 - Math.min(1, (tt.snow || 0) * 1.5);
+                const V = _tfvT, g0 = u.uFarG[0], g1 = u.uFarG[1], seaSide = FAR_SEA && _shoreOn() ? (_shoreSide() < 0 ? 0 : 1) : -1;
+                for (let side = 0; side < 2; side++) {
+                    let pv = -1;
+                    for (let i = 0; i < nL; i++) {
+                        const o = i * TFL_W, row = E[i * 4 + 2];
+                        if (row > FAR_VERGE_ROWS) break;
+                        const y = L[o], ly = L[o + 2], xw = side ? L[o + 4] : L[o + 3], f = E[i * 4 + 1], k = E[i * 4 + 3], wy = Math.max(0, Math.min(T.lastWy, Math.round(top + row)));
+                        const q = clamp01(row / FAR_VERGE_ROWS), a = E[i * 4] * (1 - q * q * (3 - 2 * q)), lq = FAR_FADE ? clamp01(row / Math.max(1, _farSpan.end - _farSpan.gd0)) : f, lf = FAR_FADE ? lq * lq * (3 - 2 * lq) : f, sm = Math.min(T.n - 1, Math.round(wy / MESH_V)) * 3;
+                        groundStripsAt(ROAD_THEMES[planPlaceAt(_roadPlan, wy)].id, GROUND_COLS, side, wy, seed, 1, fac);
+                        // Amendment 24: not over the sea - on the shore's side the strips end at the waterline
+                        let wMax = Infinity;
+                        if (side === seaSide) { const sg = _roadSegAtRaw(Math.round(FAR_CUT - row)), sc = _shoreAmtAt(sg.wy); if (sc > 0.001) wMax = _shoreBeachAt(sg) + (1 - sc) * SHORE_OUT; }
+                        _spRoom(V, C, (C - 1) * 6);
+                        let v0 = -1; const tv = (projectWorldY(ly) / _tiltRest.ky + g1) / VERGE_TILE;
+                        for (let c = 0; c < C; c++) {
+                            const wxc = xw + (side ? 1 : -1) * c * G.step * k, x = _tiltFarPt(wxc, ly, _tfp).x;
+                            const r = Math.min(1, T.rgb[sm] * (1 + (fac[c * 3] - 1) * bare) * gn) * ar, g = Math.min(1, T.rgb[sm + 1] * (1 + (fac[c * 3 + 1] - 1) * bare) * gn) * ag, b = Math.min(1, T.rgb[sm + 2] * (1 + (fac[c * 3 + 2] - 1) * bare) * gn) * ab;
+                            const v = _spVert(V, x, y, r + (hr - r) * lf, g + (hg - g) * lf, b + (hb - b) * lf, c === C - 1 ? 0 : a * clamp01((wMax - c * G.step * k) / G.step));
+                            V.U[v * 2] = (projectWorldX(wxc) / _tiltRest.kx + g0) / VERGE_TILE; V.U[v * 2 + 1] = tv;
+                            if (!c) v0 = v;
+                        }
+                        if (pv >= 0) { const I = V.I; for (let c = 0; c < C - 1; c++) { const z = V.ni; I[z] = pv + c; I[z + 1] = pv + c + 1; I[z + 2] = v0 + c + 1; I[z + 3] = pv + c; I[z + 4] = v0 + c + 1; I[z + 5] = v0 + c; V.ni += 6; } }
+                        pv = v0;
+                    }
+                }
+            }
+            const fr = Math.min(255, tt.s[0] * 0.45 + tt.g[0] * 0.55 + 8) / 255 * ar, fg = Math.min(255, tt.s[1] * 0.45 + tt.g[1] * 0.55 + 2) / 255 * ag, fb = Math.max(0, tt.s[2] * 0.45 + tt.g[2] * 0.55 - 10) / 255 * ab;
+            for (let side = -1; side <= 1; side += 2) {
+                let pe = -1, pf = -1;
+                for (let i = 0; i < nL; i++) {
+                    const o = i * TFL_W, y = L[o], ly = L[o + 2], xw = side < 0 ? L[o + 3] : L[o + 4], av = E[i * 4], f = E[i * 4 + 1], row = E[i * 4 + 2];
+                    const xe = _tiltFarPt(xw, ly, _tfp).x, xo = _tiltFarPt(xw + side * (MESH_SH + _fringeW(roadAt(0).wy - FAR_CUT + row)), ly, _tfp).x;
+                    // the road's own edge, one px soft (under the fringe while there is one)
+                    const r = cr + (hr - cr) * f, g = cg + (hg - cg) * f, b = cb + (hb - cb) * f;
+                    _spRoom(B, 5, 18);
+                    const ve = _spVert(B, xe, y, r, g, b, av); _spVert(B, xe + side * FE, y, r, g, b, 0);
+                    if (pe >= 0) { const I = B.I, q = B.ni; I[q] = pe; I[q + 1] = pe + 1; I[q + 2] = ve + 1; I[q + 3] = pe; I[q + 4] = ve + 1; I[q + 5] = ve; B.ni += 6; }
+                    pe = ve;
+                    // the fringe: thinner than a px = fainter, gone by FAR_EDGE_ROWS, into the far land's colour as the road goes
+                    let af = av * (1 - clamp01(row / FAR_EDGE_ROWS)); const w = Math.abs(xo - xe);
+                    let x1 = xo; if (w < 1.2) { af *= w / 1.2; x1 = xe + side * 1.2; }
+                    const r2 = fr + (hr - fr) * f, g2 = fg + (hg - fg) * f, b2 = fb + (hb - fb) * f;
+                    const vf = _spVert(B, xe, y, r2, g2, b2, af); _spVert(B, x1, y, r2, g2, b2, af); _spVert(B, x1 + side * FE, y, r2, g2, b2, 0);
+                    if (pf >= 0) { const I = B.I, q = B.ni; I[q] = pf; I[q + 1] = pf + 1; I[q + 2] = vf + 1; I[q + 3] = pf; I[q + 4] = vf + 1; I[q + 5] = vf;
+                        I[q + 6] = pf + 1; I[q + 7] = pf + 2; I[q + 8] = vf + 2; I[q + 9] = pf + 1; I[q + 10] = vf + 2; I[q + 11] = vf + 1; B.ni += 12; }
+                    pf = vf;
+                }
+            }
+        }
         if (FAR_GROUND) _tiltFarStandIns(B, sub, ox, cr, cg, cb, hr, hg, hb, ar, ag, ab, blend);   // ADR 253 Amendment 2
     }
     if (!_tfrLayer) {
@@ -44941,6 +45846,7 @@ function _tiltFar(u, shown, hr, hg, hb) {
         viewport.addChildAt(_tfrLayer, viewport.getChildIndex(_gameSprite) + 1);   // over the camera's picture, under the models, the signs and the smoke
     }
     if (_tfrT.mesh || _tfrT.ni) _tfrTFlush(_tfrT, _tfrLayer);   // under the paint and the stand-ins
+    if (FAR_VERGE) _tfvFlush(_tfvT, _tfrLayer);
     _spFlush(B, _tfrLayer, 'tiltFarRoadMesh');
     if (FAR_CARD) _fcFlush(_tfrLayer);   // ADR 253 Amendment 8: the far cars' cards, above the far road's mesh
 }
@@ -44951,9 +45857,9 @@ function _tiltFar(u, shown, hr, hg, hb) {
 // Each thins into the haze as the ribbon does; a car's patch takes over exactly as its model fades (1 − _carFarFade).
 const _sfa = { x: 0, y: 0 }, _sfb = { x: 0, y: 0 }, _sfc = { x: 0, y: 0 }, _sfd = { x: 0, y: 0 };
 const SF_CAR_W = 18, SF_CAR_L = 36, SF_STUB = 900, SF_CAR_CAP = 128;
-// #226 step 3: the masses. A wood: a treeline SF_WOOD_SET px off the road edge, SF_WOOD_D deep, SF_WOOD_H tall, in a dark
-// canopy green. A town: buildings SF_TOWN_SET off the edge, SF_TOWN_D deep, SF_TOWN_L long every SF_TOWN_STEP rows.
-const SF_WOOD_SET = 40, SF_WOOD_D = 2400, SF_WOOD_H = 70, SF_WOOD_COL = 0x223a1c, SF_MASS_CAP = 256;
+// #226 step 3: the masses. A town: buildings SF_TOWN_SET off the edge, SF_TOWN_D deep, SF_TOWN_L long every SF_TOWN_STEP rows.
+// (A wood has no mass: a forest is its shade on the ground, and nothing stands up near the car, so nothing may far away.)
+const SF_MASS_CAP = 256;
 const SF_TOWN_SET = 50, SF_TOWN_D = 90, SF_TOWN_L = 80, SF_TOWN_STEP = 110, SF_TOWN_COLS = [0x8a7b6b, 0x9a5a48, 0x6f747a, 0xa89f8e, 0x7d6a58];
 const _sfMass = new Float64Array(SF_MASS_CAP * 8), _sfOrdM = new Uint16Array(SF_MASS_CAP);
 const _sfCars = new Float64Array(SF_CAR_CAP * 6), _sfOrd = new Uint16Array(SF_CAR_CAP), _sfBox = Array.from({ length: 8 }, () => ({ x: 0, y: 0, k: 0, e: 0 }));
@@ -44963,6 +45869,15 @@ function _sfFace(B, p, q, s, t, r, g, b, a) {   // one screen-space quad, corner
     const v = _spVert(B, p.x, p.y, r, g, b, a); _spVert(B, q.x, q.y, r, g, b, a); _spVert(B, s.x, s.y, r, g, b, a); _spVert(B, t.x, t.y, r, g, b, a);
     const I = B.I, k = B.ni; I[k] = v; I[k + 1] = v + 1; I[k + 2] = v + 2; I[k + 3] = v; I[k + 4] = v + 2; I[k + 5] = v + 3; B.ni += 6;
 }   // a car's footprint, world px; how far a side street's stub runs out
+// An upright rectangle facing down the road: x0..x1 (world x, ox in) at layer row ly, from h0 to h1 world px above the ground.
+function _farUp(B, x0, x1, ly, h0, h1, r, g, b, a) {
+    if (a < 0.02) return;
+    const P = _sfBox, p = _tiltFarPtH(x0, ly, h0, P[0]), q = _tiltFarPtH(x1, ly, h0, P[1]), s = _tiltFarPtH(x1, ly, h1, P[2]), t = _tiltFarPtH(x0, ly, h1, P[3]);
+    if (p.y < -8 || s.y > HEIGHT + 8) return;
+    _spRoom(B, 4, 6);
+    const v = _spVert(B, p.x, p.y, r, g, b, a); _spVert(B, q.x, q.y, r, g, b, a); _spVert(B, s.x, s.y, r, g, b, a); _spVert(B, t.x, t.y, r, g, b, a);
+    const I = B.I, k = B.ni; I[k] = v; I[k + 1] = v + 1; I[k + 2] = v + 2; I[k + 3] = v; I[k + 4] = v + 2; I[k + 5] = v + 3; B.ni += 6;
+}
 function _farQuad(B, x0, ly0, x1, ly1, r, g, b, a) {   // a ground rectangle x0..x1 (world x, ox in) × layer rows ly0..ly1
     if (a < 0.02) return;
     const p = _tiltFarPt(x0, ly0, _sfa), q = _tiltFarPt(x1, ly0, _sfb), s = _tiltFarPt(x1, ly1, _sfc), t = _tiltFarPt(x0, ly1, _sfd);
@@ -44972,7 +45887,7 @@ function _farQuad(B, x0, ly0, x1, ly1, r, g, b, a) {   // a ground rectangle x0.
     const I = B.I, k = B.ni; I[k] = v; I[k + 1] = v + 1; I[k + 2] = v + 2; I[k + 3] = v; I[k + 4] = v + 2; I[k + 5] = v + 3; B.ni += 6;
 }
 function _tiltFarStandIns(B, sub, ox, cr, cg, cb, hr, hg, hb, ar, ag, ab, blend) {
-    const t = tiltTune, topWy = roadAt(0).wy, S = _farSpan, lvl = S.level, rowMax = S.cam ? Math.max(500, S.end - S.ring) : t.farRows;
+    const t = tiltTune, topWy = roadAt(0).wy - FAR_CUT, S = _farSpan, lvl = S.level, rowMax = S.cam ? Math.max(500, S.end - S.ring) : t.farRows;
     const hz = _farHz, camX = WIDTH / 2;
     // THE SEA (Amendment 7): where the loaded road ended the sea ended with it, in a level line with sand beyond. The far
     // sea is one strip from the same waterline the near sea and the water's drag read (_shoreWaterX's rule, row by row
@@ -44982,7 +45897,7 @@ function _tiltFarStandIns(B, sub, ox, cr, cg, cb, hr, hg, hb, ar, ag, ab, blend)
         const side = _shoreSide(), places = _placesOn();
         let pv = -1;
         for (let row = -blend, step = 12; row <= rowMax;) {
-            const seg = row < 0 ? roadAt(Math.round(-row)) : _roadSegAtRaw(-row), c = _shoreAmtAt(seg.wy);
+            const seg = FAR_CUT ? _roadSegAtRaw(Math.round(FAR_CUT - row)) : row < 0 ? roadAt(Math.round(-row)) : _roadSegAtRaw(-row), c = _shoreAmtAt(seg.wy);
             const wc = c > 0.001 ? (places ? ROAD_THEMES[planPlaceAt(_roadPlan, seg.wy)].water : null) || _seaColLast : null;
             if (!wc) pv = -1;
             else {
@@ -45006,25 +45921,17 @@ function _tiltFarStandIns(B, sub, ox, cr, cg, cb, hr, hg, hb, ar, ag, ab, blend)
     const strip = (wyLo, wyHi, side, len, k) => {
         const r0 = Math.max(0, wyLo - topWy), r1 = wyHi - topWy;
         if (r1 <= r0 || r0 > rowMax) return;
-        const rm = (r0 + r1) / 2, seg = _roadSegAtRaw(-Math.round(rm)), f = hz(rm);
+        const rm = (r0 + r1) / 2, seg = _roadSegAtRaw(FAR_CUT - Math.round(rm)), f = hz(rm);
         const r = cr * k + (hr - cr * k) * f, g = cg * k + (hg - cg * k) * f, b = cb * k + (hb - cb * k) * f;
         const ly0 = -r1 + sub, ly1 = -r0 + sub;
         if (side <= 0) _farQuad(B, seg.left + ox - len, ly0, seg.left + ox, ly1, r, g, b, 1);
         if (side >= 0) _farQuad(B, seg.right + ox, ly0, seg.right + ox + len, ly1, r, g, b, 1);
     };
     // MASSES (#226 step 3, level 3): what stands beside the far road, as blocks rather than objects. Built far to near so a
-    // nearer block covers a farther one. A wood (the canopy's own field, _canopyRegionAt) is a treeline either side; a town
-    // crossroads is a row of plain buildings along its frontage.
+    // nearer block covers a farther one. A town crossroads is a row of plain buildings along its frontage.
     if (lvl >= 3) {
         const M = _sfMass; let m = 0;
         const put = (x0, x1, r0, r1, h, col, k, a) => { if (m >= SF_MASS_CAP) return; const o = m * 8; M[o] = x0; M[o + 1] = x1; M[o + 2] = r0; M[o + 3] = r1; M[o + 4] = h; M[o + 5] = col; M[o + 6] = k; M[o + 7] = a; m++; };
-        if (CANOPY_ON && (_placesOn() || _forestAmt >= CANOPY_GONE)) for (let row = 0, step = 40; row < rowMax; row += step, step = Math.min(400, step * 1.18)) {
-            const rm = row + step / 2, wood = _canopyRegionAt(topWy + rm);
-            if (wood < 0.15) continue;
-            const seg = _roadSegAtRaw(-Math.round(rm)), a = Math.min(1, wood * 1.4);
-            put(seg.left + ox - SF_WOOD_D, seg.left + ox - SF_WOOD_SET, row, row + step + 2, SF_WOOD_H, SF_WOOD_COL, 1, a);
-            put(seg.right + ox + SF_WOOD_SET, seg.right + ox + SF_WOOD_D, row, row + step + 2, SF_WOOD_H, SF_WOOD_COL, 1, a);
-        }
         if (_ssPlan) for (const e of _ssPlan) {
             if (!e.town) continue;
             const run = townJunctionTune.run, gap = e.w / 2 + 30;
@@ -45032,7 +45939,7 @@ function _tiltFarStandIns(B, sub, ox, cr, cg, cb, hr, hg, hb, ar, ag, ab, blend)
                 if (Math.abs(wy + SF_TOWN_L / 2 - e.wy) < gap + SF_TOWN_L / 2) continue;   // the crossroads itself stays open
                 const r0 = Math.max(0, wy - topWy), r1 = wy + SF_TOWN_L - topWy;
                 if (r1 <= r0 || r0 > rowMax) continue;
-                const seg = _roadSegAtRaw(-Math.round((r0 + r1) / 2));
+                const seg = _roadSegAtRaw(FAR_CUT - Math.round((r0 + r1) / 2));
                 for (const side of [-1, 1]) {
                     const hsh = (Math.imul(i * 2 + (side > 0 ? 1 : 0) + 1, 0x9e3779b1) ^ e.wy) >>> 0, u1 = (hsh & 1023) / 1023, u2 = ((hsh >>> 10) & 1023) / 1023;
                     const h = 45 + 75 * u1, col = SF_TOWN_COLS[(hsh >>> 20) % SF_TOWN_COLS.length];
@@ -45051,10 +45958,42 @@ function _tiltFarStandIns(B, sub, ox, cr, cg, cb, hr, hg, hb, ar, ag, ab, blend)
     }
     if (_ssPlan) for (const e of _ssPlan) strip(e.wy - e.w / 2, e.wy + e.w / 2, e.town ? 0 : e.side, Math.min(SF_STUB, e.len || SF_STUB), e.gravel ? 1.25 : 1);
     if (_dwPlan) for (const e of _dwPlan) strip(e.wy - e.w / 2, e.wy + e.w / 2, e.side, 140, DRIVEWAY_KINDS[e.kind] && DRIVEWAY_KINDS[e.kind].id === 'gravel' ? 1.3 : 1.05);
+    // Amendment 20: A PIT OR GAS STOP past the loaded road, from the race's stop plan (ADR 198): its lane as a strip of the
+    // road's colour, tapering over its two ramps, and its sign as a small board on a post where the real one will stand.
+    if (FAR_STOPS && STOPPLAN && _stopPlan) for (let s = 0; s < 2; s++) {
+        const side = s ? -1 : 1, list = _stopPlanExtend(s, topWy + rowMax + 200), face = s ? C_GAS_SIGN_FACE : C_PIT_FACE, edge = s ? C_GAS_SIGN_BORDER : C_PIT_BORDER;
+        for (let i = list.length - 1; i >= 0; i--) {
+            const w = list[i];
+            if (w + PIT_HEIGHT < topWy) break;
+            if (w - topWy > rowMax || _demoHideService(side, w)) continue;
+            for (let r0 = Math.max(0, w - topWy); r0 < w + PIT_HEIGHT - topWy && r0 < rowMax; r0 += 80) {
+                const r1 = Math.min(r0 + 80, w + PIT_HEIGHT - topWy), rm = (r0 + r1) / 2, seg = _roadSegAtRaw(FAR_CUT - Math.round(rm)), f = hz(rm);
+                const u = rm + topWy - w, wd = (PIT_SHOULDER + PIT_WIDTH) * clamp01(Math.min(u, PIT_HEIGHT - u) / PIT_RAMP);
+                if (wd < 2) continue;
+                const x0 = side > 0 ? seg.right + ox : seg.left + ox - wd;
+                _farQuad(B, x0, -r1 + sub, x0 + wd, -r0 + sub, cr + (hr - cr) * f, cg + (hg - cg) * f, cb + (hb - cb) * f, FAR_FADE ? 1 - f * f * f : 1);
+            }
+            const br = w + PIT_RAMP + PIT_BAY / 2 - topWy;   // the bay's middle: its can or wrench, as a small upright patch
+            if (br > 0 && br < rowMax && PIT_WIDTH > 4) {
+                const seg = _roadSegAtRaw(FAR_CUT - Math.round(br)), f = hz(br), x = (side > 0 ? seg.right + PIT_SHOULDER + PIT_WIDTH / 2 : seg.left - PIT_SHOULDER - PIT_WIDTH / 2) + ox, col = s ? 0xe8b820 : 0xc8ccd2;
+                const r = ((col >> 16) & 255) / 255 * ar, g = ((col >> 8) & 255) / 255 * ag, b = (col & 255) / 255 * ab;
+                _farUp(B, x - 9, x + 9, -br + sub, 0, 24, r + (hr - r) * f, g + (hg - g) * f, b + (hb - b) * f, FAR_FADE ? 1 - clamp01((f - 0.3) / 0.3) : 1);
+            }
+            const sr = w + HEIGHT - topWy;   // the sign's row (_stopSignPos)
+            if (sr > 0 && sr < rowMax) {
+                const seg = _roadSegAtRaw(FAR_CUT - Math.round(sr)), f = hz(sr), x = (side > 0 ? seg.right + 50 : seg.left - 50) + ox, ly = -sr + sub, kh = t.signH || 1, a = FAR_FADE ? 1 - clamp01((f - 0.4) / 0.35) : 1 - f * f;   // gone before the road it stands by is
+                const tone = (col, x0, x1, h0, h1) => {
+                    const r = ((col >> 16) & 255) / 255 * ar, g = ((col >> 8) & 255) / 255 * ag, b = (col & 255) / 255 * ab;
+                    _farUp(B, x0, x1, ly, h0 * kh, h1 * kh, r + (hr - r) * f, g + (hg - g) * f, b + (hb - b) * f, a);
+                };
+                tone(C_SIGN_POST, x - 3, x + 3, 0, 44); tone(edge, x - 32, x + 32, 34, 74); tone(face, x - 30, x + 30, 36, 72); tone(_lerpHex(face, 0xffffff, 0.6), x - 17, x + 17, 47, 61);   // the last: where its word is
+            }
+        }
+    }
     if (_rxPlan) for (const e of _rxPlan) {   // the track bed across the road and out both ways: a dark band, the rails' colour at distance
         const row = e.wy - topWy;
         if (row < 0 || row > rowMax) continue;
-        const seg = _roadSegAtRaw(-Math.round(row)), f = hz(row), d = 0.35;
+        const seg = _roadSegAtRaw(FAR_CUT - Math.round(row)), f = hz(row), d = 0.35;
         _farQuad(B, seg.left + ox - 4000, -row - 9 + sub, seg.right + ox + 4000, -row + 9 + sub, d * cr + (hr - d * cr) * f, d * cg + (hg - d * cg) * f, d * cb + (hb - d * cb) * f, 1);
     }
     // THE CARS (Amendment 3): past the models' reach a car is a BOX of its own footprint and height - the far end of the
@@ -45082,13 +46021,13 @@ function _tiltFarStandIns(B, sub, ox, cr, cg, cb, hr, hg, hb, ar, ag, ab, blend)
     if (card) { const U = _fc.u; U.uAmb[0] = ar; U.uAmb[1] = ag; U.uAmb[2] = ab; U.uHazeC[0] = hr; U.uHazeC[1] = hg; U.uHazeC[2] = hb; }
     for (const i of ord) {
         const x = L[i * 6], y = L[i * 6 + 1], col = L[i * 6 + 2], fade = L[i * 6 + 3];
-        const row = sub - y, f = hz(row), a = fade;
+        const row = sub - y, f = hz(row), fo = FAR_FADE ? 1 - clamp01((f - 0.7) / 0.25) : 1, a = fade * fo;
         const r = ((col >> 16) & 255) / 255 * ar, g = ((col >> 8) & 255) / 255 * ag, b = (col & 255) / 255 * ab;
         const R = r + (hr - r) * f, G = g + (hg - g) * f, Bl = b + (hb - b) * f;
         const x0 = x - SF_CAR_W / 2, x1 = x + SF_CAR_W / 2, yF = y - SF_CAR_L / 2, yN = y + SF_CAR_L / 2;   // far and near ends
         const sh = 0.45;
-        _farQuad(B, x0 - 3, yF + 2, x1 + 3, yN + 5, cr * sh, cg * sh, cb * sh, (card ? Math.max(a, clamp01((sub - y) / 60) * (FAR_TRAFFIC ? clamp01((FAR_TRAFFIC - (carSprite.y - y)) / 300) : 1)) : a) * 0.7 * (1 - f));   // the shadow on the road
-        if (card) _fcPut(x, y, L[i * 6 + 4], L[i * 6 + 5], clamp01(fade * 4), f);   // whole under the model until the model is three quarters in
+        _farQuad(B, x0 - 3, yF + 2, x1 + 3, yN + 5, cr * sh, cg * sh, cb * sh, (card ? Math.max(a, clamp01((sub - y) / 60) * (FAR_TRAFFIC ? clamp01((FAR_TRAFFIC - (carSprite.y - y)) / 300) : 1)) * fo : a) * 0.7 * (1 - f));   // the shadow on the road
+        if (card) _fcPut(x, y, L[i * 6 + 4], L[i * 6 + 5], clamp01(fade * 4) * fo, FAR_FADE ? f * 0.5 : f);   // Amendment 24: a car takes half the haze the ground takes   // whole under the model until the model is three quarters in
         else _sfBoxDraw(B, x0, x1, yF, yN, lvl >= 2 ? hgt : 0, R, G, Bl, a, camX, lvl < 2);
         if (dark > 0.05) {   // tail lights: two points on the near face, never under 1.6 px, piercing the haze more than the body
             const pL = _tiltFarPtH(x0 + 3, yN, hgt * 0.4, pts[0]), pR = _tiltFarPtH(x1 - 3, yN, hgt * 0.4, pts[1]);
@@ -45165,7 +46104,7 @@ function _fcBake() {
     app.renderer.renderTarget.getRenderTarget(rt).depth = true;   // faces sort by depth, as on the screen
     const v4 = () => ({ value: new Float32Array(4), type: 'vec4<f32>' });
     const u = { uCam: v4(), uView: v4(), uCar: v4(), uSize: v4(), uSunL: v4(), uTint: v4(), uPaint: v4(), uCell: v4(), uTail: v4(), uLamp: v4(), uFlash: v4(), uWx: v4() };
-    const shader = Shader.from({ gl: { vertex: TM_VERT, fragment: TM_FRAG }, resources: { uTex: _tmTex.source, uSpr: _cnAlb.source, car: u } });
+    const shader = Shader.from({ gl: { vertex: TM_VERT, fragment: TM_FRAG }, resources: { uTex: _tmTex.source, uSpr: _cnAlb.source, uLiv: (_tmLiv || Texture.EMPTY).source, car: u } });
     const m = new Mesh({ geometry: (_tmGeo.racer || _tmGeo.sedan).geo, shader });
     m.state.depthTest = true;
     u.uTint.value.set([1, 1, 1, 1]); u.uWx.value.set([0, 0, 0, 1]); u.uCar.value.set([0, 0, 1, 0]);   // at the origin, nose away from the camera
@@ -45562,7 +46501,7 @@ function _mlGrow(cap) {
 function _mlPush(x, y, r, tint, alpha, d) {
     if (alpha <= 0.004 || !_glowTex) return;
     const B = _ml;
-    if (!B.layer) { B.layer = new Container(); B.layer.label = 'modelLampLayer'; viewport.addChildAt(B.layer, viewport.getChildIndex(_tmLayer) + 1); }
+    if (!B.layer) { B.layer = _obFront(new Container()); B.layer.label = 'modelLampLayer'; viewport.addChildAt(B.layer, viewport.getChildIndex(_tmLayer) + 1); }
     if (B.n >= B.cap) _mlGrow(Math.max(64, B.cap * 2));
     const P = B.P, o = B.n * 8;
     P[o] = x - r; P[o + 1] = y - r; P[o + 2] = x + r; P[o + 3] = y - r; P[o + 4] = x + r; P[o + 5] = y + r; P[o + 6] = x - r; P[o + 7] = y + r;
@@ -45644,7 +46583,7 @@ function _tmSlot(i) {
     if (b) return b;
     if (!_tmLayer) {
         // ⚠ a viewport child added at runtime: safe only because under ?tilt=1 the buffer is never detached (see _tiltSignsPose)
-        _tmLayer = new Container(); _tmLayer.label = 'tiltCarModels';
+        _tmLayer = _obFront(new Container()); _tmLayer.label = 'tiltCarModels';
         viewport.addChildAt(_tmLayer, viewport.getChildIndex(_tfrLayer || _gameSprite) + 1);   // over the far road too: created after it, the old +1 put the models UNDER it and the ribbon covered them past the ring head (ADR 253 Amendment 8)
     }
     const u = { uCam: { value: new Float32Array(4), type: 'vec4<f32>' }, uView: { value: new Float32Array(4), type: 'vec4<f32>' }, uCar: { value: new Float32Array(4), type: 'vec4<f32>' },
@@ -45669,8 +46608,8 @@ function _carFarFade(y) {
     if (!_tmLive) return 1;
     // ADR 253 Amendment 8: with the far view's cards under it the fade keeps its full rows even where the view reaches past the feed
     const far = FAR_CARD && !!_fc.tex && _farSpan.cam;
-    const room = far ? tiltTune.carFade : Math.max(1, Math.min(tiltTune.carFade, simRingTune.feedAhead - _tiltStat.ahead));
-    const edge = far && FAR_MODEL ? Math.max(FAR_MODEL, simRingTune.feedAhead) : simRingTune.feedAhead;   // Amendment 9: the models reach past the feed
+    const room = far ? tiltTune.carFade : Math.max(1, Math.min(tiltTune.carFade, simRingTune.feedAhead - FAR_CUT - _tiltStat.ahead));
+    const edge = far && FAR_MODEL ? Math.max(FAR_MODEL, simRingTune.feedAhead - FAR_CUT) : simRingTune.feedAhead - FAR_CUT;   // Amendment 9: the models reach past the feed
     const fa = clamp01((edge - (carSprite.y - y)) / room);
     return fa * fa * (3 - 2 * fa);
 }
@@ -45716,7 +46655,7 @@ function _tmShow(spr, has) { if (spr && spr.renderable === has) spr.renderable =
 // projection, every frame; its layer is not rendered into the buffer while this is live. The light a flat thing takes
 // in front is a car cover's (the ambient, lifted by the beams), as the standing signs take it. Costs: the quads lie
 // over the weather's washes instead of under them, and over a car drawn flat (no model: the vector fallback, a fall).
-let _w30Box = null, _w30LiftOn = false;
+let _w30Box = null, _w30LiftOn = false, _w30BoxOn = false;
 // A quad is a small grid, every vertex projected: two triangles would stretch the picture evenly between four corners,
 // and near the camera the ground does not shrink evenly (a pool's centre sat off its car).
 const W30_GV = 4;   // vertices a side
@@ -45725,25 +46664,30 @@ function _w30GridIdx() { const n = W30_GV - 1, I = new Uint32Array(n * n * 6); f
 /** @type {any[]} */
 const _w30Quads = [];
 const _w30LiftStat = { quads: 0 };
+const _w30ShSp = { localTransform: new Matrix(), tint: 0xffffff, alpha: 1, blendMode: 'inherit', updateLocalTransform() { /* the matrix is set by hand */ } };   // #325: a shadow quad, standing in for the sprite it replaced
 function _w30LiftLayers() { return [rivalGroundLayer, carShadowLayer]; }   // back to front, as gameplayLayer orders them
 // The start box round your car is a Graphics, not a sprite: its picture is taken once, and it is lifted as that picture.
 let _w30BoxTex = null;
 function _w30Pic(g) {
-    if (!_w30BoxTex) { const b = g.getLocalBounds(), al = g.alpha; g.alpha = 1; /* the picture at full strength: the quad carries the blink */ _w30BoxTex = { tex: app.renderer.generateTexture({ target: g, resolution: 2, antialias: true }), x: b.minX, y: b.minY, w: b.maxX - b.minX, h: b.maxY - b.minY }; g.alpha = al; }
+    if (!_w30BoxTex) { const b = g.getLocalBounds(), al = g.alpha; g.alpha = 1; /* the picture at full strength: the quad carries the blink */ _w30BoxTex = { tex: app.renderer.generateTexture({ target: g, resolution: 4, antialias: true }), x: b.minX, y: b.minY, w: b.maxX - b.minX, h: b.maxY - b.minY }; g.alpha = al; }
     return _w30BoxTex;
 }
 function _w30Lift() {
-    const live = _w30Want() && _tmLive && _tiltLiveNow && tiltTune.deg > 0 && (state.gameState === 'playing' || state.gameState === 'raceEnd');
-    if (live !== _w30LiftOn) { _w30LiftOn = live; for (const L of _w30LiftLayers()) if (L) L.renderable = !live; playerHighlightBox.renderable = !live; }
-    if (!live && !_w30Box) return;
+    const cam = _tmLive && _tiltLiveNow && tiltTune.deg > 0 && (state.gameState === 'playing' || state.gameState === 'raceEnd');
+    const live = W30_LIFT && _w30Want() && cam;
+    const box = cam && (live || boxLiftTune.on);   // Amendment 2: the start box, at every rate
+    const boxNow = box && playerHighlightBox.visible && playerHighlightBox.alpha > 0.002;
+    if (live !== _w30LiftOn) { _w30LiftOn = live; for (const L of _w30LiftLayers()) if (L) L.renderable = !live; }
+    if (box !== _w30BoxOn) { _w30BoxOn = box; playerHighlightBox.renderable = !box; }
+    if (!live && !boxNow && !_w30Box) return;
     if (!_w30Box) {
         // ⚠ a viewport child added at runtime: safe for the reason _tmSlot gives (under the camera the buffer is never detached)
-        _w30Box = new Container(); _w30Box.label = 'w30GroundLift';
+        _w30Box = _obFront(new Container()); _w30Box.label = 'w30GroundLift';
         viewport.addChildAt(_w30Box, viewport.getChildIndex(_gameSprite) + 1);   // over the picture, under the models and the signs
     }
-    _w30Box.visible = live;
+    _w30Box.visible = live || boxNow;
     let used = 0;
-    if (live) {
+    if (live || boxNow) {
         const lit = _nl.lightsOn > 0.001, amb = _nl.ambTint == null ? 0xffffff : _nl.ambTint;
         const emit = (sp, t, x0, y0, w, h, own) => {
             {
@@ -45778,15 +46722,25 @@ function _w30Lift() {
                 used++;
             }
         };
-        for (const L of _w30LiftLayers()) {
+        if (live) for (const L of _w30LiftLayers()) {
             if (!L || !L.visible) continue;
             for (const sp of /** @type {any[]} */ (L.children)) {
+                if (sp === _shB.mesh) {   // #325: the shaped shadows are one mesh: its quads, from the fill's own record
+                    const B = _shB, F = _w30ShSp, m = F.localTransform;
+                    for (let q = 0, o = 0; q < B.n; q++, o += 7) {
+                        if (!(B.M[o + 6] > 0.002)) continue;
+                        const t = B.T[q], w = t.orig.width, h = t.orig.height;
+                        m.set(B.M[o], B.M[o + 1], B.M[o + 2], B.M[o + 3], B.M[o + 4], B.M[o + 5]); F.alpha = B.M[o + 6];
+                        emit(F, t, -w / 2, -h / 2, w, h, 0);
+                    }
+                    continue;
+                }
                 if (!sp.visible || !(sp.alpha > 0.002) || !sp.texture) continue;
                 const t = sp.texture, w = t.orig.width, h = t.orig.height;
                 emit(sp, t, -(sp.anchor ? sp.anchor.x : 0) * w, -(sp.anchor ? sp.anchor.y : 0) * h, w, h, L === rivalGroundLayer && lit ? Math.min(0.999, (GROUND_CAR ? groundFx.carNight : groundFx.nightA) * sp.alpha * _nl.lightsOn) : 0);
             }
         }
-        if (playerHighlightBox.visible && playerHighlightBox.alpha > 0.002) { const b = _w30Pic(playerHighlightBox); emit(playerHighlightBox, b.tex, b.x, b.y, b.w, b.h, 1); }
+        if (boxNow) { const b = _w30Pic(playerHighlightBox); emit(playerHighlightBox, b.tex, b.x, b.y, b.w, b.h, 1); }
     }
     for (let i = used; i < _w30Quads.length; i++) _w30Quads[i].mesh.visible = false;
     _w30LiftStat.quads = used;
@@ -45839,7 +46793,7 @@ function _tiltModels() {
         u.uSize[2] = spr.texture === _copTexRed ? 1 : spr.texture === _copTexBlue ? 2 : 0;   // the cruiser's lit lamp: whichever the sprite is wearing, so the model flashes on the sprite's beat   // only the racers wear their sprite; a civilian is plain paint
         // the light: what a car's cover takes — the ambient, lifted by the floor and by your beams (one tint a car)
         const t = !lit ? _nl.ambTint : spr === playerSprite && !tiltTune.selfLit ? _lerpHex(_nl.ambTint, 0xffffff, Math.min(1, _nl.covFloor)) : _nlCoverLitBy(x, y);
-        u.uTint[0] = Math.min(1, (t >> 16 & 255) / 255 + glow); u.uTint[1] = Math.min(1, (t >> 8 & 255) / 255 + glow); u.uTint[2] = Math.min(1, (t & 255) / 255 + glow); u.uTint[3] = fa;
+        u.uTint[0] = Math.min(1, (t >> 16 & 255) / 255 + glow); u.uTint[1] = Math.min(1, (t >> 8 & 255) / 255 + glow); u.uTint[2] = Math.min(1, (t & 255) / 255 + glow); u.uTint[3] = FAR_FADE ? fa * (1 - clamp01((_farHz(subRowY() + FAR_CUT - y) - 0.7) / 0.25)) : fa;   // Amendment 21: gone before the haze is whole, as its card is
         // the sprite's cell in the car atlas (8 × 3 cells, the car 4 px inside each): model x and y → its uv
         const row = cell >> 3;
         u.uCell[0] = (col + 0.5) / 8; u.uCell[1] = (row + 0.5) / 3;
@@ -45882,7 +46836,7 @@ function _tiltSignsPose(on) {
         if (!n || !_gameSprite) return;
         // ⚠ a viewport child added at runtime: safe only because under ?tilt=1 the buffer is never detached, so the
         // _worldOrder snapshot is never replayed (see _setBufferAttached).
-        _tiltBB = new Container(); _tiltBB.label = 'tiltBillboards'; _tiltBB.sortableChildren = !BB_SORT;
+        _tiltBB = _obFront(new Container()); _tiltBB.label = 'tiltBillboards'; _tiltBB.sortableChildren = !BB_SORT;
         viewport.addChildAt(_tiltBB, viewport.getChildIndex(_tmLayer || _gameSprite) + 1);   // above the car models (ADR 238), when they exist
     }
     _tiltBB.visible = n > 0;
@@ -45894,7 +46848,7 @@ function _tiltSignsPose(on) {
         // stands on the ground where it lies, as tall as it is drawn.
         const sg = list[i], fy = sg.item ? sg.y : sg.y + TILT_SIGN_POST, topH = sg.item ? sg.tex.height : TILT_SIGN_TOP;
         const a = _tiltProjRaw(sg.x, fy, 0, _tpA), bx = a.x, by = a.y, k = a.k;
-        if (a.d < 24) continue;   // at or behind the camera
+        if (a.d < 24 || (FAR_CUT && sg.y < FAR_CUT)) continue;   // at or behind the camera (or past the tuning tool's cut)
         const top = _tiltProjRaw(sg.x, fy, topH, _tpB).y;
         const ky = Math.max(0, (by - top) / topH) * (sg.item ? 1 : tiltTune.signH);
         if (!(k > 0) || bx < -_tiltLandPad - 80 * k || bx > WIDTH + _tiltLandPad + 80 * k || by < -4 || by - TILT_SIGN_TOP * ky > HEIGHT) continue;   // off the picture
@@ -45938,6 +46892,7 @@ function _tiltBBPut(used, sg, bx, by, k, ky, lit, amb, glow) {
         b.spr.tint = sg.item && glimTune.on && state.dark > 0 ? _lerpHex(cover, 0xffffff, glimTune.night * state.dark) : cover;
         if (glimTune.on) { const f = sg.item ? _glimFrame(sg.tex, sg.x) : _glimNone; if (b.gl.texture !== f) b.gl.texture = f; }
         b.txt.tint = glow > 0.004 ? _lerpHex(amb, 0xffffff, glow) : amb;
+        if (FAR_FADE) { const q = sg.item ? clamp01((sg.y - FAR_CUT) / FAR_ITEM_ROWS) : 1; b.c.alpha = q * q * (3 - 2 * q); }   // Amendment 20: a pickup fades in from the loaded road's end
         b.c.visible = true;
         return used + 1;
     }
@@ -49074,7 +50029,7 @@ app.ticker.add((ticker) => {
         _tpF = _tpAdd('rHud', _tpF);
         renderProgressRadar(); // race-radar — rival dots + YOU on a start→finish track (rivals races)
         _tpF = _tpAdd('rRadar', _tpF);
-        if (settingsOpen) { _clearDrawn(touchUiGfx); _hideAllUiLabels(); } else drawMobileHud(); // panel is global now (drawn below)
+        if (settingsOpen) { _clearDrawn(touchUiGfx); _hideAllUiLabels(); _uiZone[0] = NaN; _uiMarks.n = 0; _marksShow(_uiMarks); } else drawMobileHud(); // panel is global now (drawn below)
         // Skipped while a tutorial callout holds the world still: updateAudio writes ABSOLUTE gains from
         // the live state and those gains freeze rather than decay (see its header), so at dt = 0 the
         // engine would hold one flat drone for the whole read. tutStepMachine hushes on the way in;
@@ -49313,9 +50268,10 @@ app.ticker.add((ticker) => {
         if (_w30.skip) _w30.skips++;
         const _ldUp = _load.on && _load.show;   // ADR 197 slice 3e: nothing of the world is drawn under the loading bar
         if (tiltTune.on) _tiltFrame((worldLive || _bufFlush) && !_w30.skip && !_ldUp);   // ADR 237: the camera's per-frame uniforms + the car heights
-        if (W30_LIFT) _w30Lift();   // ADR 263 slice 3: after the models are decided (_tmLive), before the buffer is drawn
+        if (SHARP_MARKS) _smTop();   // ADR 214 Amendment 2: the marks on top of the picture, or back in the buffer
+        if (W30_LIFT || boxLiftTune.on) _w30Lift();   // ADR 263 slice 3: after the models are decided (_tmLive), before the buffer is drawn. Amendment 2: the start box at every rate
         if ((worldLive || _bufFlush) && !_w30.skip && !_ldUp) {
-            const sc = _solidScissor(_solidCut());   // ADR 246 Amendment 2: the rows under a solid deck are never drawn
+            const sc = _solidScissor(_solidCut()) || _seenScissor();   // ADR 246 Amendment 2: the rows under a solid deck are never drawn. ADR 237 Amendment 13: nor what the camera does not show
             if (_tiltLiveNow) app.renderer.render({ container: _gameRoot, target: _lowResRT, clear: true, transform: _tiltMat });
             else app.renderer.render({ container: _gameRoot, target: _lowResRT, clear: true });
             if (sc) sc.disable(sc.SCISSOR_TEST);
@@ -49350,6 +50306,40 @@ function _solidScissor(cut) {
     const keep = Math.max(0, Math.min(ph, Math.ceil(cut * ph / HEIGHT)));   // buffer rows above the deck
     gl.enable(gl.SCISSOR_TEST);
     gl.scissor(0, 0, pw, keep);   // a render texture's framebuffer runs top-down here (Pixi flips its projection)
+    return gl;
+}
+// ADR 237 Amendment 13 (#328, default; ?seenclip=0 = the whole buffer): UNDER THE CAMERA (3D, and 2D: the same camera at pitch 0) THE BUFFER IS DRAWN ONLY WHERE IT LOOKS. The camera's
+// picture is a trapezoid of the buffer (about 42% of it Upright, under 20% on a wide desktop window); the rest was drawn
+// and never read. The scissor is the bounding box of the picture's four corners in the buffer, from the matrix the camera's
+// shader reads (uS2B) and the picture's own quad, `pad` buffer pixels wider (the shader reads with linear filtering).
+// Off: a corner above the horizon, outside a race (a menu or game over keeps one drawn buffer while the view may move),
+// a flush, the buffer kept across frames (?worldhz=30), two eyes on one buffer (?xr=1), and the height march (it reads
+// toward the camera's foot, outside the box). The same one-render-call scissor as _solidScissor, which is flat only.
+const seenClipTune = { on: _qsp.get('seenclip') !== '0', pad: 4 };
+const _seenStat = { live: false, x: 0, y: 0, w: 0, h: 0, share: 1 };
+const _SEEN_XR = _qsp.get('xr') === '1';
+function _seenScissor() {
+    const S = _seenStat, gs = state.gameState, gl = /** @type {any} */ (app.renderer).gl;
+    S.live = false; S.share = 1;
+    if (!seenClipTune.on || !_tiltLiveNow || !_tiltStat.live || !_tiltU || !gl || !_lowResRT || _SEEN_XR) return null;
+    if ((gs !== 'playing' && gs !== 'raceEnd') || _bufFlush || (WORLD30 && _w30Want()) || _tiltU.uniforms.uSlice[3] > 0) return null;
+    const g = _gameSprite && _gameSprite.geometry;
+    if (!g) return null;
+    const P = _tiltU.uniforms.uS2B, q = g.getBuffer('aUV').data;   // the picture's quad in screen px (vPos)
+    let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+    for (let i = 0; i < 8; i += 2) {
+        const x = q[i], y = q[i + 1], w = P[2] * x + P[5] * y + P[8];
+        if (!(w > 1e-9)) return null;   // at or above the horizon: the box is not the corners' hull
+        const u = (P[0] * x + P[3] * y + P[6]) / w, v = (P[1] * x + P[4] * y + P[7]) / w;
+        if (u < u0) u0 = u; if (u > u1) u1 = u; if (v < v0) v0 = v; if (v > v1) v1 = v;
+    }
+    const pw = _lowResRT.source.pixelWidth, ph = _lowResRT.source.pixelHeight, pad = seenClipTune.pad;
+    const x0 = Math.max(0, Math.floor(u0 * pw) - pad), x1 = Math.min(pw, Math.ceil(u1 * pw) + pad);
+    const y0 = Math.max(0, Math.floor(v0 * ph) - pad), y1 = Math.min(ph, Math.ceil(v1 * ph) + pad);
+    if (!(x1 > x0 && y1 > y0)) return null;
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(x0, y0, x1 - x0, y1 - y0);   // top-down, as in _solidScissor
+    S.live = true; S.x = x0; S.y = y0; S.w = x1 - x0; S.h = y1 - y0; S.share = S.w * S.h / (pw * ph);
     return gl;
 }
 let _solidOn = false, _solidKey = '';
@@ -49394,6 +50384,8 @@ window.__pixi = {
     titleCar: () => ({ row: _titleCarRow, headY: _titleCarO.headY, z: _tiltZ(), deg: tiltTune.deg, fov: tiltTune.fov, base: CAR_Y_SLOW }),   // ADR 273 Amendment 3
     tilt: () => ({ on: tiltTune.on, live: _tiltStat.live, direct: _directOn, world30: WORLD30 ? _w30.skips : null, w30on: WORLD30 && _w30Want(), w30road: W30_ROAD ? _w30.roadHeld : null, w30lift: W30_LIFT ? _w30LiftStat.quads : null, buf: { ...TILT_BUF }, res: _lowResRT ? _lowResRT.source.resolution : null,
         fov: +tiltTune.fov.toFixed(1), picker: state.zoomLevel, zoom: +_tiltZ().toFixed(3), camH: +_tiltStat.Hc.toFixed(1), sc: +_tiltStat.sc.toFixed(1), ahead: Math.round(_tiltStat.ahead), behind: Math.round(_tiltStat.behind),
+        farSeg: [500, 1000, 1500, 2000, 2500, 2900].map(n => { const r = Math.round(carSprite.y) - n, g = r >= 0 ? roadAt(r) : null, w = _roadSegAtRaw(r); return [n, g ? Math.round(g.cx) : null, Math.round(w.cx), g ? g.wy : null, w.wy]; }),   // ADR 253: the road n rows ahead of the car, as the ring holds it and as the far road reads it
+        far: { ring: Math.round(_farSpan.ring), start: Math.round(_farSpan.start), end: Math.round(_farSpan.end), gd0: Math.round(_farSpan.gd0 || 0), carWy: Math.round(roadAt(0).wy - carSprite.y) },   // ADR 253: the far view's distances this frame
         horizonY: Math.round(_tiltPY() - ((HEIGHT / 2) / Math.tan(tiltTune.fov * Math.PI / 360)) / Math.tan(Math.max(1e-6, tiltTune.deg * Math.PI / 180))),
         cars: _tiltStat.cars, signs: _tiltStat.signs, models: _tiltStat.models, air: TILT_AIR, cabinCells: _thFor.size }),   // ADR 237 debug: the solved camera, the buffer and how many cars got height this frame
     tiltProject: (wx, wy, h = 0) => ({ ...tiltProject(wx, wy, h, { x: 0, y: 0, k: 1 }) }),   // slice 3: a layer point (and a height) → the screen, through the live camera
@@ -49401,8 +50393,11 @@ window.__pixi = {
     followSortTune,                              // #128 F4 (default, ?followsort=0 old): { on } — live; the civilian follow law's leader from one sort by y
     trails: () => worldMarksTune.on ? Array.from(_wmPN) : state.tireTrails.map(t => t.length),
     worldMarksTune,                              // ADR 214 (default, ?worldmarks=0 old): { on } — read once at load; each mark stored once in a static mesh
-    worldMarks: () => { let o = 0; if (_wmY) for (let i = WM_P; i < _wmCap; i++) if (_wmY[i] !== Infinity) o++; return { on: worldMarksTune.on, cap: _wmCap, player: Array.from(_wmPN), others: o, offset: _wmS - _wmOrg, scrolled: _wmS }; },   // ADR 214 debug: `others` counts slots ever written, those behind the window included
-    keys, touchMap,
+    worldMarks: () => { let o = 0; if (_wmY) for (let i = WM_P; i < _wmCap; i++) if (_wmY[i] !== Infinity) o++; return { on: worldMarksTune.on, cap: _wmCap, player: Array.from(_wmPN), heads: Array.from(_wmPH), step: _wmStep, stat: _wmStat, others: o, offset: _wmS - _wmOrg, scrolled: _wmS }; },   // ADR 214 debug: `others` counts slots ever written, those behind the window included
+    keys, touchMap, padMarksTune, boxLiftTune,
+    sharpMarks: () => ({ mode: SHARP_MARKS, on: smTopTune.on, top: !!(_smMesh && _smMesh.visible), edge: !!_wmEdge, k: smTopTune.k }),   // ADR 214 Amendment 2 (#350): which route, and whether the marks are on top this frame
+    smTopTune,
+    padMarks: () => ({ on: padMarksTune.on, pad: _padMarks.n, ui: _uiMarks.n, slots: _padMarks.slots.length + _uiMarks.slots.length, liveKeyed: _plkN, arcK: _arcKnobK }),   // #339: marks shown this frame, per layer
     // Gamepad debug/harness view: connected pads, what the pad is holding, live analog drive.
     pad: () => ({ count: _padCount, held: [..._padHeld], drive: padDrive(), // drive.gas/.brake are 0..1 pedal TRAVEL now
         rawTrig: (() => { const g = activePad(); return g ? { lt: +padTrig(g, 6).toFixed(3), rt: +padTrig(g, 7).toFixed(3) } : null; })(), // pre-curve trigger values, for checking a pad's rest/full points
@@ -49576,7 +50571,11 @@ window.__pixi = {
     nightGlowTune,                              // live night self-illumination intensities: { playerCar, otherCar, sign, signBoard, itemSelf }
     beamHazeTune,                               // live headlight crisp↔fog-bloom: { fogBlur (strength at full haze), precipW (rain→haze weight), clearBlurPx/softBlurPx (baked, rebake to change) }
     sunTune, setSun: (p) => { _dbgSunP = p == null ? null : +p; },   // ADR 115/116: pin the sun's day progress (0 sunrise … 1 sunset; null = the clock)
-    shTune, shadowStat: () => ({ ..._shStat, baked: _shArt }), shadowPool: () => _shadowPool.filter(s => s.visible).map(s => [s.x, s.y, s.rotation, s.skew.x, s.skew.y, s.scale.x, s.scale.y, s.alpha]),   // ADR 116 (CAR SHADOWS; ?carshadows=0 = the old blob): contact/cast layers, dusk length, gloom, skyMix (D4: 0), beam shadows — see the shTune comment
+    seenClipTune,                                // #328 (default; ?seenclip=0 off): { on, pad } — live; the world buffer is drawn only where the camera looks (ADR 237 Amendment 13). seenClip() = this frame's box
+    seenClip: () => ({ on: seenClipTune.on, live: _seenStat.live, x: _seenStat.x, y: _seenStat.y, w: _seenStat.w, h: _seenStat.h, share: +_seenStat.share.toFixed(3) }),
+    gvTune,                                      // #327 (default; ?groundverge=0 off): { on } — live; the ground's column mesh draws the verge look too (ADR 297 Amendment 2026-12-27). verge().merged = it did this frame
+    shMeshTune,                                  // #325 (default on, ?shadowmesh=0): { on } — live; the shaped car shadows as one mesh
+    shTune, shadowStat: () => ({ ..._shStat, baked: _shArt, quads: _shB.prevN }), shadowPool: () => _shadowPool.filter(s => s.visible && (s.scale.x !== 0 || s.scale.y !== 0)).map(s => [s.x, s.y, s.rotation, s.skew.x, s.skew.y, s.scale.x, s.scale.y, s.alpha]),   // ADR 116 (CAR SHADOWS; ?carshadows=0 = the old blob): contact/cast layers, dusk length, gloom, skyMix (D4: 0), beam shadows — see the shTune comment
     carNrmTune,                                 // ADR 115 (CAR LIGHTING; ?carnormals=1/0 overrides): { beam/moon N·L shaping 0..1, beamElev/moonElev radians, moonX/moonY sky-light direction }
     tailBarTune,                                // #102: your tail/brake ellipse, the traffic bar's shape { w, h, alpha, brakeAlpha, brakeGrow }
     beamTune,                                   // live beam intensity + car-lighting: { coneClear/coneFog (beam visibility clear→fog), carGain/carReach/carWidth/carSpread (your beam brightening cars ahead) }
@@ -49989,6 +50988,8 @@ window.__pixi = {
     setCpTarget: (n) => { state.checkpointTarget = Math.max(1, n | 0); }, // debug: shorten a race (e.g. 1 for quick ghost-loop tests)
     maxUpgrades: () => { for (const k of upgKeys()) state.carUpgrades[k] = UPGRADES_LOCAL[k].max; updateCarColor(); },
     armorMult,                                // live armor damage-multiplier table by level (0..3, ADR 166)
+    oneTiresTune, oneTiresInfo: () => ({ on: oneTiresTune.on, parts: [...PART_KEYS], board: [...SHOP2_BOARD], steerLevel: playerSteerLevel(), level4Price: level4Price(), merged: (u) => mergeTires({ ...u }), needs: MOTOR_NEEDS.map(q => q && { ...q }) }),   // ADR 301
+    level4Tune, level4Info: () => ({ on: level4On(), max: partMax(), price: upgradeCost('grip', PART_LEVELS), levels: { ...state.carUpgrades }, slickK: _tireSlickK(), armorMult: armorDmgMult(), dmgFree: (state.carUpgrades.armor | 0) > PART_LEVELS ? level4Tune.dmgFree : DMG_FREE, mass: massOf(state), turnIn: 1 + 0.15 * partSteps('handling', playerSteerLevel()), accelMul: _specAccelMul(), accelTier: playerAccelTier(), fuelMul: 1 - 0.15 * (state.carUpgrades.fuel | 0), motorShort: { fuel: motorShort('fuel'), grip: motorShort('grip') } }),   // ADR 300 (?level4=0 off): the level 4 dials and what the player's car reads now
     setUpgrade: (k, lvl) => { if (k in state.carUpgrades) { state.carUpgrades[k] = Math.max(0, Math.min(UPGRADES_LOCAL[k]?.max ?? lvl, lvl | 0)); updateCarColor(); } return { ...state.carUpgrades }; }, // debug: set one upgrade level (clamped to its max)
     upgrades: () => ({ ...state.carUpgrades }), // the car's LIVE upgrade levels (ghost runs: the free try-out loadout)
     resetGame: () => resetGame(),
@@ -50335,6 +51336,8 @@ window.__pixi = {
     smokeAtlas: () => _smkTex,                  // debug: the baked puff atlas (ADR 145)
     smokePer: () => _smkPer,                    // debug: blobs per puff this frame (ADR 145) — the tier's, or ?smokeper's
     hoodSmokeTune,                              // ADR 144 (default on, ?hoodsmoke=0 off): { on, ride, rear, hold, lift } — live; damage smoke rides its car before the road
+    wmStepTune,                                 // #323 (default on, ?markstep=0): { on, gap } — live; the player's marks stored step by step, so a frame uploads a few slots
+    sparkIdleTune,                              // #322 (default on, ?sparkidle=0): { on } — live; an empty spark mesh stays in the draw list at alpha 0
     sparkMeshTune,                              // ADR 140 (default on, ?sparkmesh=0): { on } — live; sparks + smoke as one mesh (the confetti keeps its Graphics)
     renderSparks,                               // debug: renderSparks(0) repaints the particles without moving them — the ADR 140 pixel diff
     sparksPool: () => state.sparks,             // debug: the live particle pool (the ADR 140 diff seeds smoke + debris into it)
@@ -50539,7 +51542,7 @@ window.__pixi = {
                  biome: row.name, set: VERGE_SETS[row.name] || [0], pinned: _vergePin >= 0,
                  plan: P ? { key: P.key, biome: P.biome, end: Math.round(P.end), segs: P.segs.map(s => ({ from: Math.round(s.from), look: s.look })) } : null,
                  wyTop: Math.round(S.wyTop), wyBot: Math.round(S.wyBot), popMargin: S.popMargin, binds: S.binds, dayRows: Math.round(_vergeDayRows),
-                 loaded: Object.keys(_vergeTex).map(Number), drawn: !!(_vergeMesh && _vergeMesh.visible) };
+                 loaded: Object.keys(_vergeTex).map(Number), drawn: !!(_vergeMesh && (_vergeMesh.visible || _gvDrawn)), merged: _gvDrawn };
     },
     // FOREST SHADE. No arg = read; a patch re-snaps the sun and re-bakes. `light`/`sunDx` are the
     // per-race snapshot the emitter actually reads — they are reported so a wrong-looking wood can be

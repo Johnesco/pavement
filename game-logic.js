@@ -323,6 +323,31 @@ export const WHEELBASE = 80;
 
 export const CASH_PER_SECOND = 2;
 
+// ⭐ ADR 301 — THE SHOP'S MONEY, where the gate can read it (scripts/test-level4-price.mjs). The rule it guards: a
+// perfect season buys one or two level 4s, three at the very most, never the set. game.js prices and pays from these same numbers.
+export const PART_LADDER = [50, 100, 150];   // levels 1 to 3 of every part (ADR 166)
+export const LEVEL4_PRICE = 600;             // a level 4 in the five-part shop (ADR 300)
+export const LEVEL4_PRICE_MERGED = 1500;     // ADR 301: a level 4 in the four-part shop: a perfect season buys two, three at the very most
+export const SHOP_PARTS = ['grip', 'accel', 'armor', 'fuel'];   // ADR 301: the four parts, Handling folded into Tires (`grip`)
+// ADR 128's FOLD (measured on #119): under the window a race pays by place only — the time bonus is gone — so the pot and
+// the shares carry what each place used to earn in time bonus, keeping income matched to the garage for the whole field.
+export const PURSE_FOLD = { base: 135, perRace: 29, shares: [1.0, 0.61, 0.46, 0.36, 0.28, 0.21, 0.15] };
+export const PURSE_DIFF_MULT = { easy: 0.9, medium: 1.0, hard: 1.2 };   // danger pay: scales the whole pot
+export const TIP_CAP_FRAC = 0.3;             // ADR 203: a race's fan tips stop at this share of its winner's purse
+// The most a season can put in the shop: every race but the last won (the last pays after the last visit), the fan tips
+// at their cap in every race, every pile on the road taken at the average spacing and worth `pile` each (the most a
+// pile can be, unless told), and no bills. A bound from the constants, not a measured season.
+/** @param {'easy'|'medium'|'hard'} diff */
+export function bestSeasonCash(diff, pile = Math.max(...CASH_VALUES)) {
+    const piles = FINISH_INTERVAL * CHECKPOINTS_PER_RACE / ((CASH_SPAWN_MIN + CASH_SPAWN_MAX) / 2);
+    let sum = 0;
+    for (let r = 1; r < SEASON_RACES; r++) {
+        const win = Math.round((PURSE_FOLD.base + PURSE_FOLD.perRace * (r - 1)) * PURSE_DIFF_MULT[diff] * PURSE_FOLD.shares[0]);
+        sum += win + Math.max(4, Math.round(TIP_CAP_FRAC * win)) + piles * pile;
+    }
+    return Math.round(sum);
+}
+
 export function freshUpgrades() { return { armor: 0, fuel: 0, grip: 0, handling: 0, accel: 0, turbo: 0 }; } // ACCEL is a real shop line again in every mode (see UPGRADE_KEYS_LOCAL / _specAccelMul); only `turbo` is still inert, kept for save-compat. grip=Tires, handling=turn-in
 
 // ---------- Control modes (mobile) --------------------------------------

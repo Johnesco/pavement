@@ -9428,7 +9428,8 @@ function _prewarmCrossing() {
 // view's shaders wait for the 3D finish (owner, 2026-11-24). `?warmall=0` = the lazy path (the A/B).
 const WARM_ALL = _qsp.get('warmall') !== '0';
 const _warmJobs = [
-    () => [_bandShaderGet(), _shoreShaderGet(), _trailShaderGet(), rutTune.on ? _rutShaderGet() : null, SHARP_MARKS ? _smTrailGet() : null, SHARP_MARKS && rutTune.on ? _smRutGet() : null, _mkShader(false),
+    () => [_bandShaderGet(), _shoreShaderGet(), _trailShaderGet(), rutTune.on ? _rutShaderGet() : null, SM_ANY ? _smTrailGet() : null, SM_ANY && rutTune.on ? _smRutGet() : null,
+        smTopTune.on ? (smTopTune.lit ? _smLitGet() : _smTopGet()) : null, _mkShader(false),
         _reflBeamUniforms ? _mkShader(true) : null, _ogShader, _ogReliefShader, _stockShader].map(_warmQuad),
     () => [_warmQuad(_nmQuadShader), _cnAlb && _cnNrm ? _warmQuad(_cnShaderGet()) : null,
         _warmQuad(Shader.from({ gl: { vertex: QB_VERT, fragment: QB_FRAG }, resources: { uTex: Texture.WHITE.source } })),   // one program for every lamp / cone / tail batch
@@ -18209,8 +18210,9 @@ const _tmLast = [null, null, null, null];
 // window (the old _keepOtherTrailY bound), so rubber laid ahead of the player lives exactly as long as it did.
 // The store is plain typed arrays (the sim writes them); the Mesh that draws them is built render-side (_wmRender).
 const worldMarksTune = { on: _qsp.get('worldmarks') !== '0' };
-// SHARPER MARKS IN 3D (ADR 214 Amendment 2, #350) — two routes to try, `?sharpmarks=1` / `=2`, read once at load. 0 = the
-// marks as they were: no array, no attribute, the old shaders.
+// SHARPER MARKS IN 3D (ADR 214 Amendment 2, #350) — two routes to try, `?sharpmarks=1` / `=2`, read once at load. 0 = no
+// route of these two (the 3D view then takes the lit tone below, Amendment 3). With none of the three there is no
+// array, no attribute, and the old shaders.
 //   1  ON TOP: while the camera and the car models are live, the marks leave the world buffer and are drawn in front of
 //      the camera's picture at the screen's resolution, as a darkening (_smTop). Anywhere else they draw as 2 does.
 //   2  SOFT EDGES: the marks stay in the buffer and their two sides fade over one pixel of whatever they are drawn into.
@@ -18219,6 +18221,13 @@ const worldMarksTune = { on: _qsp.get('worldmarks') !== '0' };
 // land on), the mark's half width there, the ground's colour packed as r·65536 + g·256 + b, and one spare.
 const SHARP_MARKS = _qsp.get('sharpmarks') === '1' ? 1 : _qsp.get('sharpmarks') === '2' ? 2 : 0;
 const SM_PAD = 1;   // world px: half a buffer pixel at the lowest resolution AUTO drops to (0.5)
+// LIT MARKS (ADR 214 Amendment 3, #350) — DEFAULT in the 3D view since 2026-12-31 (owner: "lit marks looks great, let's
+// roll it in at default"); `?litmarks=0` = the marks as they were. Route 1's mesh, drawn not as a darkening but as a
+// see-through paint that reads the night's light map where it lies (_smLitGet). The 2D view keeps the old marks (ADR
+// 261: 2D is frozen, and the suites run it), unless `?litmarks=1` asks. `?sharpmarks=1` / `=2` alone still give those
+// two routes, for the comparison; `?litmarks=1` beside either wins while on top.
+const LIT_MARKS = _qsp.get('litmarks') === '1' || (_qsp.get('litmarks') !== '0' && VIEW3D && SHARP_MARKS === 0);
+const SM_ANY = SHARP_MARKS > 0 || LIT_MARKS;   // any of them: the edge array, the soft shaders, the mesh on top
 let _wmEdge = null;
 // RUTS (ADR 224, #171) — default with ROAD LIGHTING since 2026-11-12 (`?ruts=0` off). A mark laid on SOFT ground is shaded as a groove by the marks' own shader:
 // each corner carries the way its edge faces, scaled by how soft the ground was (the mesh's uv slot, unused until now),
@@ -18330,6 +18339,7 @@ const SM_TOP_VERT = `#version 300 es
     out vec2 vSide;
     out vec3 vGround;
     out vec3 vShare;
+    out vec4 vWx;                      // the weather over this corner: rgb added, a = what it leaves of the picture
     out vec2 vBuf;
     uniform mat3 uProjectionMatrix;
     uniform mat3 uWorldTransformMatrix;
@@ -18359,7 +18369,14 @@ const SM_TOP_VERT = `#version 300 es
         float aH = uWxH.a * hazeAt(vBuf.y), k = (1.0 - aH) * uWx.a;
         vec3 lit = vGround * uAmb.rgb * k, wash = uWxH.rgb * aH * uWx.a + uWx.rgb;
         vShare = lit / max(lit + wash, vec3(1e-4));
+        vWx = vec4(wash, k);
     }`;
+const SM_FADE = `float t = uHz.w > 0.5 ? clamp((uHz.x - vBuf.y) / max(1e-6, uHz.x - uHz.y), 0.0, 1.0) : 0.0;
+        t = max(t, clamp((abs(vBuf.x - 0.5) * 2.0 - (1.0 - uHz.z)) / uHz.z, 0.0, 1.0));
+        if (uHz2.x > 0.0) t = max(t, 1.0 - clamp(vBuf.y / max(1e-4, uHz2.x), 0.0, 1.0));
+        if (uHz2.y < 0.5) t = 0.0;
+        if (vBuf.y < 0.0 || vBuf.y > 1.0 || vBuf.x < 0.0 || vBuf.x > 1.0) t = 1.0;
+        cov *= (1.0 - t * t * (3.0 - 2.0 * t)) * uHz2.z;`;
 const SM_TOP_FRAG = `#version 300 es
     precision highp float;
     in vec2 vEdge;
@@ -18375,12 +18392,7 @@ const SM_TOP_FRAG = `#version 300 es
     uniform vec4 uHz2;                 // x: the far end's blend into the far ground (v, 0 = none), y: 1 = the world is shown, z: the marks' strength
     void main() {
         ${SM_COV}
-        float t = uHz.w > 0.5 ? clamp((uHz.x - vBuf.y) / max(1e-6, uHz.x - uHz.y), 0.0, 1.0) : 0.0;
-        t = max(t, clamp((abs(vBuf.x - 0.5) * 2.0 - (1.0 - uHz.z)) / uHz.z, 0.0, 1.0));
-        if (uHz2.x > 0.0) t = max(t, 1.0 - clamp(vBuf.y / max(1e-4, uHz2.x), 0.0, 1.0));
-        if (uHz2.y < 0.5) t = 0.0;
-        if (vBuf.y < 0.0 || vBuf.y > 1.0 || vBuf.x < 0.0 || vBuf.x > 1.0) t = 1.0;
-        cov *= (1.0 - t * t * (3.0 - 2.0 * t)) * uHz2.z;
+        ${SM_FADE}
         float l = -dot(vEdge, uRut.xy) * uRut.z;
         float sh = clamp(-l * uRut2.x, 0.0, uRut2.y), hi = max(l, 0.0) * uRut.w;
         vec3 g = max(vGround, vec3(1.0 / 255.0));
@@ -18391,13 +18403,80 @@ const SM_TOP_FRAG = `#version 300 es
         float a = clamp(1.0 - min(T.r, min(T.g, T.b)), 0.0, 1.0);
         fragColor = vec4(clamp(T - 1.0 + a, 0.0, 1.0), a);
     }`;
-let _smU = null, _smTopShader = null, _smMesh = null;
-const smTopTune = { on: SHARP_MARKS === 1,   // live: off = the marks back in the buffer, soft-edged (what `?sharpmarks=2` is)
-    k: _qsp.has('sharpk') && isFinite(+_qsp.get('sharpk')) ? Math.max(0, +_qsp.get('sharpk')) : 1 };   // the marks' strength on top (`?sharpk=`, 1 = today's share of the ground)
-function _smTopGet() {
-    if (_smTopShader) return _smTopShader;
+// ADR 214 Amendment 3 — THE LIT TONE (the 3D view's default; `?litmarks=0` off). In the buffer a mark comes out as
+// `(ground × (1 − A) + C) × light × k + wash + scatter`: A its alpha, C its premultiplied colour (a rut's lit wall in it),
+// `light` the night multiply at that spot, k and wash the weather over the row, scatter the lamps seen in the air.
+// Against the picture without the mark that is `picture × (1 − A) + C × light × k + A × (wash + scatter)`, an ordinary
+// blend with no ground in it. So this fragment reads the night's light map where the mark lies (the map the multiply
+// quad reads, at the same place: the buffer's uv, v scaled to the map's taller target), builds `light` as the quad does
+// (ambient × vignette + the lamps) and gives back the wash and the scatter at the mark's alpha. A mark on pavement is lit
+// exactly as the road under it. A RUT also reads which way the lamp light comes from (owner, 2026-12-31: the deep marks
+// are what should answer to light, "and headlights if possible"): the map's brightness climbs toward a lamp, so its slope
+// across two more reads is the way to that light. A LAMP TURNS THE LIGHT, IT DOES NOT DEEPEN THE WALLS: the way the
+// walls are lit swings from the sun's or moon's toward the lamps' by the lamps' share of the light there (all of it in
+// a pool at night, little of it by day), and the walls' depth stays what _rutDepth gives, lit or not. The first build
+// added the lamps' pull on top of the moon's, at full depth against the moon's 0.29: a track flared where a beam
+// landed and all but went when it left (owner: "almost makes them completely appear and disappear"). Any car's lamps,
+// tail lights included. ⚠ The slope points INTO a beam at its sides, not back to the lamp; at this strength no frame
+// showed it.
+// Not followed: a car's shadow over the mark's own colour (the shadow is in the picture, so it shows through the mark).
+const SM_LIT_FRAG = `#version 300 es
+    precision highp float;
+    in vec2 vEdge;
+    in vec4 vColor;
+    in vec2 vSide;
+    in vec4 vWx;
+    in vec2 vBuf;
+    out vec4 fragColor;
+    uniform sampler2D uLight;
+    uniform vec4 uRut;
+    uniform vec4 uRut2;
+    uniform vec4 uHz;
+    uniform vec4 uHz2;
+    uniform vec4 uAmb;                 // the night multiply's ambient
+    uniform vec4 uLit;                 // x: buffer v → the light map's v, y: the scatter's strength, z: how far the lamps turn the light on a rut's walls (0..1), w: 1 = the night multiply is drawn
+    uniform vec4 uLit2;                // xy: the slope's reach in the map's uv (across, along), z: slope (per world px) → how sure the way to the lamps is, capped at 1
+    void main() {
+        ${SM_COV}
+        ${SM_FADE}
+        vec2 dir = uRut.xy;                // toward the light that rakes the walls: the sun or the moon, turned toward the lamps below
+        vec3 M = vec3(1.0), L = vec3(0.0);
+        if (uLit.w > 0.5) {
+            vec2 q = vec2(vBuf.x, vBuf.y * uLit.x);
+            L = textureLod(uLight, q, 0.0).rgb;
+            float v = clamp((length(q - vec2(0.5, 0.6)) - 0.5) / 0.52, 0.0, 1.0);
+            vec3 all = uAmb.rgb * mix(vec3(1.0), vec3(178.0, 186.0, 202.0) / 255.0, v) + L;
+            M = min(vec3(1.0), all);
+            if (uLit.z > 0.0 && dot(vEdge, vEdge) > 1e-5) {
+                const vec3 Y = vec3(0.299, 0.587, 0.114);
+                float ll = dot(L, Y);
+                vec2 s = vec2(dot(textureLod(uLight, q + vec2(uLit2.x, 0.0), 0.0).rgb, Y), dot(textureLod(uLight, q + vec2(0.0, uLit2.y), 0.0).rgb, Y)) - ll;
+                float sl = length(s);
+                // by the lamps' share of the light there: all of it in a pool at night, little of it by day
+                if (sl > 1e-5) dir = mix(dir, s / sl, min(1.0, sl * uLit2.z) * uLit.z * ll / max(1e-4, dot(all, Y)));
+            }
+        }
+        // the walls' DEPTH is the same lit by a lamp or not (uRut.z); a lamp only turns the light, and brightens the lot (M)
+        float l = -dot(vEdge, dir) * uRut.z;
+        float sh = clamp(-l * uRut2.x, 0.0, uRut2.y), hi = max(l, 0.0) * uRut.w;
+        float A = vColor.a + (1.0 - vColor.a) * sh;
+        vec3 C = vColor.rgb * vColor.a * (1.0 - sh) + hi;
+        fragColor = vec4(C * M * vWx.a + A * (vWx.rgb + L * uLit.y), A) * cov;
+    }`;
+let _smU = null, _smTopShader = null, _smLitShader = null, _smMesh = null;
+const _smNum = (q, d) => _qsp.has(q) && isFinite(+_qsp.get(q)) ? Math.max(0, +_qsp.get(q)) : d;
+const smTopTune = { on: SHARP_MARKS === 1 || LIT_MARKS,   // live: off = the marks back in the buffer, soft-edged (what `?sharpmarks=2` is)
+    lit: LIT_MARKS,                 // live: the lit tone (Amendment 3) in place of route 1's darkening
+    k: _smNum('sharpk', 1),         // the marks' strength on top (`?sharpk=`, 1 = as the buffer draws them)
+    lamp: _smNum('litlamp', 1),     // lit tone: how far the lamps turn the light on a rut's walls, at most all the way (`?litlamp=` 0..1, 0 = the sun or moon alone)
+    amb: _smNum('litamb', 0.6),     // lit tone: by night a rut's walls are never shallower than this share of their full depth (`?litamb=`, 0 = the moon's own 0.29)
+    lampGain: 250, lampPx: 12 };    // the map's slope (brightness per world px) × lampGain = the pull's share, capped at 1; lampPx = how far apart the slope's reads sit
+function _smUGet() {
+    if (_smU) return _smU;
     _rutShaderGet();
-    _smU = new UniformGroup({
+    return (_smU = new UniformGroup({
+        uLit: { value: new Float32Array([1, 0, 0, 0]), type: 'vec4<f32>' },
+        uLit2: { value: new Float32Array([0, 0, 0, 0]), type: 'vec4<f32>' },
         uCam: { value: new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]), type: 'mat3x3<f32>' },
         uBufM: { value: new Float32Array([1, 0, 1, 0]), type: 'vec4<f32>' },
         uWx: { value: new Float32Array([0, 0, 0, 1]), type: 'vec4<f32>' },
@@ -18405,9 +18484,14 @@ function _smTopGet() {
         uAmb: { value: new Float32Array([1, 1, 1, 1]), type: 'vec4<f32>' },
         uHz: { value: new Float32Array([0, 0, 0.06, 0]), type: 'vec4<f32>' },
         uHz2: { value: new Float32Array([0, 0, 1, 0]), type: 'vec4<f32>' },
-    });
-    return (_smTopShader = Shader.from({ gl: { vertex: SM_TOP_VERT, fragment: SM_TOP_FRAG }, resources: { rutU: _rutU, sm: _smU } }));
+    }));
 }
+// How deep a rut's walls are cut this frame: the key light's share that runs along the ground, × k. Under the lit tone the
+// night keeps a floor (smTopTune.amb), so a track no lamp is on still reads as a groove (owner, 2026-12-31: "a mud track
+// with no light on it should still look 3D from ambient light"); the moon alone gave 0.29, and a lamp then tripled it.
+const _rutDepth = (L) => Math.max(L.i * Math.cos(L.elev), smTopTune.lit ? smTopTune.amb * _smooth01((clamp01(state.dark) - 0.5) / 0.3) : 0) * rutTune.k;
+const _smTopGet = () => _smTopShader || (_smTopShader = Shader.from({ gl: { vertex: SM_TOP_VERT, fragment: SM_TOP_FRAG }, resources: { rutU: (_smUGet(), _rutU), sm: _smU } }));
+const _smLitGet = () => _smLitShader || (_smLitShader = Shader.from({ gl: { vertex: SM_TOP_VERT, fragment: SM_LIT_FRAG }, resources: { uLight: Texture.WHITE.source, rutU: (_smUGet(), _rutU), sm: _smU } }));
 // This frame: do the marks draw on top? Yes while the camera and the car models are live in a race (the models, because a
 // car drawn flat in the buffer would sit UNDER a mark drawn on top). Then the buffer's mesh is left out and the top one
 // is posed; otherwise the top one hides and the buffer's mesh draws, soft-edged. Called once a frame, after the camera
@@ -18416,14 +18500,17 @@ function _smTop() {
     const live = smTopTune.on && !!_wmMesh && !!_wmEdge && _tmLive && _tiltLiveNow && _tiltStat.live && tiltTune.deg > 0 && (state.gameState === 'playing' || state.gameState === 'raceEnd');
     if (_wmMesh) _wmMesh.renderable = !live;
     if (!live) { if (_smMesh) _smMesh.visible = false; return; }
+    const lit = smTopTune.lit, shd = lit ? _smLitGet() : _smTopGet(), blend = lit ? 'normal' : 'multiply';
     if (!_smMesh) {
-        _smMesh = new Mesh({ geometry: _wmMesh.geometry, shader: _smTopGet() });
-        _smMesh.label = 'sharpMarksTop'; _smMesh.blendMode = 'multiply';
+        _smMesh = new Mesh({ geometry: _wmMesh.geometry, shader: shd });
+        _smMesh.label = 'sharpMarksTop';
         // ⚠ a viewport child added at runtime: safe for the reason _tmSlot gives (under the camera the buffer is never detached)
         viewport.addChildAt(_smMesh, viewport.getChildIndex(_gameSprite) + 1);
     }
     if (_smMesh.geometry !== _wmMesh.geometry) _smMesh.geometry = _wmMesh.geometry;   // the store grew: the buffer's mesh was rebuilt over it
     if (viewport.getChildIndex(_smMesh) !== viewport.getChildIndex(_gameSprite) + 1) viewport.setChildIndex(_smMesh, viewport.getChildIndex(_gameSprite) + (viewport.getChildIndex(_smMesh) > viewport.getChildIndex(_gameSprite) ? 1 : 0));   // straight over the picture: under the lifted shadows and the start box
+    if (_smMesh.shader !== shd) _smMesh.shader = shd;
+    if (_smMesh.blendMode !== blend) _smMesh.blendMode = blend;
     _smMesh.visible = true;
     const u = _smU.uniforms, o = _tiltCam, B = TILT_BUF;
     // a corner (X, Y) of the store → the layer (the mesh's own offset) → buffer px: bx = ax·X + cx0, by = ay·Y + cy0
@@ -18445,10 +18532,20 @@ function _smTop() {
     const T = _tiltU ? _tiltU.uniforms : null, hz = u.uHz, hz2 = u.uHz2;
     if (T) { hz[0] = T.uHazeV[0]; hz[1] = T.uHazeV[1]; hz[2] = T.uHazeV[2]; hz[3] = T.uHazeV[3]; hz2[0] = T.uGround[3] > 0.5 ? T.uFarB[0] : 0; hz2[1] = T.uHaze[3] > 0 ? 1 : 0; }
     hz2[2] = smTopTune.k;
+    const on = rutTune.on && !!_wmUV;
+    if (lit) {   // Amendment 3: the night multiply as the quad draws it, read at the mark
+        const nm = !!_nightRT && !!nightLightSprite && nightLightSprite.visible, ul = u.uLit, u2 = u.uLit2, z = HEIGHT / (HEIGHT + NIGHT_PAD), D = Math.max(1, smTopTune.lampPx);
+        ul[0] = z; ul[1] = nm && _scatterSprite && _scatterSprite.visible ? _scatterSprite.alpha : 0; ul[2] = on ? Math.min(1, smTopTune.lamp) : 0; ul[3] = nm ? 1 : 0;
+        u2[0] = D * ax / B.W; u2[1] = D * ay / B.H * z; u2[2] = smTopTune.lampGain / D;
+        if (nm) {
+            const a = _nmQuadShader.resources.nm.uniforms.uAmb; u.uAmb[0] = a[0]; u.uAmb[1] = a[1]; u.uAmb[2] = a[2];
+            if (shd.resources.uLight !== _nightRT.source) shd.resources.uLight = _nightRT.source;
+        }
+    }
     _smU.update();
     // the rut's light: _wmRender writes it only while the buffer's mesh wears a rut shader, so it is written here too
-    const L = _groundLight(), r = _rutU.uniforms.uRut, on = rutTune.on && !!_wmUV;
-    r[0] = L.x; r[1] = L.y; r[2] = on ? L.i * Math.cos(L.elev) * rutTune.k : 0; r[3] = rutTune.hi; _rutU.uniforms.uRut2[0] = rutTune.sh; _rutU.uniforms.uRut2[1] = rutTune.shMax; _rutU.update();
+    const L = _groundLight(), r = _rutU.uniforms.uRut;
+    r[0] = L.x; r[1] = L.y; r[2] = on ? _rutDepth(L) : 0; r[3] = rutTune.hi; _rutU.uniforms.uRut2[0] = rutTune.sh; _rutU.uniforms.uRut2[1] = rutTune.shMax; _rutU.update();
 }
 const WM_PW = TIRE_MARK_MAX, WM_P = 4 * WM_PW, WM_REBASE = 32768;   // rebase keeps the stored y inside float32's sub-pixel range
 let _wmCap = 0, _wmPos = null, _wmCol = null, _wmY = null;         // slots: 8 floats of corners, 16 of colour, the mark's own stored y (Infinity = empty)
@@ -18491,7 +18588,7 @@ function _wmStore() {
     const P = new Float32Array(cap * 8), C = new Float32Array(cap * 16), Y = new Float32Array(cap).fill(Infinity), A = new Float32Array(cap);
     if (_wmPos) { const n = Math.min(cap, _wmCap); P.set(_wmPos.subarray(0, n * 8)); C.set(_wmCol.subarray(0, n * 16)); Y.set(_wmY.subarray(0, n)); A.set(_wmA.subarray(0, n)); }
     if (rutTune.on || _wmUV) { const U = new Float32Array(cap * 8); if (_wmUV) U.set(_wmUV.subarray(0, Math.min(cap, _wmCap) * 8)); _wmUV = U; }
-    if (SHARP_MARKS) { const E = new Float32Array(cap * 16); if (_wmEdge) E.set(_wmEdge.subarray(0, Math.min(cap, _wmCap) * 16)); _wmEdge = E; }
+    if (SM_ANY) { const E = new Float32Array(cap * 16); if (_wmEdge) E.set(_wmEdge.subarray(0, Math.min(cap, _wmCap) * 16)); _wmEdge = E; }
     _wmPos = P; _wmCol = C; _wmY = Y; _wmA = A; _wmCap = cap; _wmAll = true; _wmFullR = NaN;
     if (_wmOH >= cap - WM_P) _wmOH = 0;
 }
@@ -18707,7 +18804,7 @@ function _wmRender(ox) {
     const _rut = rutTune.on && _wmUV && _rutShader;   // _wmUV: #247 builds the rut shader on the title, before the marks have UVs
     const _wsh = _wmEdge ? (_rut ? _smRutGet() : _smTrailGet()) : _rut ? _rutShader : _trailMeshShader;   // ADR 214 Amendment 2: the same two, soft-edged
     if (_wmMesh.shader !== _wsh) _wmMesh.shader = _wsh;
-    if (_rut) { const L = _groundLight(), u = _rutU.uniforms.uRut; u[0] = L.x; u[1] = L.y; u[2] = L.i * Math.cos(L.elev) * rutTune.k; u[3] = rutTune.hi; _rutU.uniforms.uRut2[0] = rutTune.sh; _rutU.uniforms.uRut2[1] = rutTune.shMax; _rutU.update(); }
+    if (_rut) { const L = _groundLight(), u = _rutU.uniforms.uRut; u[0] = L.x; u[1] = L.y; u[2] = _rutDepth(L); u[3] = rutTune.hi; _rutU.uniforms.uRut2[0] = rutTune.sh; _rutU.uniforms.uRut2[1] = rutTune.shMax; _rutU.update(); }
     _wmMesh.position.set(ox, _wmS - _wmOrg);
 }
 function _linkMark(m, prev) {
@@ -47014,6 +47111,9 @@ function setNightmapScale(s) {
     nightLightSprite.geometry.positions = new Float32Array([0, 0, w, 0, w, h, 0, h]);
     if (_scatterSprite) _scatterSprite.texture = _nightRT;
     if (W30_LIGHT && _tiltShader && _tiltShader.resources.uLight === old.source) _tiltShader.resources.uLight = _nightRT.source;   // ADR 263 slice 4: the camera's shader reads the map too, and the old one is destroyed below
+    // ADR 214 Amendment 3: so do the lit marks. ⚠ Pixi 8.19 destroys a shader's whole bind group when a texture in it is
+    // destroyed (BindGroup.onResourceChange), and the next read of shader.resources then throws, every frame.
+    if (_smLitShader && _smLitShader.resources.uLight === old.source) _smLitShader.resources.uLight = _nightRT.source;
     old.destroy(true);
     _lastNightmapTint = -1; // fresh RT is empty — defeat the static-content skip so the next stride frame bakes it
 }
@@ -50268,7 +50368,7 @@ app.ticker.add((ticker) => {
         if (_w30.skip) _w30.skips++;
         const _ldUp = _load.on && _load.show;   // ADR 197 slice 3e: nothing of the world is drawn under the loading bar
         if (tiltTune.on) _tiltFrame((worldLive || _bufFlush) && !_w30.skip && !_ldUp);   // ADR 237: the camera's per-frame uniforms + the car heights
-        if (SHARP_MARKS) _smTop();   // ADR 214 Amendment 2: the marks on top of the picture, or back in the buffer
+        if (SM_ANY) _smTop();   // ADR 214 Amendments 2 + 3: the marks on top of the picture, or back in the buffer
         if (W30_LIFT || boxLiftTune.on) _w30Lift();   // ADR 263 slice 3: after the models are decided (_tmLive), before the buffer is drawn. Amendment 2: the start box at every rate
         if ((worldLive || _bufFlush) && !_w30.skip && !_ldUp) {
             const sc = _solidScissor(_solidCut()) || _seenScissor();   // ADR 246 Amendment 2: the rows under a solid deck are never drawn. ADR 237 Amendment 13: nor what the camera does not show
@@ -50395,7 +50495,7 @@ window.__pixi = {
     worldMarksTune,                              // ADR 214 (default, ?worldmarks=0 old): { on } — read once at load; each mark stored once in a static mesh
     worldMarks: () => { let o = 0; if (_wmY) for (let i = WM_P; i < _wmCap; i++) if (_wmY[i] !== Infinity) o++; return { on: worldMarksTune.on, cap: _wmCap, player: Array.from(_wmPN), heads: Array.from(_wmPH), step: _wmStep, stat: _wmStat, others: o, offset: _wmS - _wmOrg, scrolled: _wmS }; },   // ADR 214 debug: `others` counts slots ever written, those behind the window included
     keys, touchMap, padMarksTune, boxLiftTune,
-    sharpMarks: () => ({ mode: SHARP_MARKS, on: smTopTune.on, top: !!(_smMesh && _smMesh.visible), edge: !!_wmEdge, k: smTopTune.k }),   // ADR 214 Amendment 2 (#350): which route, and whether the marks are on top this frame
+    sharpMarks: () => ({ mode: SHARP_MARKS, lit: smTopTune.lit, on: smTopTune.on, top: !!(_smMesh && _smMesh.visible), edge: !!_wmEdge, k: smTopTune.k }),   // ADR 214 Amendment 2 (#350): which route, and whether the marks are on top this frame
     smTopTune,
     padMarks: () => ({ on: padMarksTune.on, pad: _padMarks.n, ui: _uiMarks.n, slots: _padMarks.slots.length + _uiMarks.slots.length, liveKeyed: _plkN, arcK: _arcKnobK }),   // #339: marks shown this frame, per layer
     // Gamepad debug/harness view: connected pads, what the pad is holding, live analog drive.

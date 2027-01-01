@@ -11914,7 +11914,7 @@ function _roadBakeGlowDraw() {
     const B = _roadBake, G = B && B.glow;
     if (!G) return false;
     if (G.dead || glowBakeStat.forceLive || !B.dl.visible || !_reflShadeOn) { G.box.visible = false; glowBakeStat.dead = G.dead || (glowBakeStat.forceLive ? 'forced' : B.dl.visible ? 'mask' : 'detail'); return false; }
-    if (_reflRows !== -1) _reflClear();   // the treadmill's chunks, if it ran
+    if (_reflHeld()) _reflClear();   // the treadmill's chunks, if it ran
     glowBakeStat.dead = ''; glowBakeStat.frames++;
     roadReflectiveLayer.x = _oxDraw(); roadReflectiveLayer.y = subRowY();
     const head = roadAt(0).wy, win = reflCullTune.on ? _reflConeWindow() : null, top = win ? win.top : 0, bot = win ? win.bot : MAX_GAME_ROWS;
@@ -13062,6 +13062,11 @@ function _reflDropStaging() {
     for (const ch of _reflStaging) _reflRecycleGfx(ch.gfx);
     _reflStaging = null; _reflStageRows = 0;
 }
+// Does the treadmill hold anything to clear? #353: NOT `_reflRows !== -1` alone. A new road (roadReset, #146) and every
+// retune set _reflRows to -1 to order a rebuild and leave the chunks in the layer; the baked glow (ADR 294) then read -1
+// as "nothing here", never cleared them, and a race opened with the last race's paint glowing in the beams, standing
+// still (the treadmill that would have moved or replaced it was not running).
+const _reflHeld = () => _reflRows !== -1 || _reflFrozen.length > 0 || !!_reflGrowing || !!_reflStaging || _reflRetiring.length > 0;
 function _reflClear() { // drop all chunks (lights out) so the next dusk rebuilds fresh
     _reflDropStaging();
     _reflRetireAll();          // no lazy tail across a lights-out: the pool must be whole before the next dusk
@@ -13257,7 +13262,7 @@ function renderRoadReflective() {
     if (_roadLightsOn < 0.02 || !reflectTune.on) {
         roadReflectiveLayer.visible = false;
         if (_reflMaskCone) _reflMaskCone.visible = false;
-        if (_reflRows !== -1) _reflClear(); // lights out — release chunks
+        if (_reflHeld()) _reflClear(); // lights out — release chunks
         return;
     }
     roadReflectiveLayer.visible = true;
@@ -15738,6 +15743,7 @@ function _demoFallVisuals() {
     if (state.rivals) for (const rv of state.rivals) { if (rv._fall && rv._fall.landed) { if (rv.sprite) rv.sprite.visible = false; } else apply(rv._fall, rv.sprite); }
     if (state.traffic) for (const tc of state.traffic) { if (tc._fall && tc._fall.landed) { if (tc.sprite) tc.sprite.visible = false; } else apply(tc._fall, tc.sprite); }
     if (state.chasers) for (const ch of state.chasers) { if (ch._fall && ch._fall.landed) { if (ch.sprite) ch.sprite.visible = false; } else apply(ch._fall, ch.sprite); }
+    if (state.bus) { const bu = state.bus; if (bu._fall && bu._fall.landed) { if (bu.sprite) bu.sprite.visible = false; } else apply(bu._fall, bu.sprite); }   // #352: the bus was left out, so it fell at full size
 }
 // ⚑ ADR 116 (#101, FOLDED 2026-10-20): SHADOWS TAKE THE CAR AND THE LIGHT. Wherever CAR SHADOWS is on, each car's shadow is its own
 // silhouette (prebaked from the atlas at load / a CAR ART switch — never mid-race), in two blurs, CRISP and SOFT, and
@@ -46211,7 +46217,7 @@ function _fcBake() {
     const rt = RenderTexture.create({ width: W, height: H, resolution: 1 });
     app.renderer.renderTarget.getRenderTarget(rt).depth = true;   // faces sort by depth, as on the screen
     const v4 = () => ({ value: new Float32Array(4), type: 'vec4<f32>' });
-    const u = { uCam: v4(), uView: v4(), uCar: v4(), uSize: v4(), uSunL: v4(), uTint: v4(), uPaint: v4(), uCell: v4(), uTail: v4(), uLamp: v4(), uFlash: v4(), uWx: v4() };
+    const u = { uCam: v4(), uView: v4(), uCar: v4(), uSize: v4(), uSunL: v4(), uTint: v4(), uPaint: v4(), uCell: v4(), uTail: v4(), uLamp: v4(), uFlash: v4(), uWx: v4(), uNear: v4() };
     const shader = Shader.from({ gl: { vertex: TM_VERT, fragment: TM_FRAG }, resources: { uTex: _tmTex.source, uSpr: _cnAlb.source, uLiv: (_tmLiv || Texture.EMPTY).source, car: u } });
     const m = new Mesh({ geometry: (_tmGeo.racer || _tmGeo.sedan).geo, shader });
     m.state.depthTest = true;
@@ -46396,6 +46402,13 @@ const TM_CAP = FAR_GROUND ? 64 : 40;
 // The models' depth range, camera units. ADR 253 Amendment 8: a view to the horizon sees cars past 4000 (at 62° a car 900
 // rows ahead is), where the depth clamp put every face on the far plane and the model vanished; the far view takes 16000.
 const TM_FAR = FAR_GROUND ? 16000 : 4000;
+// Amendment 6 (#352): WITH THE EYE IN THE CAR THE MODELS ARE CLIPPED AT A NEAR PLANE, this many camera units from the eye.
+// The shader then writes each point times its depth, so the GPU cuts a face where it crosses the plane (a vertex at or
+// behind the eye was held at depth 1 and smeared across the screen, which is why such a car used to lose its model). The
+// depth written is then the usual one over depth, not the straight line; the lamp glows write the same (_mlPush).
+// 0 = every other camera: the old path, nothing is ever that close.
+const TM_NEAR = 4;
+const _tmNear = () => tiltTune.fpv && tiltTune.deg > 45 ? TM_NEAR : 0;
 const TM_VERT = `
     in vec2 aPosition;
     in vec2 aUV;
@@ -46416,6 +46429,7 @@ const TM_VERT = `
     uniform vec4 uSize;   // x: world px a model unit, y: 1 = the sprite is projected on this car's paint
     uniform vec4 uSunL;   // ?modelsun=1: xyz toward the key light (the layer's x and y, z up), w 1 = use it
     uniform vec4 uFlash;  // w: ADR 296, how much wider and taller than long this car is scaled (0 = evenly)
+    uniform vec4 uNear;   // x: Amendment 6, the near plane the model is clipped at (camera units); 0 = none
     void main() {
         vec3 l = vec3(aPosition.x * (1.0 + uFlash.w), aPosition.y, aZ * (1.0 + uFlash.w)) * uSize.x;
         float wx = uCar.x + l.x * uCar.z - l.y * uCar.w, wy = uCar.y + l.x * uCar.w + l.y * uCar.z;
@@ -46424,6 +46438,11 @@ const TM_VERT = `
         vec2 p = vec2(uView.z + k * x, uView.w - k * (s * uView.y - hc * uView.x));
         mat3 mvp = uProjectionMatrix * uWorldTransformMatrix * uTransformMatrix;
         gl_Position = vec4((mvp * vec3(p, 1.0)).xy, clamp(d / ${TM_FAR.toFixed(1)}, 0.0, 1.0) * 2.0 - 1.0, 1.0);   // nearer the camera = smaller depth
+        if (uNear.x > 0.0) {   // Amendment 6: the same point times its depth w, so the GPU clips it between uNear.x and the far plane
+            float w = s * uView.x + hc * uView.y, fz = ${TM_FAR.toFixed(1)};
+            vec2 q = vec2(uView.z * w + uCam.w * x, uView.w * w - uCam.w * (s * uView.y - hc * uView.x));
+            gl_Position = vec4((mvp * vec3(q, w)).xy, ((fz + uNear.x) * w - 2.0 * fz * uNear.x) / (fz - uNear.x), w);
+        }
         vec3 n = vec3(aNrm.x * uCar.z - aNrm.y * uCar.w, aNrm.x * uCar.w + aNrm.y * uCar.z, aNrm.z);
         vLit = ${tiltTune.modelShade.toFixed(3)} + ${(1.06 - tiltTune.modelShade).toFixed(3)} * max(0.0, dot(n, uSunL.w > 0.5 ? uSunL.xyz : normalize(vec3(-0.35, 0.45, 0.82))));   // a key light from above, behind the camera's left shoulder — or the sun's
         vUV = aUV;
@@ -46607,7 +46626,7 @@ function _mlGrow(cap) {
 // One round glow, centre (x, y) on the screen, half-size r px, its depth as the models' shader writes it, less a hair
 // so the lamp's own face never hides it.
 function _mlPush(x, y, r, tint, alpha, d) {
-    if (alpha <= 0.004 || !_glowTex) return;
+    if (alpha <= 0.004 || !_glowTex || d < 8) return;   // d < 8: a lamp at or behind the eye (Amendment 6; no other camera is that close)
     const B = _ml;
     if (!B.layer) { B.layer = _obFront(new Container()); B.layer.label = 'modelLampLayer'; viewport.addChildAt(B.layer, viewport.getChildIndex(_tmLayer) + 1); }
     if (B.n >= B.cap) _mlGrow(Math.max(64, B.cap * 2));
@@ -46616,7 +46635,8 @@ function _mlPush(x, y, r, tint, alpha, d) {
     const a = Math.min(1, alpha), cr = ((tint >> 16) & 255) / 255 * a, cg = ((tint >> 8) & 255) / 255 * a, cb = (tint & 255) / 255 * a;
     const C = B.C, k = B.n * 16;
     for (let v = 0; v < 16; v += 4) { C[k + v] = cr; C[k + v + 1] = cg; C[k + v + 2] = cb; C[k + v + 3] = a; }
-    const z = Math.min(1, Math.max(0, (d - 6) / TM_FAR)) * 2 - 1;
+    const n = _tmNear();   // Amendment 6: under a near plane the models write one over depth
+    const z = n ? Math.min(1, (TM_FAR + n - 2 * TM_FAR * n / Math.max(n, d - 6)) / (TM_FAR - n)) : Math.min(1, Math.max(0, (d - 6) / TM_FAR)) * 2 - 1;
     B.D[B.n * 4] = B.D[B.n * 4 + 1] = B.D[B.n * 4 + 2] = B.D[B.n * 4 + 3] = z;
     B.n++;
 }
@@ -46696,7 +46716,8 @@ function _tmSlot(i) {
     }
     const u = { uCam: { value: new Float32Array(4), type: 'vec4<f32>' }, uView: { value: new Float32Array(4), type: 'vec4<f32>' }, uCar: { value: new Float32Array(4), type: 'vec4<f32>' },
         uSize: { value: new Float32Array(4), type: 'vec4<f32>' }, uSunL: { value: new Float32Array(4), type: 'vec4<f32>' }, uTint: { value: new Float32Array([1, 1, 1, 1]), type: 'vec4<f32>' }, uPaint: { value: new Float32Array(4), type: 'vec4<f32>' }, uCell: { value: new Float32Array(4), type: 'vec4<f32>' }, uTail: { value: new Float32Array(4), type: 'vec4<f32>' },
-        uLamp: { value: new Float32Array(4), type: 'vec4<f32>' }, uFlash: { value: new Float32Array(4), type: 'vec4<f32>' }, uWx: { value: new Float32Array([0, 0, 0, 1]), type: 'vec4<f32>' } };   // ADR 257 (zeros, ×1 = unchanged)
+        uLamp: { value: new Float32Array(4), type: 'vec4<f32>' }, uFlash: { value: new Float32Array(4), type: 'vec4<f32>' }, uWx: { value: new Float32Array([0, 0, 0, 1]), type: 'vec4<f32>' },   // ADR 257 (zeros, ×1 = unchanged)
+        uNear: { value: new Float32Array(4), type: 'vec4<f32>' } };   // Amendment 6
     const shader = Shader.from({ gl: { vertex: TM_VERT, fragment: TM_FRAG }, resources: { uTex: _tmTex.source, uSpr: _cnAlb.source, uLiv: (_tmLiv || Texture.EMPTY).source, car: u } });
     const m = new Mesh({ geometry: _tmGeo.sedan.geo, shader });
     m.state.depthTest = true;   // the one place the game uses the depth buffer: faces and cars sort themselves
@@ -46762,7 +46783,7 @@ function _tmShow(spr, has) { if (spr && spr.renderable === has) spr.renderable =
 // drawn again here as a quad in front of the buffer (under the car models), its four corners through the camera's own
 // projection, every frame; its layer is not rendered into the buffer while this is live. The light a flat thing takes
 // in front is a car cover's (the ambient, lifted by the beams), as the standing signs take it. Costs: the quads lie
-// over the weather's washes instead of under them, and over a car drawn flat (no model: the vector fallback, a fall).
+// over the weather's washes instead of under them, and over a car drawn flat (no model: the vector fallback).
 let _w30Box = null, _w30LiftOn = false, _w30BoxOn = false;
 // A quad is a small grid, every vertex projected: two triangles would stretch the picture evenly between four corners,
 // and near the camera the ground does not shrink evenly (a pool's centre sat off its car).
@@ -46874,15 +46895,27 @@ function _tiltModels() {
         const e = Math.max(0.6, carNrmTune.moonElev * (1 - k) + sn.elev * k), c = Math.cos(e);
         sunX = dx / dl * c; sunY = dy / dl * c; sunZ = Math.sin(e); sunOn = 1;
     }
-    const add = (spr, x, y, rot, sc, fall, desat, sz = undefined) => {   // sz: ADR 296, this car's own size (`sc` is then the size without it)
+    // Amendment 6 (#352): A CAR THAT HAS A MODEL NEVER GOES BACK TO ITS FLAT SPRITE. A falling car keeps its model (posed from
+    // the sprite, so it takes the fall's shrink and tumble), and with the eye in the car the model is clipped at a near plane
+    // (TM_NEAR) where a car at the eye used to be swapped for its sprite. `gone` = the car is not there (not live, landed).
+    const near = _tmNear();
+    const add = (spr, x, y, rot, sc, gone, desat, sz = undefined) => {   // sz: ADR 296, this car's own size (`sc` is then the size without it)
         const bus = !!(spr && spr._bus);   // ADR 265: a bus has no cell in the car atlas; its sprite says what it is
         const cell = !spr ? undefined : bus ? (_tmGeo.bus ? 0 : undefined) : _cnCells.get(spr.texture);
-        const has = live && cell !== undefined && spr.visible && !fall && used < TM_CAP
-            && !(tiltTune.fpv && (camS - y) * o.sn + o.Hc * o.cs < 40);   // Amendment 13: not a car at or behind the eye (your own included)
+        const has = live && cell !== undefined && spr.visible && !gone && used < TM_CAP;
         _tmShow(spr, has);
         if (tiltTune.fpv && spr === playerSprite && spr.renderable) spr.renderable = false;   // Amendment 13: nor your own flat sprite, smeared across the road under the eye
         if (!has) return;
-        spr._tmOn = _tmStamp;   // ADR 257: wore its model this frame
+        spr._tmOn = _tmStamp;   // ADR 257: wore its model this frame (or, below, is drawn as nothing: still no flat lamps for it)
+        const col = cell & 7, kind = bus ? 'bus' : _tmKind(col, cell >> 3), G = _tmGeo[kind] || _tmGeo.sedan;
+        const S = (bus ? busTune.h : BASE_CAR.h) / G.l * sc * (sz ? sz.l : 1), wk = sz ? sz.w / sz.l : 1;   // world px a model unit; ADR 296: its width and height against its length
+        if (near) {
+            // the eye in this car's frame. Inside its box (your own car, from the seat): nothing of it is drawn — its faces
+            // would be seen from within. Wholly behind the eye: nothing to draw.
+            const ex = -camX - x, ey = camS - y, c = Math.cos(rot), s = Math.sin(rot), hl = G.l * S / 2, hw = G.w * S * wk / 2;
+            if (Math.abs(ex * c + ey * s) < hw + near + 2 && Math.abs(ey * c - ex * s) < hl + near + 2 && o.Hc < G.h * S * wk + near + 2) return;
+            if (ey * o.sn + o.Hc * o.cs < -(hl + hw)) return;
+        }
         const tp = FAR_CARD && y < subRowY() ? _tiltFarPtH(x, y, 0, _tpA) : tiltProject(x, y, 0, _tpA);   // past the ring head tiltProject is clamped to it (Amendment 9)
         if (tp.x < (tiltTune.land ? _wideView.l : 0) - 90 * tp.k || tp.x > (tiltTune.land ? _wideView.r : WIDTH) + 90 * tp.k || tp.y < -60 || tp.y > HEIGHT + 90 * tp.k) return;   // off the picture (still not drawn flat)
         // Amendment 9: A CAR FADES IN AT THE FAR END OF WHERE CARS ARE. Traffic exists out to the feed window's far edge;
@@ -46890,13 +46923,13 @@ function _tiltModels() {
         // nothing stands in mid-air beyond the fade, on the ribbon or over the crest).
         const fa = _carFarFade(y);
         if (fa < 0.0012) return;   // = the old raw 0.02, through the smoothstep
-        const col = cell & 7, kind = bus ? 'bus' : _tmKind(col, cell >> 3), G = _tmGeo[kind] || _tmGeo.sedan, b = _tmSlot(used++), u = b.u;
+        const b = _tmSlot(used++), u = b.u;
         if (b.kind !== kind) { b.m.geometry = G.geo; b.kind = kind; }
         u.uCam[0] = camX; u.uCam[1] = camS; u.uCam[2] = o.Hc; u.uCam[3] = o.f;
         u.uView[0] = o.sn; u.uView[1] = o.cs; u.uView[2] = WIDTH / 2; u.uView[3] = _tiltPY();
         u.uCar[0] = x; u.uCar[1] = y; u.uCar[2] = Math.cos(rot); u.uCar[3] = Math.sin(rot);
         u.uSunL[0] = sunX; u.uSunL[1] = sunY; u.uSunL[2] = sunZ; u.uSunL[3] = sunOn;
-        u.uSize[0] = (bus ? busTune.h : BASE_CAR.h) / G.l * sc * (sz ? sz.l : 1); u.uFlash[3] = sz ? sz.w / sz.l - 1 : 0; u.uSize[1] = kind === 'racer' && !tiltTune.newracer ? 1 : 0;
+        u.uSize[0] = S; u.uFlash[3] = wk - 1; u.uNear[0] = near; u.uSize[1] = kind === 'racer' && !tiltTune.newracer ? 1 : 0;
         u.uSize[3] = kind === 'racer' && tiltTune.newracer ? col % 7 + 1 : 0;   // ADR 272 Amendment 7: the racer's stripe pattern, its cell of the livery picture (0 = none)
         u.uSize[2] = spr.texture === _copTexRed ? 1 : spr.texture === _copTexBlue ? 2 : 0;   // the cruiser's lit lamp: whichever the sprite is wearing, so the model flashes on the sprite's beat   // only the racers wear their sprite; a civilian is plain paint
         // the light: what a car's cover takes — the ambient, lifted by the floor and by your beams (one tint a car)
@@ -46915,11 +46948,11 @@ function _tiltModels() {
         if (ml) _mlCar(spr, u, G, kind, x, y, rot, u.uSize[0], fa, prev);
         b.m.visible = true;
     };
-    if (state.traffic) for (const tc of state.traffic) if (tc.sprite) add(tc.sprite, tc.sprite.x, tc.sprite.y, tc.sprite.rotation, tc.sz ? tc.sprite.scale.x / tc.sz.w : tc.sprite.scale.x, tc._fall, true, tc.sz);
-    if (state.rivals) for (const rv of state.rivals) if (rv.sprite) add(rv.sprite, rv.sprite.x, rv.sprite.y, rv.sprite.rotation, rv.sprite.scale.x, rv._fall || !rv.live, false);
-    if (state.chasers) for (const ch of state.chasers) if (ch.sprite) add(ch.sprite, ch.sprite.x, ch.sprite.y, ch.sprite.rotation, ch.sprite.scale.x, ch._fall || !ch.live, false);
-    if (state.bus && state.bus.sprite) { const bs = state.bus.sprite; add(bs, bs.x, bs.y, bs.rotation, bs.scale.x, state.bus._fall || !state.bus.live, false); }   // ADR 265: the Rivals race's bus
-    add(playerSprite, carSprite.x, carSprite.y, carSprite.rotation, carSprite.scale.x * playerSprite.scale.x, !!state.demoFall || !carSprite.visible, false);
+    if (state.traffic) for (const tc of state.traffic) if (tc.sprite) add(tc.sprite, tc.sprite.x, tc.sprite.y, tc.sprite.rotation, tc.sz ? tc.sprite.scale.x / tc.sz.w : tc.sprite.scale.x, false, true, tc.sz);
+    if (state.rivals) for (const rv of state.rivals) if (rv.sprite) add(rv.sprite, rv.sprite.x, rv.sprite.y, rv.sprite.rotation, rv.sprite.scale.x, !rv.live, false);
+    if (state.chasers) for (const ch of state.chasers) if (ch.sprite) add(ch.sprite, ch.sprite.x, ch.sprite.y, ch.sprite.rotation, ch.sprite.scale.x, !ch.live, false);
+    if (state.bus && state.bus.sprite) { const bs = state.bus.sprite; add(bs, bs.x, bs.y, bs.rotation, bs.scale.x, !state.bus.live, false); }   // ADR 265: the Rivals race's bus
+    add(playerSprite, carSprite.x, carSprite.y, carSprite.rotation, carSprite.scale.x * playerSprite.scale.x, !carSprite.visible, false);
     if (_cnMesh && _cnMesh.renderable === live) _cnMesh.renderable = !live;   // ADR 115's lit copy of every car lies flat in the picture: not under a model
     for (let i = used; i < _tmPool.length; i++) _tmPool[i].m.visible = false;
     if (ml || _ml.prevN) _mlFlush();

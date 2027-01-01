@@ -45300,6 +45300,13 @@ const _tiltCam = {};                              // this frame's solved camera 
 // the shader's ground origin and nadir (_tiltApply) and every camera-relative x (tiltProject and kin, the models' uCam)
 // read it. 0 except inside an XR frame (tiltEye).
 let _tiltEyeX = 0;
+// ADR 237 Amendment 14 (#351, default; ?pansub=0 = the old stepped pan): THE CAMERA PANS BY PART PIXELS. The buffer is
+// drawn at the whole-pixel pan (_panX); what the rounding dropped, under half a world px either way, moves the camera
+// instead, through the same eye offset. Without it the car sat at carX − round(cameraX) on screen and hopped one world
+// px (several screen px under a close camera) as the pan crossed a whole pixel. _tiltEyeX is the sum every reader uses:
+// the stereo eye (_tiltXrEye, 0 outside an XR frame) + this frame's remainder (_tiltSubX).
+const PAN_SUB = _qsp.get('pansub') !== '0';
+let _tiltXrEye = 0, _tiltSubX = 0;
 let _tiltU = null, _tiltShader = null, _tiltHRT = null, _tiltHRoot = null, _tiltHLayer = null;
 let _tiltHEmpty = false;   // ADR 256: the last heights pass put nothing (only ever true under ?flatwork=1)
 const _tiltHPool = [], _tiltRel = new Matrix();
@@ -45362,6 +45369,8 @@ function _tiltApply(px, py, cy) {
     }
     _tiltMat.set(1 / sx, 0, 0, 1 / sy, 0, 0);
     zoomBackdrop.visible = false;
+    _tiltSubX = PAN_SUB && tiltTune.deg > 0 ? state.cameraX + _panX() : 0;   // Amendment 14: the part of the pan the whole-pixel buffer dropped
+    _tiltEyeX = _tiltXrEye + _tiltSubX;
     const o = _tiltSolve(_tiltZ(), cy, _tiltCam);
     _tiltStat.live = true; _tiltStat.Hc = o.Hc; _tiltStat.sc = o.sc; _tiltStat.ahead = o.ahead; _tiltStat.behind = o.behind;
     if (!_tiltU) return;
@@ -45410,10 +45419,11 @@ function _tiltApply(px, py, cy) {
 // more stage render. Returns the screen-x shift, as a share of the canvas width, that puts the player's car back where the
 // solved camera had it (the eyes converge on the car), or null when no live camera is on screen (2D, a menu).
 function tiltEye(e) {
-    if (!_tiltU || !_tiltLiveNow || !_tiltStat.live) { _tiltEyeX = 0; return null; }
-    const o = _tiltCam, d = (e - _tiltEyeX) / TILT_BUF.W, P = _tiltU.uniforms.uS2B, N = _tiltU.uniforms.uNadir;
+    if (!_tiltU || !_tiltLiveNow || !_tiltStat.live) { _tiltXrEye = 0; _tiltEyeX = 0; return null; }
+    const t = e + _tiltSubX;   // Amendment 14: the eye is measured from the true camera, not the whole-pixel one
+    const o = _tiltCam, d = (t - _tiltEyeX) / TILT_BUF.W, P = _tiltU.uniforms.uS2B, N = _tiltU.uniforms.uNadir;
     P[3] += d * o.i21; P[6] += d * o.i22; N[0] += d;
-    _tiltEyeX = e;
+    _tiltXrEye = e; _tiltEyeX = t;
     // _tiltModels advances the ADR 257 stamp the night pass matches on; this pass belongs to the same frame, so it
     // re-runs on the stamp the tick's pass started from (and leaves it where the tick left it).
     const st = _tmStamp;
@@ -45426,6 +45436,7 @@ function tiltEye(e) {
 // Flat: the buffer shown 1:1 (the world sits in its top-left WIDTH × HEIGHT, drawn by the normal applyZoom path).
 function _tiltFlat() {
     _tiltStat.live = false;
+    _tiltSubX = 0; _tiltEyeX = _tiltXrEye;
     if (!_tiltU) return;
     const P = _tiltU.uniforms.uS2B;
     P[0] = 1 / TILT_BUF.W; P[1] = 0; P[2] = 0; P[3] = 0; P[4] = 1 / TILT_BUF.H; P[5] = 0; P[6] = 0; P[7] = 0; P[8] = 1;

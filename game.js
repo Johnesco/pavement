@@ -37895,6 +37895,7 @@ function resetGame() {
     _quickOne = false;
     if (ONETITLE) loadRaceComp();   // ADR 193: a QUICK RACE ran on defaults in state only — the title shows the CUSTOM picks again
     _titleDemo = true; // back to the title → restart the attract-mode drive on the fresh world
+    _savePop = null;
     state.gameState = 'title'; // game-over restart returns to title so the player sees controls again
     // The game-over SPACE handler is what called us; that key is still held in
     // `keys`. Mark it as "held" so updateTitle waits for a fresh press before
@@ -38640,6 +38641,10 @@ function dnfContinues() { return effRivalCount() > 0 || state.law; }
 // preference panel — the SAME rows as the in-race PAUSED menu).
 
 let titlePage = 'main'; // 'main' | 'gameType' | 'settings'
+// ADR 193 Amendment 4 (#359): the saved-game pop-up raised over the title (see savePopOpen), or null — whose save, the race or
+// shift it stands at, and whether the key focus is on NEW GAME. Declared here: setTitlePage and resetGame clear it.
+/** @type {{ law: boolean, n: number, onNew: boolean } | null} */
+let _savePop = null;
 
 // Game modes — RIVALS RACE is the season game; PRACTICE RUN is a one-off solo
 // timed run on a chosen seed (see the Practice Run block above the title
@@ -38815,14 +38820,10 @@ const SETUP_BOT_MARGIN = 24;                                              // und
 const SETUP_DESIGN = { name: 30, desc: 17, label: 13, chip: 16, val: 20, lenVal: 15, seed: 15, btn: 12, caption: 12, upg: 12, slot: 11, digit: 11, clear: 11, longhaul: 13, back: 16, start: 20 };
 const SETUP_DIGITS = ['0', '1', '2', '3', '4', '5', '6'];
 let _setupKey = null, _setupL = null;
-// ADR 193 Amendment 2 (#355): the save this setup page can resume — its own career's (a rivals season or a LAW career), else
-// null. With one, the page carries CONTINUE under its title block and its START reads NEW GAME. (Cached parses: free per frame.)
-const _setupSave = () => (selectedGameType === 'rivals' || selectedGameType === 'law' ? _titleResume() : null);
-const _setupContText = (sv) => `CONTINUE · ${sv.law ? 'SHIFT' : 'RACE'} ${Math.min(RACES_PER_GAME, sv.n + 1)}/${RACES_PER_GAME}`;
 const setupFit = () => (viewport && viewport.scale && viewport.scale.y) || 1;   // CSS px per column px (the title lives in the viewport)
 function setupLayout() {
     const fit = setupFit();
-    const key = `${fit.toFixed(4)}|${HEIGHT}|${selectedGameType}|${_wideOn()}|${_setupSave() ? 1 : 0}`;   // a save changes the page's shape (CONTINUE + its line)
+    const key = `${fit.toFixed(4)}|${HEIGHT}|${selectedGameType}|${_wideOn()}`;
     if (key === _setupKey) return _setupL;
     let L = null;
     for (let k = 1; k > 0; k = +(k - 0.05).toFixed(2)) {
@@ -38915,20 +38916,16 @@ function setupSolve(k, fit) {
     // ── the vertical policy: design positions while they fit; slide up under the title; then push the
     // bottom row down; `fits` false = even that overflowed the column (the caller lowers `k`)
     const panelH = selectedGameType === 'practice' ? pr.H : selectedGameType === 'longhaul' ? 0 : rv.H - (selectedGameType === 'law' ? rv.shrink : 0);
-    // ADR 193 Amendment 2 (#355): with a save, CONTINUE sits under the title block and the "or start a new…" line right over
-    // the panel, so the panel starts lower by the two.
-    const sv = _setupSave(), contH = Math.max(50, Math.round(fs.start * 2.3)), orH = lh(fs.label);
-    const minP = titleBottom + 16 + (sv ? contH + orH + 14 : 0);
+    const minP = titleBottom + 16;
     // ADR 244 (#209): on a wide window the panel sits right under its title and the bottom row right under the panel — the
     // portrait design positions left a tall gap there; the page is then centred on its real height (offY, below)
-    let P = _wideOn() ? minP : sv ? Math.max(SETUP_TOP, minP) : SETUP_TOP, botRowY = _wideOn() ? P + panelH + 16 : GT_BOT_Y;
+    let P = _wideOn() ? minP : SETUP_TOP, botRowY = _wideOn() ? P + panelH + 16 : GT_BOT_Y;
     if (P + panelH + 16 > botRowY) P = Math.max(minP, botRowY - 16 - panelH);
     if (P + panelH + 16 > botRowY) botRowY = P + panelH + 16;
     const botMax = HEIGHT - GT_BACK_H - SETUP_BOT_MARGIN;
     const fits = botRowY <= botMax;
     const pageH = botRowY + GT_BACK_H + SETUP_BOT_MARGIN;
     const offY = Math.max(0, Math.round((HEIGHT - Math.max(TITLE_DESIGN_H, pageH)) / 2));   // the page centred on its REAL height
-    const cont = sv ? { x: X, y: titleBottom + 14, w: W, h: contH, orY: P - orH - 4 } : null;   // the CONTINUE bar's rect (draw + hit test) and the line's top
     // ADR 273 Amendment 4 (#356): the VIEW row's two chips (3D | 2D), centred in the panel's control column as the steppers
     // are. null = ROAD TRIP, which has no panel.
     const vp = selectedGameType === 'practice' ? { c: pr, y: pr.viewY, h: pr.viewH } : selectedGameType === 'longhaul' ? null
@@ -38938,7 +38935,7 @@ function setupSolve(k, fit) {
         const w = Math.min(Math.floor((vp.c.ctrlX1 - vp.c.ctrlX0 - SETUP_DIFF_GAP) / 2), Math.max(96, Math.round(fs.chip * 6)));
         view = { x0: Math.round(vp.c.ctrlCx - w - SETUP_DIFF_GAP / 2), y: P + vp.y, w, h: vp.h, labelX: vp.c.labelX };
     }
-    return { k, fit, floorPx, fs, W, X, inner, nameY, descY, descH, titleH, rv, pr, P, panelH, botRowY, fits, pageH, offY, cont, view };
+    return { k, fit, floorPx, fs, W, X, inner, nameY, descY, descH, titleH, rv, pr, P, panelH, botRowY, fits, pageH, offY, view };
 }
 // Rects everything tappable on the page shares — the hit-test and the render read the same ones.
 const _diffRect = (L, i) => ({ x: L.rv.chipX0 + i * (L.rv.chipW + SETUP_DIFF_GAP), y: L.P + L.rv.chipsY, w: L.rv.chipW, h: L.rv.chipH });
@@ -39128,10 +39125,10 @@ const OT_ROW_GAP = 8;
 const OT_TILE_H = 76;   // a game tile (ADR 193 Amendment 3): taller than a bar, for the icon over the name
 function otRects() {
     // The stack, as wide as the logo banner (ADR 193 Amendment 3, #356: the four games are a 2 x 2 group of tiles, each half
-    // the width). A career's tile is plain (Amendment 2, #355): its save is offered on its setup page (CONTINUE | NEW GAME),
-    // and so is the view (ADR 273 Amendment 4), so the title is the same with or without a save:
+    // the width). A career's tile is plain (Amendment 2, #355): with a save it raises the pop-up (CONTINUE | NEW GAME,
+    // Amendment 4, #359), and the view is on the setup page (ADR 273 Amendment 4), so the title is the same with or without a save:
     //   QUICK RACE (one race, standard start)
-    //   RIVAL RACE (setup page) | THE LAW (setup page)
+    //   RIVAL RACE (setup page, or the pop-up) | THE LAW (setup page, or the pop-up)
     //   PRACTICE (setup page)   | ROAD TRIP (starts at once)
     //   CONTROLS (phones)
     //   TUTORIAL | SUPPORT
@@ -39299,7 +39296,6 @@ function _otFitLogo(R) {   // the arcade logo: over the stack in the column, or 
 }
 const otKey = (r) => r.kind + (r.idx != null ? ':' + r.idx : r.id ? ':' + r.id : '');
 let _otFocus = 0, _otKeys = false;   // the focused button, and whether a key has moved it yet (no ring for mouse/touch players)
-let _setupOnStart = false;            // a setup page with a save: is the key focus on NEW GAME (true) or CONTINUE (false)?
 // QUICK RACE: ONE race on the built-in defaults, standard start (see _quickOne). State only — storage keeps the CUSTOM picks (loadRaceComp).
 function quickRace() {
     selectedGameType = 'rivals'; saveGameType();
@@ -39355,7 +39351,6 @@ function titleHitTest(tx, ty) {
         const L = setupLayout(), by = L.botRowY;
         if (inTitleRect(tx, ty, { x: GT_START_X, y: by, w: GT_START_W, h: GT_START_H })) return { kind: 'start' };
         if (inTitleRect(tx, ty, { x: GT_BACK_X, y: by, w: GT_BACK_W, h: GT_BACK_H })) return { kind: 'back' };
-        if (L.cont && inTitleRect(tx, ty, L.cont)) return { kind: 'setupCont' };   // ADR 193 Amendment 2: CONTINUE, only with a save
         if (L.view) for (let i = 0; i < 2; i++) if (inTitleRect(tx, ty, _viewRect(L, i))) return { kind: 'view', id: i ? '2d' : '3d' };   // ADR 273 Amendment 4
         // Setup panel — rivals and LAW share it. LAW hides the rival-count row (perps come from dispatch)
         // but owns TRAFFIC and DIFFICULTY, so both must be hit-testable here or the panel it draws is dead.
@@ -39429,6 +39424,12 @@ function setDifficulty(level) { if (DIFFICULTY_OPTIONS.includes(level)) state.di
 function openSupport() { try { window.open(KOFI_URL, '_blank', 'noopener'); } catch (e) {} }
 
 function titleHandleTap(tx, ty) {
+    if (_savePop) {   // the pop-up takes every tap: its two bars press, a tap off the plate puts the title back
+        const h = savePopHit(tx, ty);
+        if (h === 'cont' || h === 'new') pressBtn('savepop:' + h, () => savePopDo(h));
+        else if (!h) _savePop = null;
+        return;
+    }
     [tx, ty] = _titleToPane(tx, ty); // content panes are shifted down for vertical centring (a mode's setup page centres its REAL height), and grown on a wide one title
     const hit = titleHitTest(tx, ty);
     if (!hit) return;
@@ -39483,11 +39484,16 @@ function titleDoAction(hit) {
     else if (hit.kind === 'screen') orientAsk(!LAND_PHONE, true);   // ADR 245: the other shape, asked first (a reload)
     else if (hit.kind === 'back') setTitlePage(titlePage === 'modeSetup' && !ONETITLE ? 'gameType' : 'main'); // setup steps back to the list, the list back to the menu (ADR 193: the one title IS the list)
     // ADR 193's one title: QUICK RACE starts the season on defaults, CUSTOM opens its setup, a mode opens its setup page
-    // (ROAD TRIP has nothing to set, so it starts). A career's CONTINUE is on its setup page (Amendment 2, #355).
+    // (ROAD TRIP has nothing to set, so it starts). A career with a save raises the pop-up first: CONTINUE or NEW GAME
+    // (Amendment 4, #359); the game type is chosen when the pop-up is answered.
     else if (hit.kind === 'quick') _titleLaunch(quickRace);
-    else if (hit.kind === 'custom') { selectedGameType = 'rivals'; saveGameType(); setTitlePage('modeSetup'); }
-    else if (hit.kind === 'otmode') { selectedGameType = GAME_TYPES[hit.idx].id; saveGameType(); if (selectedGameType === 'longhaul') startFromTitle(); else setTitlePage('modeSetup'); }
-    else if (hit.kind === 'setupCont') { const r = _setupSave(); if (r) { if (r.law) continueLaw(); else continueSeason(); } }
+    else if (hit.kind === 'custom') { if (!savePopOpen(false)) { selectedGameType = 'rivals'; saveGameType(); setTitlePage('modeSetup'); } }
+    else if (hit.kind === 'otmode') {
+        const id = GAME_TYPES[hit.idx].id;
+        if (id === 'law' && savePopOpen(true)) return;
+        selectedGameType = id; saveGameType();
+        if (id === 'longhaul') startFromTitle(); else setTitlePage('modeSetup');
+    }
     // Choosing a mode no longer just highlights a card — it OPENS that mode, on its own page, with its
     // own options and its own START. One decision per screen.
     else if (hit.kind === 'mode') { selectedGameType = GAME_TYPES[hit.idx].id; saveGameType(); setTitlePage('modeSetup'); }
@@ -39517,6 +39523,21 @@ function updateTitle() {
         touchStarted = false;
         titleHandleTap(joyOriginX, joyOriginY);
     }
+    // ADR 193 Amendment 4 (#359): the saved-game pop-up takes the keys — UP / DOWN move between CONTINUE (first) and NEW GAME,
+    // SPACE / ENTER presses the one in focus, ESC puts the title back.
+    if (_savePop) {
+        const dy = isDown('arrowup', 'w') ? -1 : isDown('arrowdown', 's') ? 1 : 0;
+        if (dy) {
+            if (!keys.has('__otNavHeld')) { keys.add('__otNavHeld'); if (!_otKeys) _otKeys = true; else _savePop.onNew = dy > 0; }   // the first press only shows the ring
+        } else keys.delete('__otNavHeld');
+        if (isDown(' ', 'enter')) {
+            if (!keys.has('__titleSpaceHeld')) { keys.add('__titleSpaceHeld'); const h = _savePop.onNew ? 'new' : 'cont'; pressBtn('savepop:' + h, () => savePopDo(h)); }
+        } else keys.delete('__titleSpaceHeld');
+        if (isDown('escape')) {
+            if (!keys.has('__titleEscHeld')) { keys.add('__titleEscHeld'); _savePop = null; }
+        } else keys.delete('__titleEscHeld');
+        return;
+    }
     // SPACE/ENTER walks the launch flow: main → open CHOOSE GAME, game-type page
     // → start the selected mode. (Graphics page: no-op — an invisible launch
     // out from under the settings would be a surprise.)
@@ -39541,20 +39562,11 @@ function updateTitle() {
             }
         } else keys.delete('__otNavHeld');
     }
-    // ADR 193 Amendment 2 (#355): a setup page with a save has two ways on — UP / DOWN move between CONTINUE (first) and
-    // NEW GAME, and SPACE / ENTER presses the one in focus. Without a save the press is START, as it always was.
-    if (titlePage === 'modeSetup' && _setupSave()) {
-        const dy = isDown('arrowup', 'w') ? -1 : isDown('arrowdown', 's') ? 1 : 0;
-        if (dy) {
-            if (!keys.has('__otNavHeld')) { keys.add('__otNavHeld'); if (!_otKeys) _otKeys = true; else _setupOnStart = dy > 0; }   // the first press only shows the ring
-        } else keys.delete('__otNavHeld');
-    }
     if (isDown(' ', 'enter')) {
         if (!keys.has('__titleSpaceHeld')) {
             if (titlePage === 'main' && ONETITLE) { const F = otRects(), r = F[_otFocus] || F[0]; pressBtn(otKey(r), () => titleDoAction(r)); }
             else if (titlePage === 'main') setTitlePage('gameType');
             else if (titlePage === 'gameType') setTitlePage('modeSetup');   // walk into the highlighted mode's options…
-            else if (titlePage === 'modeSetup' && _setupSave() && !_setupOnStart) pressBtn('setupCont', () => titleDoAction({ kind: 'setupCont' }));   // with a save the press is CONTINUE until DOWN moves it
             else if (titlePage === 'modeSetup') _titleLaunch(startFromTitle);   // …and the next press launches it
             else if (titlePage === 'tutorial') startTutorial();              // HOW TO PLAY's own launch: the animated demo
             keys.add('__titleSpaceHeld');
@@ -39599,7 +39611,7 @@ titleDynamic.y = titleMainPane.y = titleGameTypePane.y = titleTutorialPane.y = T
 // title page — the global gear opens the shared panel here too.
 function setTitlePage(page) {
     titlePage = page;
-    if (page === 'modeSetup') _setupOnStart = false;   // a setup page opens with CONTINUE in focus, when it has one
+    _savePop = null;   // a page turn drops the saved-game pop-up (ADR 193 Amendment 4)
     titleMainPane.visible = page === 'main';
     // 'gameType' (the mode list) and 'modeSetup' (one mode's options + START) share ONE pane — the setup
     // sub-panels were always children of it. renderTitle swaps which of its groups are visible.
@@ -39969,7 +39981,7 @@ function _abIconOf(r) {
     if (r.kind === 'screen') return LAND_PHONE ? 'phoneside' : 'phoneup';
     return null;
 }
-// A chevron at a bar's right end: two (») resume a career (the setup page's CONTINUE).
+// A chevron at a bar's right end: two (») resume a career (the saved-game pop-up's CONTINUE).
 function _abChevron(g, x, cy, n, col) {
     for (let i = 0; i < n; i++) {
         const ax = x + i * 8;
@@ -40045,6 +40057,91 @@ function renderOneTitle(hit) {
     if (lg) { titleStamp.y = lg.bottom - 8; titleStamp.x = lg.x + lg.w; }
     else { titleStamp.y = R.bottom + 6; titleStamp.x = R.right; }   // right-aligned under the (banner-wide) block
     if (titleReplayLbl) titleReplayLbl.visible = false;   // WATCH REPLAY (?replay=1) has no seat on the one title yet
+}
+
+// ── ADR 193 Amendment 4 (#359): A SAVED GAME IS OFFERED IN A POP-UP ────────────────────────────────────────────────────────
+// With a save, a career's tile raises this over the title: the title dims and a plate carries CONTINUE (green) over NEW
+// GAME, and nothing else. A tap off the plate, or ESC, puts the title back. The plate is laid out about its own centre and
+// stands at the screen's centre at the title's own grow (_tGrow), so its bars are the size of the title's; it takes one
+// smaller uniform scale where the screen is too small for that.
+let _savePopUI = null; // its display objects, built the first time one is raised
+function savePopOpen(law) {
+    const s = law ? loadLaw() : loadSeason();
+    if (!s) return false;
+    _savePop = { law, n: law ? s.shift : s.race, onNew: false };
+    return true;
+}
+function savePopDo(which) {
+    const p = _savePop;
+    if (!p) return;
+    _savePop = null;
+    selectedGameType = p.law ? 'law' : 'rivals'; saveGameType();
+    if (which === 'cont') { if (p.law) continueLaw(); else continueSeason(); }
+    else _titleLaunch(startFromTitle);   // NEW GAME: race 1 at once, on the rivals / traffic / difficulty last picked; startNextRace drops the old save there
+}
+function _savePopLayout() {
+    const k = viewport.scale.x || 1, visW = _titleVisW(), visH = app.screen.height / k, g = _tGrow ? _tGrow.s : 1;
+    const W = Math.min(420, WIDTH - 40), pad = 18, bw = W - 2 * pad, bh = TITLE_BTN_H, gap = 12;
+    let s = g, L = null;
+    for (let pass = 0; pass < 2; pass++) {   // the type is floored on screen, so a smaller scale can ask for a taller plate: once more
+        const f = titleFloorPx() / s, fsHead = Math.max(24, f), fsSub = Math.max(14, f), fsBtn = Math.max(20, f);
+        const headH = Math.round(fsHead * 1.25), subH = Math.round(fsSub * 1.35);
+        const H = pad + headH + 4 + subH + 16 + bh + gap + bh + BTN_EDGE + pad, x = -W / 2, y = -H / 2, by = y + pad + headH + 4 + subH + 16;
+        s = Math.min(g, 0.94 * visW / W, 0.94 * visH / H);
+        L = { s, f, W, H, x, y, fsHead, fsSub, fsBtn, headY: y + pad + headH / 2, subY: y + pad + headH + 4 + subH / 2,
+            cx: (app.screen.width / 2 - viewport.x) / k, cy: (app.screen.height / 2 - viewport.y) / k,
+            cont: { x: x + pad, y: by, w: bw, h: bh }, neu: { x: x + pad, y: by + bh + gap, w: bw, h: bh } };
+    }
+    return L;
+}
+// What a point (title coordinates, before any pane offset) lands on: 'cont', 'new', 'plate' (the plate, off its bars) or null.
+function savePopHit(tx, ty) {
+    const L = _savePopLayout(), px = (tx - L.cx) / L.s, py = (ty - L.cy) / L.s;
+    if (hitRect(px, py, L.cont)) return 'cont';
+    if (hitRect(px, py, L.neu)) return 'new';
+    return hitRect(px, py, { x: L.x, y: L.y, w: L.W, h: L.H }) ? 'plate' : null;
+}
+function renderSavePop() {
+    const p = _savePop;
+    if (!p || settingsOpen || titlePage !== 'main') { if (_savePopUI) _savePopUI.dim.visible = _savePopUI.pane.visible = false; return; }
+    if (!_savePopUI) {
+        const dim = new Graphics(), pane = new Container(), g = new Graphics();
+        coverRect(dim).fill({ color: C_BLACK, alpha: 0.72 });
+        pane.addChild(g);
+        const head = titleText('', 24, C_WHITE, 0, 0, [0, 0.5], pane), sub = titleText('', 14, C_TI_LABEL, 0, 0, 0.5, pane, false);
+        const cont = titleText('CONTINUE', 20, C_WHITE, 0, 0, 0.5, pane), neu = titleText('NEW GAME', 20, C_WHITE, 0, 0, 0.5, pane);
+        if (ARCADE_BTN) for (const t of [head, cont, neu]) t.style.fontStyle = 'italic';   // the arcade look's leaning type
+        titleLayer.addChild(dim, pane);   // over every title pane
+        _savePopUI = { dim, pane, g, head, sub, cont, neu };
+    }
+    const U = _savePopUI, L = _savePopLayout(), g = U.g;
+    U.dim.visible = U.pane.visible = true;
+    U.pane.position.set(L.cx, L.cy); U.pane.scale.set(L.s);
+    g.clear();
+    paintPlate(g, L.x, L.y, L.W, L.H, 0.97, 14);
+    // the game's name, its icon before it in the arcade look, the two centred as one group; under it, where the save stands
+    const name = p.law ? 'THE LAW' : 'RIVAL RACE', is = ARCADE_BTN ? Math.round(L.fsHead * 1.15) : 0, ig = is ? 10 : 0;
+    if (U.head.text !== name) U.head.text = name;
+    setTitleFs(U.head, L.fsHead); reFitText(U.head, L.W - 36 - is - ig, L.f);
+    const sx = -(is + ig + U.head.width) / 2;
+    if (is) drawArcadeIcon(g, p.law ? 'badge' : 'trophy', sx + is / 2, L.headY, is);
+    U.head.x = sx + is + ig; U.head.y = L.headY;
+    const word = `${p.law ? 'CAREER' : 'SEASON'} SAVED · ${p.law ? 'SHIFT' : 'RACE'} ${Math.min(RACES_PER_GAME, p.n + 1)} OF ${RACES_PER_GAME}`;
+    if (U.sub.text !== word) U.sub.text = word;
+    setTitleFs(U.sub, L.fsSub); reFitText(U.sub, L.W - 36, L.f); U.sub.y = L.subY;
+    const hov = savePopHit(state.shopMouseX, state.shopMouseY);
+    const bar = (r, go, id, lbl, foc) => {
+        const isHov = hov === id;
+        const d = ARCADE_BTN ? drawArcadeBtn(g, r.x, r.y, r.w, r.h, go ? 'go' : 'idle', isHov, 'savepop:' + id, foc)
+            : drawMenuBtn(g, r.x, r.y, r.w, r.h, 10, go ? (isHov ? C_TI_GO_HOV : C_TI_GO) : (isHov ? C_UI_SEC_HOV : C_TI_SECONDARY), 'savepop:' + id);
+        if (foc && !ARCADE_BTN) g.roundRect(r.x - 4, r.y - 4, r.w + 8, r.h + 8 + BTN_EDGE, 13).stroke({ width: 2.5, color: C_WHITE });   // the pit-board focus ring
+        setTitleFs(lbl, L.fsBtn); reFitText(lbl, r.w - 84, L.f);
+        lbl.x = r.x + r.w / 2; lbl.y = r.y + r.h / 2 + d;
+        return d;
+    };
+    const dC = bar(L.cont, true, 'cont', U.cont, _otKeys && !p.onNew);
+    if (ARCADE_BTN) _abChevron(g, L.cont.x + L.cont.w - 30, L.cont.y + L.cont.h / 2 + dC, 2, 0xe6ffc8);   // » = resume
+    bar(L.neu, false, 'new', U.neu, _otKeys && p.onNew);
 }
 
 // --- Game-type page: mode list + rivals/traffic pickers ---
@@ -40150,11 +40247,6 @@ const gtClearLabel = titleText('CLEAR BEST', 11, C_WHITE, 0, 0, 0.5, gtGhostUI);
 // Their y follows the page's bottom row per frame (renderTitle) — the setup page's row rides its panel.
 const gtStartLbl = titleText('START', 20, C_WHITE, GT_START_X + GT_START_W / 2, GT_BOT_Y + GT_START_H / 2, 0.5, titleGameTypePane);
 const gtBackLbl = titleText('BACK', 16, C_WHITE, GT_BACK_X + GT_BACK_W / 2, GT_BOT_Y + GT_BACK_H / 2, 0.5, titleGameTypePane);
-// ADR 193 Amendment 2 (#355): with a save, the page's CONTINUE bar and the line over the pickers (placed by setupApply,
-// texted and shown per frame by renderTitle).
-const gtContLbl = titleText('', 20, C_WHITE, WIDTH / 2, 0, 0.5, titleGameTypePane);
-const gtOrLbl = titleText('', 13, C_TI_LABEL, WIDTH / 2, 0, [0.5, 0], titleGameTypePane);
-gtContLbl.visible = gtOrLbl.visible = false;
 // ADR 273 Amendment 4 (#356): the VIEW row — its label and the two chips' words (no outline: they sit on an opaque chip).
 const gtViewLabel = titleText('VIEW', 13, C_TI_LABEL, 0, 0, [1, 0.5], titleGameTypePane);
 const gtViewChips = ['3D', '2D'].map(w => titleText(w, 16, C_WHITE, 0, 0, 0.5, titleGameTypePane, false));
@@ -40198,7 +40290,6 @@ function setupApply(L) {
     setTitleFs(gtGhostStatus, fs.caption); gtGhostStatus.y = P + pr.statusY;
     const cb = _clearRect(L); setTitleFs(gtClearLabel, fs.clear); gtClearLabel.x = cb.x + cb.w / 2; gtClearLabel.y = cb.y + cb.h / 2;
     setTitleFs(gtStartLbl, fs.start); setTitleFs(gtBackLbl, fs.back);   // y: per frame, with the press (renderTitle)
-    if (L.cont) { setTitleFs(gtContLbl, fs.start); gtContLbl.x = L.cont.x + L.cont.w / 2; setTitleFs(gtOrLbl, fs.label); gtOrLbl.y = L.cont.orY; }
     if (L.view) {
         setTitleFs(gtViewLabel, fs.label); gtViewLabel.x = L.view.labelX; gtViewLabel.y = L.view.y + L.view.h / 2;
         gtViewChips.forEach((t, i) => { setTitleFs(t, fs.chip); const r = _viewRect(L, i); t.x = r.x + r.w / 2; t.y = r.y + r.h / 2; });
@@ -40626,13 +40717,9 @@ function drawMenuBtn(g, x, y, w, h, r, face, id) {
     return drop;
 }
 
-// The key focus ring on a setup page button: the white ring the one title wears, on the face where the press has put it.
-function _setupRing(x, y, w, h, drop) {
-    if (ARCADE_BTN) titleDynamic.poly(_abPoly(x, y + drop, w, h), true).stroke({ width: 3, color: C_WHITE });
-    else titleDynamic.roundRect(x - 4, y - 4, w + 8, h + 8 + BTN_EDGE, 13).stroke({ width: 2.5, color: C_WHITE });
-}
 function renderTitle() {
     titleDynamic.clear();
+    renderSavePop();   // ADR 193 Amendment 4: the saved-game pop-up, over the page (hidden with settings open)
     // ⭐ THE PANEL TAKES THE SCREEN (owner, 2026-09-19: "hide the title buttons while settings is open"). The title's
     // own furniture would otherwise sit dimmed behind the panel and — on a short phone, where the panel cannot drop
     // far enough — peek out below it, beside the live preview. Its background and the attract road stay. Set every
@@ -40649,7 +40736,7 @@ function renderTitle() {
     titleDynamic.y = titleGameTypePane.y = titleTutorialPane.y = titleOffY();
     _titleGrowApply();   // ADR 240 Amdt 5: the two-column title grows to the screen (main page only; everything else at 1)
     const [hx, hy] = _titleToPane(state.shopMouseX, state.shopMouseY);
-    const hit = titleHitTest(hx, hy); // match the centred content offset
+    const hit = _savePop ? null : titleHitTest(hx, hy); // match the centred content offset; nothing under a raised pop-up hovers
     if (titlePage === 'main' && ONETITLE) { renderOneTitle(hit); return; }
     if (titlePage === 'main') {
         const _tf = titleMainFloor();   // the page's small labels, floored on screen (item 13)
@@ -40717,7 +40804,7 @@ function renderTitle() {
     gtStartLbl.visible = _gtSetup;                       // no launch from the list — you start from a mode's own page
     // The setup groups are shown by the _gtSetup block below; hide them here or a mode visited once
     // would leave its pickers floating over the card list after BACK (they're set only on that page).
-    if (!_gtSetup) gtRivalsUI.visible = gtGhostUI.visible = gtUpgUI.visible = gtLongHaulBest.visible = gtContLbl.visible = gtOrLbl.visible = gtViewLabel.visible = gtViewChips[0].visible = gtViewChips[1].visible = false;
+    if (!_gtSetup) gtRivalsUI.visible = gtGhostUI.visible = gtUpgUI.visible = gtLongHaulBest.visible = gtViewLabel.visible = gtViewChips[0].visible = gtViewChips[1].visible = false;
     if (_gtList || _gtSetup) {
         // BACK is on both pages (list → menu, setup → list); START only on a mode's own page. BOTH rows
         // ride their page's solve: the setup panel can push its row down on a phone, and since item 8b
@@ -40727,12 +40814,8 @@ function renderTitle() {
         const dB = drawMenuBtn(titleDynamic, GT_BACK_X, by, GT_BACK_W, GT_BACK_H, 10, hit?.kind === 'back' ? _shade(C_TI_SECONDARY, 1.35) : C_TI_SECONDARY, 'back');
         gtBackLbl.y = by + GT_BACK_H / 2 + dB;
         if (_gtSetup) {
-            // ADR 193 Amendment 2 (#355): with a save the page's green is CONTINUE (drawn below), and this button reads NEW GAME in the plain face
-            const cont = setupLayout().cont, hov = hit?.kind === 'start', word = cont ? 'NEW GAME' : 'START';
-            const dS = drawMenuBtn(titleDynamic, GT_START_X, by, GT_START_W, GT_START_H, 10, cont ? (hov ? C_UI_SEC_HOV : C_TI_SECONDARY) : (hov ? C_TI_GO_HOV : C_TI_GO), 'start');
-            if (gtStartLbl.text !== word) gtStartLbl.text = word;
+            const dS = drawMenuBtn(titleDynamic, GT_START_X, by, GT_START_W, GT_START_H, 10, hit?.kind === 'start' ? C_TI_GO_HOV : C_TI_GO, 'start');
             gtStartLbl.y = by + GT_START_H / 2 + dS;
-            if (cont && _otKeys && _setupOnStart) _setupRing(GT_START_X, by, GT_START_W, GT_START_H, dS);
         }
     }
     if (_gtList) {
@@ -40770,19 +40853,6 @@ function renderTitle() {
         tcard(L.X, SETUP_TITLE_Y, L.W, L.titleH);        // the mode's own title block: its name over its (wrapped) description
         gtSetupName.text = _gtDef.name;
         gtSetupDesc.text = _gtDef.desc;                  // sized + wrapped by the solve (keyed on the mode)
-        // ADR 193 Amendment 2 (#355): a parked season or career — CONTINUE, green, under the title block; the line over the pickers
-        const sv = L.cont ? _setupSave() : null;
-        gtContLbl.visible = gtOrLbl.visible = !!sv;
-        if (sv) {
-            const c = L.cont, word = _setupContText(sv), orWord = sv.law ? 'OR START A NEW CAREER' : 'OR START A NEW SEASON';
-            const dC = drawMenuBtn(titleDynamic, c.x, c.y, c.w, c.h, 10, hit?.kind === 'setupCont' ? C_TI_GO_HOV : C_TI_GO, 'setupCont');
-            if (gtContLbl.text !== word) gtContLbl.text = word;
-            reFitText(gtContLbl, c.w - 84, L.floorPx);
-            gtContLbl.y = c.y + c.h / 2 + dC;
-            if (ARCADE_BTN) _abChevron(titleDynamic, c.x + c.w - 30, c.y + c.h / 2 + dC, 2, 0xe6ffc8);   // » = resume
-            if (gtOrLbl.text !== orWord) gtOrLbl.text = orWord;
-            if (_otKeys && !_setupOnStart) _setupRing(c.x, c.y, c.w, c.h, dC);
-        }
         // THE LAW reuses this panel for TRAFFIC + DIFFICULTY only — a shift has no rival count (perps come
         // from dispatch), so that row is hidden rather than repurposed; its card is SHORTER by exactly that row.
         const _lawSel = selectedGameType === 'law';
@@ -51295,6 +51365,10 @@ window.__pixi = {
         buttons: otRects().map(r => ({ key: otKey(r), label: r.label, row: r.row, x: r.x, y: r.y, w: r.w, h: r.h })),
         comp: { rivals: state.rivalCount, traffic: state.trafficMax, difficulty: state.difficulty } }),
     oneTitlePress: (key) => { const r = otRects().find(b => otKey(b) === key); if (r) titleDoAction(r); return !!r; },
+    // ADR 193 Amendment 4: the saved-game pop-up — what is raised and where its bars stand (title coordinates), and a press on one
+    savePop: () => { if (!_savePop) return null; const L = _savePopLayout(), R = (r) => ({ x: L.cx + r.x * L.s, y: L.cy + r.y * L.s, w: r.w * L.s, h: r.h * L.s });
+        return { law: _savePop.law, n: _savePop.n, onNew: _savePop.onNew, scale: L.s, plate: R({ x: L.x, y: L.y, w: L.W, h: L.H }), cont: R(L.cont), neu: R(L.neu) }; },
+    savePopPress: (which) => { const up = !!_savePop; savePopDo(which); return up; },
     setPixelScale: (s) => setPixelScale(s),   // world-buffer resolution (only active under ?res)
     pixelScale: () => ({ current: PIXEL_SCALE, native: NATIVE_RES, on: !!_gameRoot }),
     setNightmapScale: (s) => setNightmapScale(s),  // B: light-map res as a fraction of the buffer (on-device sweep; ?lmsub=)

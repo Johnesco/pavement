@@ -156,14 +156,14 @@ function lsDel(k) { try { localStorage.removeItem(k); } catch (e) {} }
 // release is this". Bumped automatically by scripts/release.ps1 (npm run release) and
 // stamped faintly on the title screen, so a bug-report screenshot reveals the exact build.
 // Don't edit by hand; the release script rewrites this line by regex.
-const BUILD = 72;
+const BUILD = 73;
 
 // Semver — DERIVED, not authored here (ADR 054). The source of truth is package.json's
 // "version"; release.ps1 stamps it onto this line by regex at cut time, so editing it by
 // hand only creates a copy that goes stale. BUILD counts artifacts; VERSION is a decision:
 // MAJOR = a different game or saves break, MINOR = new player-visible content, PATCH =
 // fixes and tuning. Set package.json BEFORE cutting, not this.
-const VERSION = '0.64.0';
+const VERSION = '0.65.0';
 
 // Graphics quality (player-picked in the settings panel; buffered tiers apply LIVE).
 // Mobile is FILLRATE-bound, so the heavy WORLD renders into a low-res buffer that's
@@ -9433,7 +9433,7 @@ function _prewarmCrossing() {
 const WARM_ALL = _qsp.get('warmall') !== '0';
 const _warmJobs = [
     () => [_bandShaderGet(), _shoreShaderGet(), _trailShaderGet(), rutTune.on ? _rutShaderGet() : null, SM_ANY ? _smTrailGet() : null, SM_ANY && rutTune.on ? _smRutGet() : null,
-        smTopTune.on ? (smTopTune.lit ? _smLitGet() : _smTopGet()) : null, _mkShader(false),
+        smTopTune.on ? _smShaderNow() : null, _mkShader(false),
         _reflBeamUniforms ? _mkShader(true) : null, _ogShader, _ogReliefShader, _stockShader].map(_warmQuad),
     () => [_warmQuad(_nmQuadShader), _cnAlb && _cnNrm ? _warmQuad(_cnShaderGet()) : null,
         _warmQuad(Shader.from({ gl: { vertex: QB_VERT, fragment: QB_FRAG }, resources: { uTex: Texture.WHITE.source } })),   // one program for every lamp / cone / tail batch
@@ -17232,7 +17232,7 @@ function stepTraffic(dt, scrollPx) {
                 if (tc._markAcc >= trailTune.pitch) {
                     tc._markAcc -= trailTune.pitch;
                     if (biteTune.on && !tc._tmLast) tc._tmLast = [null, null, null, null];
-                    if (!(offTrafficTune.on && _offRingY(tc.y))) _layCarMarks(tc.x, tc.y, tc.heading || 0, _tl ? 0 : Math.min(1, (_raw - trailTune.gate) / (1 - trailTune.gate)), biteTune.on ? tc._tmLast : null, _tl ? trailTune.bridgeOp : 1);   // ADR 179: no rubber laid beyond the ring (it would fill the pool out of sight)
+                    if (!(offTrafficTune.on && _offRingY(tc.y))) _layCarMarks(tc.x, tc.y, tc.heading || 0, _tl ? 0 : Math.min(1, (_raw - trailTune.gate) / (1 - trailTune.gate)), biteTune.on ? tc._tmLast : null, _tl ? trailTune.bridgeOp : 1, tc);   // ADR 179: no rubber laid beyond the ring (it would fill the pool out of sight)
                 }
             }
         } else { tc._markHeld = 0; tc._tmLast = null; }   // a held slide starts over the next time it is earned, as a new strip
@@ -18429,8 +18429,19 @@ const SM_TOP_FRAG = `#version 300 es
 // landed and all but went when it left (owner: "almost makes them completely appear and disappear"). Any car's lamps,
 // tail lights included. ⚠ The slope points INTO a beam at its sides, not back to the lamp; at this strength no frame
 // showed it.
-// Not followed: a car's shadow over the mark's own colour (the shadow is in the picture, so it shows through the mark).
-const SM_LIT_FRAG = `#version 300 es
+// Not followed: a car's shadow over the mark's own colour (the shadow is in the picture, so it shows through the mark);
+// Amendment 4's `?markshade=1` draws the car shadows over the marks instead.
+// ADR 214 Amendment 4 (#358) — `pic` is a SECOND VARIANT, built only when `?marklift` or `?markshade` asks: it also
+// reads the camera's picture under the mark (the world buffer, at the mark's own place; the marks are not in it).
+//   the lit wall   was `hi` of WHITE light × the light at the spot: it showed where a lamp landed and nowhere else, so
+//                  a track in a beam was bright lines on one wall and out of it dark lines on the other (owner,
+//                  2027-01-01: "my headlights seem to show one set of tire marks, but they look different with the beam
+//                  off of them"), and 12 ruts over each other summed to ground 35% BRIGHTER than bare ground. Under
+//                  uMk.x it is `hi` of the picture itself × uMk.x: a lift of the ground, as bright as that ground is.
+//   never lighter  uMk.y: the mark's own colour is scaled down to the picture's brightness wherever it is brighter
+//                  (by brightness, not by channel: by channel a rut on grass lost its soil colour).
+// With neither the text is the one before, to the byte.
+const SM_LIT_FRAG_ = (pic) => `#version 300 es
     precision highp float;
     in vec2 vEdge;
     in vec4 vColor;
@@ -18445,7 +18456,9 @@ const SM_LIT_FRAG = `#version 300 es
     uniform vec4 uHz2;
     uniform vec4 uAmb;                 // the night multiply's ambient
     uniform vec4 uLit;                 // x: buffer v → the light map's v, y: the scatter's strength, z: how far the lamps turn the light on a rut's walls (0..1), w: 1 = the night multiply is drawn
-    uniform vec4 uLit2;                // xy: the slope's reach in the map's uv (across, along), z: slope (per world px) → how sure the way to the lamps is, capped at 1
+    uniform vec4 uLit2;                // xy: the slope's reach in the map's uv (across, along), z: slope (per world px) → how sure the way to the lamps is, capped at 1${pic ? `
+    uniform sampler2D uPic;            // the camera's picture: the world buffer
+    uniform vec4 uMk;                  // x: the lit wall as a lift of the picture, × this (0 = white light), y: 1 = the mark's colour never brighter than the picture` : ''}
     void main() {
         ${SM_COV}
         ${SM_FADE}
@@ -18470,17 +18483,27 @@ const SM_LIT_FRAG = `#version 300 es
         float l = -dot(vEdge, dir) * uRut.z;
         float sh = clamp(-l * uRut2.x, 0.0, uRut2.y), hi = max(l, 0.0) * uRut.w;
         float A = vColor.a + (1.0 - vColor.a) * sh;
-        vec3 C = vColor.rgb * vColor.a * (1.0 - sh) + hi;
-        fragColor = vec4(C * M * vWx.a + A * (vWx.rgb + L * uLit.y), A) * cov;
+        ${pic ? `const vec3 YP = vec3(0.299, 0.587, 0.114);
+        vec3 P = textureLod(uPic, vBuf, 0.0).rgb, col = vColor.rgb * M * vWx.a;
+        if (uMk.y > 0.5) col *= min(1.0, dot(P, YP) / max(1e-4, dot(col, YP)));
+        vec3 wall = uMk.x > 0.0 ? P * uMk.x : M * vWx.a;
+        fragColor = vec4(col * vColor.a * (1.0 - sh) + hi * wall + A * (vWx.rgb + L * uLit.y), A) * cov;` : `vec3 C = vColor.rgb * vColor.a * (1.0 - sh) + hi;
+        fragColor = vec4(C * M * vWx.a + A * (vWx.rgb + L * uLit.y), A) * cov;`}
     }`;
-let _smU = null, _smTopShader = null, _smLitShader = null, _smMesh = null;
+const SM_LIT_FRAG = SM_LIT_FRAG_(false);
+let _smU = null, _smTopShader = null, _smLitShader = null, _smLitPicShader = null, _smMesh = null;
 const _smNum = (q, d) => _qsp.has(q) && isFinite(+_qsp.get(q)) ? Math.max(0, +_qsp.get(q)) : d;
 const smTopTune = { on: SHARP_MARKS === 1 || LIT_MARKS,   // live: off = the marks back in the buffer, soft-edged (what `?sharpmarks=2` is)
     lit: LIT_MARKS,                 // live: the lit tone (Amendment 3) in place of route 1's darkening
     k: _smNum('sharpk', 1),         // the marks' strength on top (`?sharpk=`, 1 = as the buffer draws them)
-    lamp: _smNum('litlamp', 1),     // lit tone: how far the lamps turn the light on a rut's walls, at most all the way (`?litlamp=` 0..1, 0 = the sun or moon alone)
+    lamp: _smNum('litlamp', _smNum('marklift', 0) > 0 ? 0 : 1),   // lit tone: how far the lamps turn the light on a rut's walls, at most all the way (`?litlamp=` 0..1, 0 = the sun or moon alone; 0 under `?marklift`, so the lit side is the same in a beam and out of it)
     amb: _smNum('litamb', 0.6),     // lit tone: by night a rut's walls are never shallower than this share of their full depth (`?litamb=`, 0 = the moon's own 0.29)
-    lampGain: 250, lampPx: 12 };    // the map's slope (brightness per world px) × lampGain = the pull's share, capped at 1; lampPx = how far apart the slope's reads sit
+    lampGain: 250, lampPx: 12,      // the map's slope (brightness per world px) × lampGain = the pull's share, capped at 1; lampPx = how far apart the slope's reads sit
+    // ADR 214 Amendment 4 (#358): four parts, each its own switch, all off by default and live here.
+    lift: _smNum('marklift', 0),    // `?marklift=K`: a rut's lit wall is a lift of the ground under it × K, not white light (0 = white light)
+    shade: _qsp.get('markshade') === '1',   // `?markshade=1`: while the marks are on top, car shadows are drawn over them (_w30Lift, at every rate)
+    clamp: _qsp.get('markshade') === '1',   // …and a mark's own colour is never brighter than the picture under it
+    floor: _smNum('markfloor', 0) };   // `?markfloor=F`: a rut's walls are never shallower than this share of full depth, at any hour (0 = the sun's own, which is nothing at sunset)
 function _smUGet() {
     if (_smU) return _smU;
     _rutShaderGet();
@@ -18494,14 +18517,23 @@ function _smUGet() {
         uAmb: { value: new Float32Array([1, 1, 1, 1]), type: 'vec4<f32>' },
         uHz: { value: new Float32Array([0, 0, 0.06, 0]), type: 'vec4<f32>' },
         uHz2: { value: new Float32Array([0, 0, 1, 0]), type: 'vec4<f32>' },
+        uMk: { value: new Float32Array([0, 0, 0, 0]), type: 'vec4<f32>' },   // Amendment 4: read by the lit tone's `pic` variant alone
     }));
 }
 // How deep a rut's walls are cut this frame: the key light's share that runs along the ground, × k. Under the lit tone the
 // night keeps a floor (smTopTune.amb), so a track no lamp is on still reads as a groove (owner, 2026-12-31: "a mud track
 // with no light on it should still look 3D from ambient light"); the moon alone gave 0.29, and a lamp then tripled it.
-const _rutDepth = (L) => Math.max(L.i * Math.cos(L.elev), smTopTune.lit ? smTopTune.amb * _smooth01((clamp01(state.dark) - 0.5) / 0.3) : 0) * rutTune.k;
+// Amendment 4: `?markfloor=F` is a floor at EVERY hour. The sun's own share falls to nothing as it sets and the night's
+// floor only comes in past dark 0.5, so between them the depth read 0.00 at sunset and 0.12 at sunrise: no ruts at all.
+const _rutDepth = (L) => Math.max(L.i * Math.cos(L.elev), smTopTune.floor, smTopTune.lit ? smTopTune.amb * _smooth01((clamp01(state.dark) - 0.5) / 0.3) : 0) * rutTune.k;
 const _smTopGet = () => _smTopShader || (_smTopShader = Shader.from({ gl: { vertex: SM_TOP_VERT, fragment: SM_TOP_FRAG }, resources: { rutU: (_smUGet(), _rutU), sm: _smU } }));
 const _smLitGet = () => _smLitShader || (_smLitShader = Shader.from({ gl: { vertex: SM_TOP_VERT, fragment: SM_LIT_FRAG }, resources: { uLight: Texture.WHITE.source, rutU: (_smUGet(), _rutU), sm: _smU } }));
+const _smLitPicGet = () => _smLitPicShader || (_smLitPicShader = Shader.from({ gl: { vertex: SM_TOP_VERT, fragment: SM_LIT_FRAG_(true) }, resources: { uLight: Texture.WHITE.source, uPic: Texture.WHITE.source, rutU: (_smUGet(), _rutU), sm: _smU } }));
+const _smPicWant = () => smTopTune.lit && (smTopTune.lift > 0 || smTopTune.clamp);   // Amendment 4: the lit tone also reads the picture
+const _smShaderNow = () => smTopTune.lit ? (_smPicWant() ? _smLitPicGet() : _smLitGet()) : _smTopGet();
+// The world buffer is rebuilt (a resolution step) or dropped: the `pic` variant lets go of the old one FIRST. ⚠ Pixi 8.19
+// destroys a shader's whole bind group when a texture in it is destroyed (see setNightmapScale).
+function _smPicRebind(next) { if (_smLitPicShader) _smLitPicShader.resources.uPic = next ? next.source : Texture.WHITE.source; }
 // This frame: do the marks draw on top? Yes while the camera and the car models are live in a race (the models, because a
 // car drawn flat in the buffer would sit UNDER a mark drawn on top). Then the buffer's mesh is left out and the top one
 // is posed; otherwise the top one hides and the buffer's mesh draws, soft-edged. Called once a frame, after the camera
@@ -18510,7 +18542,7 @@ function _smTop() {
     const live = smTopTune.on && !!_wmMesh && !!_wmEdge && _tmLive && _tiltLiveNow && _tiltStat.live && tiltTune.deg > 0 && (state.gameState === 'playing' || state.gameState === 'raceEnd');
     if (_wmMesh) _wmMesh.renderable = !live;
     if (!live) { if (_smMesh) _smMesh.visible = false; return; }
-    const lit = smTopTune.lit, shd = lit ? _smLitGet() : _smTopGet(), blend = lit ? 'normal' : 'multiply';
+    const lit = smTopTune.lit, pic = _smPicWant(), shd = _smShaderNow(), blend = lit ? 'normal' : 'multiply';
     if (!_smMesh) {
         _smMesh = new Mesh({ geometry: _wmMesh.geometry, shader: shd });
         _smMesh.label = 'sharpMarksTop';
@@ -18550,6 +18582,10 @@ function _smTop() {
         if (nm) {
             const a = _nmQuadShader.resources.nm.uniforms.uAmb; u.uAmb[0] = a[0]; u.uAmb[1] = a[1]; u.uAmb[2] = a[2];
             if (shd.resources.uLight !== _nightRT.source) shd.resources.uLight = _nightRT.source;
+        }
+        if (pic) {   // Amendment 4: the picture under the mark
+            u.uMk[0] = smTopTune.lift; u.uMk[1] = smTopTune.clamp ? 1 : 0;
+            if (_lowResRT && shd.resources.uPic !== _lowResRT.source) shd.resources.uPic = _lowResRT.source;
         }
     }
     _smU.update();
@@ -18620,6 +18656,7 @@ function _wmReset() {
     if (_wmEdge) _wmEdge.fill(0);
     _wmPH.fill(0); _wmPN.fill(0);
     _wmS = 0; _wmOrg = 0; _wmOH = 0; _wmFullR = NaN; _wmAll = true;
+    _mbReset();
 }
 function _wmScroll(px) {
     _wmS += px;
@@ -18660,16 +18697,53 @@ function _wmGroundPack(ci, y) {
     } else if (t && t.g) { r = t.g[0]; g = t.g[1]; b = t.g[2]; }
     return Math.max(1, Math.min(255, r | 0)) * 65536 + Math.max(1, Math.min(255, g | 0)) * 256 + Math.max(1, Math.min(255, b | 0));
 }
+// ADR 214 Amendment 4 (#358) — BUILD-UP (`?markbuild=1`, `=2` heavy; off by default). Ground that many cars have marked
+// should read as worked: today 12 ruts over each other are no deeper than one, and rubber stops at one tone. So a mark
+// reads, WHEN IT IS LAID, how many other cars have already marked the ground under it, from a small grid of cells over
+// the road (MB_CW × MB_CH world px; a ring of rows, each tagged with the world row it holds and cleared when reused).
+// A cell holds one bit a car, so a count is a car's PASS, not a piece: a rear wheel on its own front wheel's track adds
+// nothing, nor does that car's next streak, and a single car's rubber still does not show how it is built (owner,
+// 2026-11-12; see trailTune.strength). Nothing per frame, nothing when off (on: one 512 KB grid). The count includes the
+// cell each side (a track wanders a few px). Cars past the 30th share bits, so two of them may not count each other.
+//   rate    passes to about two thirds of the full effect
+//   deep    soft ground: the cut's depth at the full effect, × (1 + this)
+//   churn   soft ground: the share of a dark churned tone laid over the mark at the full effect, wet (0.4 of it dry)
+//   black   pavement: the rubber's colour heads for this (0..255), and its alpha for `alpha` by the mark's own strength
+const MARK_BUILD = _qsp.get('markbuild') === '1' ? 1 : _qsp.get('markbuild') === '2' ? 2 : 0;
+const markBuildTune = { on: MARK_BUILD > 0, rate: MARK_BUILD === 2 ? 1.5 : 3, deep: MARK_BUILD === 2 ? 1.3 : 0.7, churn: MARK_BUILD === 2 ? 0.65 : 0.45, black: MARK_BUILD === 2 ? 5 : 10, alpha: 0.96 };
+const MB_ROWS = 512, MB_COLS = 256, MB_CW = 6, MB_CH = 12;   // 6144 px of road, 1536 px across (wrapping)
+let _mbN = null, _mbRow = null, _mbIds = null, _mbSeq = 0;
+const _mbStat = { marks: 0, built: 0 };   // debug: marks laid under the switch, and those laid on worked ground
+function _mbReset() { if (_mbRow) _mbRow.fill(-0x7fffffff); _mbIds = null; _mbSeq = 0; }
+// How worked the ground under a new mark is, 0..1. `who` is the car laying it (any object that stands for it; null = the player).
+function _mbBuild(x, y, who) {
+    if (!_mbN) { _mbN = new Int32Array(MB_ROWS * MB_COLS); _mbRow = new Int32Array(MB_ROWS).fill(-0x7fffffff); }
+    let id = 0;   // the player is bit 0
+    if (who) {
+        if (!_mbIds) _mbIds = new WeakMap();
+        id = _mbIds.get(who);
+        if (id === undefined) { id = 1 + _mbSeq++ % 30; _mbIds.set(who, id); }
+    }
+    const gy = Math.floor((y - _wmS) / MB_CH), gr = gy & (MB_ROWS - 1), o = gr * MB_COLS, gx = Math.floor(x / MB_CW) & (MB_COLS - 1);   // y − _wmS: the world row, which a rebase does not move
+    if (_mbRow[gr] !== gy) { _mbRow[gr] = gy; _mbN.fill(0, o, o + MB_COLS); }
+    const bit = 1 << id;
+    let m = (_mbN[o + gx] | _mbN[o + ((gx + 1) & (MB_COLS - 1))] | _mbN[o + ((gx - 1) & (MB_COLS - 1))]) & ~bit, n = 0;
+    _mbN[o + gx] |= bit;
+    for (; m; m &= m - 1) n++;
+    _mbStat.marks++; if (n) _mbStat.built++;
+    return n ? 1 - Math.exp(-n / markBuildTune.rate) : 0;
+}
 // Write one mark into `slot`. Linked to its wheel's previous mark (`last[i]`, ?bite) it is the strip quad between the two;
 // alone it is a rect `soloH` tall. The corners are _pushTrailQuad's / _tbPut's, the colour and alpha _trailMeshFill's.
 // Where the old mesh picked a diagonal by index, this rotates the four corners, so the index buffer never changes.
-function _wmMark(slot, x, y, w, op, ci, last, i, soloH) {
+function _wmMark(slot, x, y, w, op, ci, last, i, soloH, who = null) {
     let soft = 0;   // ADR 224: how soft the ground is under this mark (0 pavement .. 1 earth, an unpaved road, the verge)
     if (rutTune.on) {
         if (ci !== 0) soft = ci === 2 ? rutTune.slush : rutTune.verge;
         else { const mt = _markRow(y).t; soft = mt ? clamp01(mt.dirt || 0) : 0; }
         w *= 1 + (rutTune.widen - 1) * soft;
     }
+    const bu = markBuildTune.on ? _mbBuild(x, y, who) : 0;   // Amendment 4: how worked this ground already is (0 = a first pass: the mark as it always was)
     const R = _wmS - _wmOrg, h = w / 2, prev = last ? last[i] : null;
     const pad = _wmEdge ? SM_PAD : 0;   // ADR 214 Amendment 2: the corners stand this far outside the mark, for the soft edge
     let x0, y0, x1, y1, x2, y2, x3, y3, linked = false, nx = 0, ny = 0, hFar = h;
@@ -18696,7 +18770,7 @@ function _wmMark(slot, x, y, w, op, ci, last, i, soloH) {
     else { P[o] = x0; P[o + 1] = y0 - R; P[o + 2] = x1; P[o + 3] = y1 - R; P[o + 4] = x2; P[o + 5] = y2 - R; P[o + 6] = x3; P[o + 7] = y3 - R; }
     if (_wmUV) {   // each corner faces out of the mark on its own side (a linked quad: ±its end's normal; a lone rect: ±x), × softness
         const U = _wmUV;
-        const dp = soft * Math.min(1, op * 1.25);   // a light slide cuts a shallow groove
+        const dp = soft * Math.min(1, op * 1.25) * (1 + markBuildTune.deep * bu);   // a light slide cuts a shallow groove; worked ground cuts deeper (Amendment 4)
         const ax = linked ? nx * dp : -dp, ay = linked ? ny * dp : 0, sg1 = linked ? 1 : -1;   // linked: corners 0, 1 on one side, 2, 3 on the other; a rect: 0, 3 left, 1, 2 right
         const kn = pad ? (h + pad) / h : 1, kf = pad ? (hFar + pad) / hFar : 1;   // padded corners: the facing runs on past the mark's edge, so at the edge itself it is what it was
         const u0x = ax * kn, u0y = ay * kn, u1x = ax * sg1 * kf, u1y = ay * sg1 * kf, u2x = -ax * kf, u2y = -ay * kf, u3x = -ax * sg1 * kn, u3y = -ay * sg1 * kn;
@@ -18714,7 +18788,22 @@ function _wmMark(slot, x, y, w, op, ci, last, i, soloH) {
             r = Math.min(r, R0) * keep + R0 * (1 - keep); g = Math.min(g, R1) * keep + R1 * (1 - keep); bl = Math.min(bl, R2) * keep + R2 * (1 - keep);   // never lighter than the road
         }
     }
-    const ca = soft > 0 ? a * (1 - Math.min(1, soft) * (1 - (ci !== 0 ? rutTune.vergeColour : rutTune.colour))) : a;   // ADR 224: soft ground takes the depth, not the colour
+    let ca = soft > 0 ? a * (1 - Math.min(1, soft) * (1 - (ci !== 0 ? rutTune.vergeColour : rutTune.colour))) : a;   // ADR 224: soft ground takes the depth, not the colour
+    if (bu > 0) {   // Amendment 4: worked ground
+        const sf = Math.min(1, soft);
+        if (ci === 0 && sf < 1) {   // rubber on pavement: a purer black, and more of it, by the paved share and the mark's own strength
+            const k = bu * (1 - sf), deep = markBuildTune.black / 255;
+            r += (Math.min(r, deep) - r) * k; g += (Math.min(g, deep) - g) * k; bl += (Math.min(bl, deep) - bl) * k;
+            ca += (Math.max(ca, markBuildTune.alpha) - ca) * k * a;
+        }
+        if (sf > 0) {   // soft ground: the ground's own colour, dark and churned, laid over the groove; more when wet
+            const add = Math.min(0.75, markBuildTune.churn * bu * (0.4 + 0.6 * _wetAmt) * sf);
+            let cr = r, cg = g, cb = bl;
+            if (ci === 0) { const gp = _wmGroundPack(0, y); cr = (gp >> 16 & 255) / 255; cg = (gp >> 8 & 255) / 255; cb = (gp & 255) / 255; }
+            const tot = ca + (1 - ca) * add, keep = tot > 1e-4 ? ca / tot : 0;
+            r = r * keep + cr * 0.42 * (1 - keep); g = g * keep + cg * 0.40 * (1 - keep); bl = bl * keep + cb * 0.38 * (1 - keep); ca = tot;
+        }
+    }
     if (_wmEdge) {   // ADR 214 Amendment 2: across and half width per corner (the same corner order as the positions), and the ground under the mark
         const E = _wmEdge, e = slot * 16, gp = _wmGroundPack(ci, y);
         const s0 = linked ? 1 : -1, s1 = 1, s2 = linked ? -1 : 1, s3 = -1;   // linked: corners 0, 1 on one side; a rect: 0, 3 left, 1, 2 right
@@ -18830,7 +18919,7 @@ function _linkMark(m, prev) {
 const _markW = (t) => biteTune.on ? biteTune.markW0 + t * (biteTune.markW1 - biteTune.markW0) : (t > 0.5 ? 3 : 2);
 // One set of four wheel marks. Mirrors the player's block exactly: wheel offsets rotated
 // into the car's frame, pulled inboard to the tire line by tireTune.half.
-function _layCarMarks(carX, carY, heading, intensity, last, opMul = 1) {
+function _layCarMarks(carX, carY, heading, intensity, last, opMul = 1, who = null) {   // who: the car, for Amendment 4's build-up
     // ⚠ AT THE CAP, DROP THE NEW MARK — never evict an old one. Eviction here used to be
     // FIFO by lay time, which is NOT the same as by position once more than one car marks:
     // a rival ahead lays rubber off-screen ABOVE, it scrolls toward the player for seconds,
@@ -18847,7 +18936,7 @@ function _layCarMarks(carX, carY, heading, intensity, last, opMul = 1) {
             if (!_trailHasGround(mx, my)) { if (last) last[i] = null; continue; }
             const slot = _wmAllocOther();
             if (slot < 0) { perfNote('trailCapFull'); return; }
-            _wmMark(slot, mx, my, w, op, _trailColIdx(mx, my), last, i, trailTune.pitch + 1);
+            _wmMark(slot, mx, my, w, op, _trailColIdx(mx, my), last, i, trailTune.pitch + 1, who);
         }
         return;
     }
@@ -18990,7 +19079,7 @@ function _carLayTrail(c, dt) {
     if (c._markAcc < trailTune.pitch) return;
     c._markAcc -= trailTune.pitch;
     if (biteTune.on && !c._tmLast) c._tmLast = [null, null, null, null];
-    _layCarMarks(c.carX, c.y, c.heading, intensity, biteTune.on ? c._tmLast : null, tail ? trailTune.bridgeOp : 1);
+    _layCarMarks(c.carX, c.y, c.heading, intensity, biteTune.on ? c._tmLast : null, tail ? trailTune.bridgeOp : 1, c);
 }
 function _stepOtherTrails(dt) {
     if (!trailTune.allCars) return;
@@ -46859,7 +46948,10 @@ function _w30Pic(g) {
 }
 function _w30Lift() {
     const cam = _tmLive && _tiltLiveNow && tiltTune.deg > 0 && (state.gameState === 'playing' || state.gameState === 'raceEnd');
-    const live = W30_LIFT && _w30Want() && cam;
+    // ADR 214 Amendment 4 (`?markshade=1`): while the marks are drawn on top of the picture a shadow left IN the picture lies
+    // under them (in a cast shadow on asphalt 58% of marked pixels came out lighter than the shadowed road), so the
+    // shadows take this path at every rate and are drawn over the marks. _smTop runs just before and says if they are on top.
+    const live = W30_LIFT && (_w30Want() || (smTopTune.shade && !!_smMesh && _smMesh.visible)) && cam;
     const box = cam && (live || boxLiftTune.on);   // Amendment 2: the start box, at every rate
     const boxNow = box && playerHighlightBox.visible && playerHighlightBox.alpha > 0.002;
     if (live !== _w30LiftOn) { _w30LiftOn = live; for (const L of _w30LiftLayers()) if (L) L.renderable = !live; }
@@ -47195,6 +47287,7 @@ function setPixelScale(s) {
     _lowResRT = _makeLowResRT(s);
     if (tiltTune.on) { _tiltRebind(_lowResRT, s); _tiltRTScale = s; }
     else _gameSprite.texture = _lowResRT;
+    _smPicRebind(_lowResRT);   // ADR 214 Amendment 4: the lit marks may read the buffer too
     old.destroy(true);
 }
 // B knob: re-render the soft light-map at a new fraction of the buffer res, live (on-device sweep).
@@ -47214,6 +47307,7 @@ function setNightmapScale(s) {
     // ADR 214 Amendment 3: so do the lit marks. ⚠ Pixi 8.19 destroys a shader's whole bind group when a texture in it is
     // destroyed (BindGroup.onResourceChange), and the next read of shader.resources then throws, every frame.
     if (_smLitShader && _smLitShader.resources.uLight === old.source) _smLitShader.resources.uLight = _nightRT.source;
+    if (_smLitPicShader && _smLitPicShader.resources.uLight === old.source) _smLitPicShader.resources.uLight = _nightRT.source;
     old.destroy(true);
     _lastNightmapTint = -1; // fresh RT is empty — defeat the static-content skip so the next stride frame bakes it
 }
@@ -47358,7 +47452,7 @@ function _setBufferAttachedCore(on, drop = false) {   // drop: ADR 247's switch 
         // of them one place late (measured: two Sprites drifted 1-2 slots after a round trip).
         if (_gameSprite) { viewport.removeChild(_gameSprite); _gameSprite.destroy(); _gameSprite = null; }
         for (const { l, i } of _worldOrder) viewport.addChildAt(l, Math.min(i, viewport.children.length));
-        if (_lowResRT) { _lowResRT.destroy(true); _lowResRT = null; }
+        if (_lowResRT) { _smPicRebind(null); _lowResRT.destroy(true); _lowResRT = null; }
         _gameRoot.destroy({ children: false });         // children were re-homed above — never destroy them
         _gameRoot = null;
         PIXEL_SCALE = NATIVE_RES;
@@ -50596,7 +50690,10 @@ window.__pixi = {
     worldMarks: () => { let o = 0; if (_wmY) for (let i = WM_P; i < _wmCap; i++) if (_wmY[i] !== Infinity) o++; return { on: worldMarksTune.on, cap: _wmCap, player: Array.from(_wmPN), heads: Array.from(_wmPH), step: _wmStep, stat: _wmStat, others: o, offset: _wmS - _wmOrg, scrolled: _wmS }; },   // ADR 214 debug: `others` counts slots ever written, those behind the window included
     keys, touchMap, padMarksTune, boxLiftTune,
     sharpMarks: () => ({ mode: SHARP_MARKS, lit: smTopTune.lit, on: smTopTune.on, top: !!(_smMesh && _smMesh.visible), edge: !!_wmEdge, k: smTopTune.k }),   // ADR 214 Amendment 2 (#350): which route, and whether the marks are on top this frame
-    smTopTune,
+    smTopTune, markBuildTune,                    // ADR 214 Amendment 4 (#358): lift / shade / clamp / floor on smTopTune, the build-up's dials (they apply to marks laid from then on)
+    marksLay: (x, y, heading, intensity, last, who) => _layCarMarks(x, y, heading, intensity, last, 1, who || last),   // DEV: lay one set of wheel marks as another car would (a rig's staged passes; `last` = that car's strip record, a 4-slot array; `who` = the car, by default the record itself)
+    markBuild: () => ({ on: markBuildTune.on, marks: _mbStat.marks, built: _mbStat.built }),   // DEV: marks laid under `?markbuild`, and how many of them on ground another car had marked
+    rutDepth: () => _rutDepth(_groundLight()),   // DEV: the ruts' depth this frame
     padMarks: () => ({ on: padMarksTune.on, pad: _padMarks.n, ui: _uiMarks.n, slots: _padMarks.slots.length + _uiMarks.slots.length, liveKeyed: _plkN, arcK: _arcKnobK }),   // #339: marks shown this frame, per layer
     // Gamepad debug/harness view: connected pads, what the pad is holding, live analog drive.
     pad: () => ({ count: _padCount, held: [..._padHeld], drive: padDrive(), // drive.gas/.brake are 0..1 pedal TRAVEL now
